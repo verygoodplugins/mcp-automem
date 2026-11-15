@@ -669,11 +669,11 @@ describe('which hosts get the API key', () => {
       try {
         const { state, seen } = server(failing['cannot be reached']);
         state.up = false;
-        const pending = failure(newClient().storeMemory({ content: 'x' }));
+        const pending = failure(newClient().recallMemory({ query: 'x' }));
         // The backoff of the call alone: 500 + 1000 + 2000 ms.
         await vi.advanceTimersByTimeAsync(3_500);
         expect(await pending).toBe('fetch failed');
-        expect(paths(seen)).toEqual(['/health', ...Array(4).fill('/memory')]);
+        expect(paths(seen)).toEqual(['/health', ...Array(4).fill('/recall')]);
       } finally {
         vi.useRealTimers();
       }
