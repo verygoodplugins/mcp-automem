@@ -225,7 +225,7 @@ UNINSTALL:
 
   Options:
     --dir <path>          Project / hermes-home / grok-home directory
-    --rules <path>        Rule file to remove (Cursor) or strip (default: codex <project>/AGENTS.md, hermes/grok <home>/AGENTS.md)
+    --rules <path>        Rule file to remove (Cursor) or strip (default: codex <project>/AGENTS.md, hermes <home>/SOUL.md, grok <home>/AGENTS.md)
     --clean-all          Also clean other hosts' MCP config (e.g. Claude Desktop).
                          For copilot: also remove a local or hand-written AutoMem server
     --dry-run           Show what would be removed

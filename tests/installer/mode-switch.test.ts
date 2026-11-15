@@ -171,7 +171,7 @@ function hermesRow(): HostRow {
     apply: (connection, dryRun) => applyHermesSetup({ connection, dryRun, quiet, mode: 'mcp' }),
     uninstall: () => runUninstall({ platform: 'hermes', projectDir: home, yes: true, quiet }),
     command: (...args) => runHermesSetup(['--quiet', ...args]),
-    rules: path.join(home, 'AGENTS.md'),
+    rules: path.join(home, 'SOUL.md'),
     seedForeign: (url, name = 'automem') =>
       write(
         config,
