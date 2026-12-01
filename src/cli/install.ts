@@ -948,7 +948,8 @@ export function localHealthRecoveryHint(params: {
     // running server and reuses it with its own tokens, instead of starting a new
     // stack on ports that are now taken.
     const lines = [
-      `AutoMem did not answer within ${waitedPhrase(params.waitedMs)}. It may still be starting: on a first run the server downloads its embedding model before it listens.`,
+      // The error message above this hint already says how long we waited.
+      'It may still be starting: on a first run the server downloads its embedding model before it listens.',
     ];
     if (params.phase) lines.push(`Last seen: ${params.phase}.`);
     lines.push(

@@ -3667,8 +3667,11 @@ describe('local server wait', () => {
     );
     expect(err.message).not.toMatch(/151 attempts/);
     const hint = err.hint ?? '';
-    expect(hint).toContain('5 minutes');
-    expect(hint).toMatch(/may still be starting/);
+    // The message carries the waited time; the hint must not say it a second time.
+    expect(hint.split('\n')[0]).toBe(
+      'It may still be starting: on a first run the server downloads its embedding model before it listens.'
+    );
+    expect(hint).not.toMatch(/did not answer within/);
     expect(hint).toContain('docker compose logs -f flask-api');
     expect(hint).toContain('curl http://127.0.0.1:8001/health');
     expect(hint).toContain(RETRY);
@@ -3690,8 +3693,10 @@ describe('local server wait', () => {
       phase: DOWNLOAD_PHASE,
       inspect: {},
     });
-    expect(hint).toContain(`Last seen: ${DOWNLOAD_PHASE}.`);
-    expect(hint).toContain('5 minutes');
+    expect(hint.split('\n').slice(0, 2)).toEqual([
+      'It may still be starting: on a first run the server downloads its embedding model before it listens.',
+      `Last seen: ${DOWNLOAD_PHASE}.`,
+    ]);
   });
 
   it('a short wait or a degraded server still gets the existing hint', () => {
