@@ -776,10 +776,10 @@ async function headlessSlowBoot() {
         out.includes('Downloading the embedding model (~1.2GB, first run only) · 0m 0'),
         'the recognised phase is printed when first seen'
       );
-      assert.ok(
-        out.includes(
-          'Still waiting for AutoMem · 0m 30s · Downloading the embedding model (~1.2GB, first run only)'
-        ),
+      // Attempt timing drifts on a loaded machine, so the 30 s line can read 0m 31s.
+      assert.match(
+        out,
+        /Still waiting for AutoMem · 0m 3[0-4]s · Downloading the embedding model \(~1\.2GB, first run only\)/,
         'a plain milestone line at 30 s'
       );
       assert.ok(out.includes('AutoMem is online (after 0m 3'), 'the wait time is reported');

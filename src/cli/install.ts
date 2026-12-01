@@ -875,6 +875,20 @@ function explainLocalHealthFailure(waitMessage: string): string {
   return waitMessage;
 }
 
+/**
+ * localDir as it goes into a pasted `cd … && docker compose …`. The installer runs
+ * Compose with this cwd, so Compose names the project after the real path; a
+ * shell `cd` into a symlink keeps a logical $PWD that Compose would name a
+ * second project after. The given path when it cannot be resolved.
+ */
+function recoveryDir(localDir: string): string {
+  try {
+    return shellQuote(fs.realpathSync(localDir));
+  } catch {
+    return shellQuote(localDir);
+  }
+}
+
 /** 300_000 -> '5 minutes', 150_000 -> '2 minutes', 30_000 -> '30 seconds'. Never rounds up. */
 function waitedPhrase(ms: number): string {
   if (ms >= 60_000) {
@@ -919,7 +933,7 @@ export function localHealthRecoveryHint(params: {
   waitedMs?: number;
   phase?: string;
 }): string {
-  const dir = shellQuote(params.localDir);
+  const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const apiPort = new URL(params.endpoint).port || '8001';
@@ -1014,7 +1028,7 @@ export function localApiExitedError(params: {
   retryCommand: string;
   inspect?: LocalHealthInspect;
 }): InstallError {
-  const dir = shellQuote(params.localDir);
+  const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const lines = [
@@ -2017,15 +2031,16 @@ export async function waitForLocalServer(params: {
     const elapsedMs = Date.now() - start;
     const elapsed = formatElapsed(elapsedMs);
     params.onProgress(`${phase ?? 'Waiting for AutoMem to come online…'} · ${elapsed}`);
-    // A newly seen phase gets a line shaped like the progress text; the 30 s marks
-    // get their own line. Both can fall on the same attempt.
-    if (phase !== undefined && phase !== announcedPhase) {
-      announcedPhase = phase;
-      params.onMilestone?.(`${phase} · ${elapsed}`);
-    }
+    // The 30 s marks get their own line, which carries the phase; a newly seen
+    // phase off a mark gets a line shaped like the progress text. One line per
+    // attempt: a phase first seen on a mark is announced by the timed line.
+    const newPhase = phase !== undefined && phase !== announcedPhase;
+    announcedPhase = phase ?? announcedPhase;
     if (elapsedMs >= nextMilestone) {
       nextMilestone = (Math.floor(elapsedMs / LOCAL_MILESTONE_MS) + 1) * LOCAL_MILESTONE_MS;
       params.onMilestone?.(`Still waiting for AutoMem · ${elapsed}${phase ? ` · ${phase}` : ''}`);
+    } else if (newPhase) {
+      params.onMilestone?.(`${phase} · ${elapsed}`);
     }
   };
 

@@ -3583,7 +3583,7 @@ describe('local server wait', () => {
     ]);
   });
 
-  it('prints both lines when a new phase appears on a 30 s mark', async () => {
+  it('prints only the timed line when a new phase appears on a 30 s mark', async () => {
     let firstProbeAt: number | undefined;
     const { milestones } = await milestonesOver95s({
       project: 'server',
@@ -3595,8 +3595,8 @@ describe('local server wait', () => {
         });
       },
     });
+    // The timed line already carries the phase, and the phase counts as announced.
     expect(milestones).toEqual([
-      `${DOWNLOAD_PHASE} · 0m 30s`,
       `Still waiting for AutoMem · 0m 30s · ${DOWNLOAD_PHASE}`,
       `Still waiting for AutoMem · 1m 00s · ${DOWNLOAD_PHASE}`,
       `Still waiting for AutoMem · 1m 30s · ${DOWNLOAD_PHASE}`,
@@ -3799,6 +3799,61 @@ describe('local server wait', () => {
       ].join('\n')
     );
     expect(hint).not.toMatch(/stopped/i);
+  });
+
+  it('recovery commands cd into the real directory, never a symlink to it', () => {
+    // A pasted `cd <symlink>` gives a logical $PWD, and Compose would name the
+    // project after the symlink and start a second stack.
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'automem-real-dir-')));
+    try {
+      const target = path.join(root, 'real-server');
+      const link = path.join(root, 'linked-server');
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, link);
+      const crash =
+        localApiExitedError({
+          endpoint: ENDPOINT,
+          localDir: link,
+          reason: 'the flask-api container exited with code 1',
+          retryCommand: RETRY,
+          inspect: {},
+        }).hint ?? '';
+      const focused = localHealthRecoveryHint({
+        endpoint: ENDPOINT,
+        localDir: link,
+        waitMessage: FULL_WAIT_MESSAGE,
+        retryCommand: RETRY,
+        waitedMs: 300_000,
+        inspect: {},
+      });
+      const classic = localHealthRecoveryHint({
+        endpoint: ENDPOINT,
+        localDir: link,
+        waitMessage: 'AutoMem is degraded (FalkorDB disconnected, Qdrant connected).',
+        retryCommand: RETRY,
+        inspect: {},
+      });
+      expect(focused).toMatch(/may still be starting/);
+      for (const hint of [crash, focused, classic]) {
+        const cds = hint.split('\n').filter((line) => line.includes('&& docker compose'));
+        expect(cds.length).toBeGreaterThan(0);
+        for (const line of cds) expect(line).toContain(`cd ${target} && docker compose`);
+        expect(hint).not.toContain(link);
+      }
+      // A path that cannot be resolved is printed as given.
+      const missing = path.join(root, 'missing-server');
+      expect(
+        localApiExitedError({
+          endpoint: ENDPOINT,
+          localDir: missing,
+          reason: 'the flask-api container exited with code 1',
+          retryCommand: RETRY,
+          inspect: {},
+        }).hint
+      ).toContain(`cd ${missing} && docker compose up -d flask-api`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('localApiExitedError omits the log block without logs and names the compose log file', () => {
