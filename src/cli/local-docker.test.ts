@@ -696,6 +696,38 @@ describe('local server boot probes', () => {
     expect(redactLogSnippet(String.raw`'api_key': 'ab\'cd'`)).toBe("'api_key': '***'");
   });
 
+  it('masks a JSON-encoded secret with a quote or backslash through its closing quote', () => {
+    const quoted = 'before"after-secret';
+    const twice = JSON.stringify(JSON.stringify({ password: quoted }));
+    for (const masked of [redactLogSnippet(twice, [quoted]), redactLogSnippet(twice)]) {
+      expect(masked).not.toContain('after-secret');
+      expect(masked).not.toContain('before');
+    }
+
+    const backslashed = 'pa\\ss-tail';
+    const twiceBackslashed = JSON.stringify(JSON.stringify({ password: backslashed }));
+    for (const masked of [
+      redactLogSnippet(twiceBackslashed, [backslashed]),
+      redactLogSnippet(twiceBackslashed),
+    ]) {
+      expect(masked).not.toContain('ss-tail');
+    }
+
+    const once = 'ab"cd-tail';
+    const onceEncoded = JSON.stringify({ api_key: once });
+    for (const masked of [redactLogSnippet(onceEncoded, [once]), redactLogSnippet(onceEncoded)]) {
+      expect(masked).not.toContain('cd-tail');
+    }
+  });
+
+  it('stops an escaped-quoted value at its closing quote, before the next field', () => {
+    const masked = redactLogSnippet(
+      JSON.stringify(JSON.stringify({ password: 'x"y', user: 'alice' }))
+    );
+    expect(masked).toContain('alice');
+    expect(masked).toContain('user');
+  });
+
   it('masks Authorization after an underscore or an escape letter', () => {
     expect(redactLogSnippet('HTTP_AUTHORIZATION: Basic dXNlcjpwYXNz')).toBe(
       'HTTP_AUTHORIZATION: ***'
@@ -741,6 +773,9 @@ describe('local server boot probes', () => {
     redactLogSnippet(`token=${'\\'.repeat(200_000)}`);
     redactLogSnippet(`token: ${'"a\\'.repeat(100_000)}`);
     redactLogSnippet(`Authorization: ${'"a\\'.repeat(100_000)}`);
+    // An unterminated escaped-quoted value full of escaped backslashes.
+    redactLogSnippet(`password: \\"${'\\\\a'.repeat(100_000)}`);
+    redactLogSnippet(`password: \\"${'\\\\\\\\'.repeat(100_000)}`);
     expect(performance.now() - started).toBeLessThan(500);
   });
 

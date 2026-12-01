@@ -479,12 +479,16 @@ export function portEnv(ports: LocalPorts): Record<LocalPortKey, string> {
 // - a quoted string up to its closing quote (or the end of the line), skipping
 //   backslash-escaped characters;
 // - a string quoted with escaped quotes, as in escaped JSON (`\"value\"`), up to
-//   the next escaped quote;
+//   its closing escaped quote (or the end of the line). Inside it, each step is
+//   either one character other than a backslash or a newline, or two backslashes
+//   followed by an escaped character (`\\\"`, `\\\\`) or by one plain character,
+//   so a quote or backslash escaped twice does not end the value early;
 // - an unquoted run up to whitespace, `&`, a backslash or `|`. A backslash ends it
 //   because debug dumps print CR LF as the literal text `\r\n` before the next
 //   header. Quotes, `,` and `;` do not: `SecretStr('abc')` is all value.
 // A name may close with a quote or an escaped quote before its `:` or `=`.
-const QUOTED_VALUE = String.raw`"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|\\"[^"\\\n]*(?:\\")?|\\'[^'\\\n]*(?:\\')?`;
+const ESCAPED_QUOTED_BODY = String.raw`(?:[^\\\n]|\\\\(?:\\.|[^\\\n]))*`;
+const QUOTED_VALUE = String.raw`"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|\\"${ESCAPED_QUOTED_BODY}(?:\\")?|\\'${ESCAPED_QUOTED_BODY}(?:\\')?`;
 const NAME_END = String.raw`\\?["']?[ \t]*[:=][ \t]*`;
 /**
  * `Authorization: <scheme> <credentials>`, any scheme, or a quoted value. No word
@@ -512,15 +516,21 @@ function maskValue(head: string, value: string): string {
 
 /**
  * Mask credentials in container output before any of it reaches the terminal:
- * first every known secret value (at least 6 characters, matched literally),
- * then anything shaped like a credential. Names are kept; values become ***.
+ * first every known secret value (at least 6 characters, matched literally, as
+ * written and as it reads once or twice JSON-encoded inside a string), then
+ * anything shaped like a credential. Names are kept; values become ***.
  */
 export function redactLogSnippet(text: string, secrets: readonly string[] = []): string {
   let masked = text;
-  const literals = [...new Set(secrets)]
-    .filter((secret) => secret.length >= 6)
-    .sort((a, b) => b.length - a.length);
-  for (const secret of literals) masked = masked.split(secret).join('***');
+  const literals = new Set<string>();
+  for (const secret of secrets) {
+    if (secret.length < 6) continue;
+    const once = JSON.stringify(secret).slice(1, -1);
+    const twice = JSON.stringify(once).slice(1, -1);
+    for (const form of [secret, once, twice]) literals.add(form);
+  }
+  const ordered = [...literals].sort((a, b) => b.length - a.length);
+  for (const literal of ordered) masked = masked.split(literal).join('***');
   return masked
     .replace(AUTHORIZATION, (_match, head: string, value: string) => maskValue(head, value))
     .replace(BEARER, '$1***')
