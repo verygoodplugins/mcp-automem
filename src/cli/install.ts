@@ -2066,13 +2066,21 @@ export async function waitForLocalServer(params: {
 
 /**
  * Fit a spinner line to one terminal row: a line that wraps cannot be redrawn in
- * place, so each redraw would leave a stale copy behind.
+ * place, so each redraw would leave a stale copy behind. A trailing " · <elapsed>"
+ * is kept when there is room, because the ticking time is the sign of life.
  */
 export function fitToColumns(text: string, columns: number | undefined): string {
   // Some pseudo-terminals report 0 columns; any unusable width counts as 80.
   const usable = typeof columns === 'number' && Number.isFinite(columns) && columns > 0;
   const width = Math.max(1, (usable ? columns : 80) - 4);
-  return text.length <= width ? text : `${text.slice(0, width - 1)}…`;
+  if (text.length <= width) return text;
+  const tailAt = text.lastIndexOf(' · ');
+  const tail = tailAt > 0 ? text.slice(tailAt) : '';
+  // Keep the tail only when some of the text in front of it still fits.
+  if (tail && tail.length + 8 <= width) {
+    return `${text.slice(0, width - tail.length - 1)}…${tail}`;
+  }
+  return `${text.slice(0, width - 1)}…`;
 }
 
 function mergeEnvFile(

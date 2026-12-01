@@ -3639,10 +3639,17 @@ describe('local server wait', () => {
   it('fitToColumns keeps a spinner line on one row', () => {
     expect(fitToColumns('short line', 40)).toBe('short line');
     const long = `${DOWNLOAD_PHASE} · 2m 05s`;
-    const cut = fitToColumns(long, 40);
-    expect(cut.length).toBeLessThanOrEqual(36);
-    expect(cut.endsWith('…')).toBe(true);
-    expect(long.startsWith(cut.slice(0, -1))).toBe(true);
+    // The elapsed time is the sign of life, so a narrow terminal keeps it and
+    // shortens the text in front of it.
+    const narrow = fitToColumns(long, 52);
+    expect(narrow).toHaveLength(48);
+    expect(narrow.startsWith('Downloading the embedding model')).toBe(true);
+    expect(narrow.endsWith('… · 2m 05s')).toBe(true);
+    expect(fitToColumns(long, 40)).toHaveLength(36);
+    expect(fitToColumns(long, 40).endsWith('… · 2m 05s')).toBe(true);
+    // Too narrow to keep the time, or no time to keep: cut at the end.
+    expect(fitToColumns(long, 12)).toBe('Downloa…');
+    expect(fitToColumns('x'.repeat(77), 40)).toBe(`${'x'.repeat(35)}…`);
     expect(fitToColumns(long, undefined)).toBe(fitToColumns(long, 80));
     expect(fitToColumns('x'.repeat(76), undefined)).toBe('x'.repeat(76));
     expect(fitToColumns('x'.repeat(77), undefined)).toHaveLength(76);
