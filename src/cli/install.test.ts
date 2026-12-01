@@ -37,9 +37,13 @@ import {
   validateInstallPrerequisites,
   verifyAutoMemEndpoint,
   waitForAutoMemEndpoint,
+  waitForLocalServer,
+  localApiExitedError,
+  fitToColumns,
+  LOCAL_SERVER_WAIT_MS,
   writeProjectEnv,
 } from './install.js';
-import { waitForDocker, type DockerStatus } from './local-docker.js';
+import { waitForDocker, type ApiContainerProbe, type DockerStatus } from './local-docker.js';
 
 describe('guided install helpers', () => {
   it('plans Codex files in CODEX_HOME when it is configured', () => {
@@ -3255,5 +3259,376 @@ describe('local-Docker-first defaults', () => {
       }).catch((err) => err);
       expect(none.hint).toContain('docker-desktop');
     });
+  });
+});
+
+describe('local server wait', () => {
+  const ENDPOINT = 'http://127.0.0.1:8001';
+  const DOWNLOAD_PHASE = 'Downloading the embedding model (~1.2GB, first run only)';
+  const DOWNLOAD_TAIL = [
+    '2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-large-en-v1.5 embedding model (~1.2GB, first time only)',
+    'Model will be cached to: /root/.config/automem/models',
+    'This may take 1-2 minutes...',
+  ];
+  const RETRY =
+    'npx @verygoodplugins/mcp-automem@latest install --target local --local-dir ~/.automem/server --yes';
+  const FULL_WAIT_MESSAGE =
+    'AutoMem endpoint did not become healthy after 151 attempts: Could not reach AutoMem endpoint http://127.0.0.1:8001: fetch failed';
+  const refused = async (): Promise<never> => {
+    throw new TypeError('fetch failed');
+  };
+  const containerProbe = (overrides: Partial<ApiContainerProbe> = {}): ApiContainerProbe => ({
+    status: 'running',
+    restarting: false,
+    exitCode: 0,
+    restartCount: 0,
+    logTail: [],
+    ...overrides,
+  });
+
+  it('waits five minutes for a local server', () => {
+    expect(LOCAL_SERVER_WAIT_MS).toBe(300_000);
+  });
+
+  it('waitForAutoMemEndpoint stops at once when abortCheck returns a reason', async () => {
+    let fetches = 0;
+    let checks = 0;
+    const result = await waitForAutoMemEndpoint({
+      endpoint: ENDPOINT,
+      fetchFn: async () => {
+        fetches += 1;
+        throw new TypeError('fetch failed');
+      },
+      attempts: 10,
+      intervalMs: 1,
+      abortCheck: () => {
+        checks += 1;
+        return checks === 1 ? undefined : 'the flask-api container exited with code 1';
+      },
+    });
+    expect(result).toMatchObject({ ok: false, aborted: true });
+    if (!result.ok) expect(result.message).toContain('the flask-api container exited with code 1');
+    expect(fetches).toBe(1);
+  });
+
+  it('waitForLocalServer outlasts the old 60 s cap and reports elapsed time', async () => {
+    vi.useFakeTimers();
+    try {
+      const progress: string[] = [];
+      let settled = false;
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        requireHealthy: true,
+        fetchFn: refused,
+        onProgress: (text) => progress.push(text),
+      });
+      void promise.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(settled).toBe(false);
+      expect(progress.some((text) => text.includes('1m 0'))).toBe(true);
+      expect(progress[0]).toBe('Waiting for AutoMem to come online… · 0m 00s');
+      await vi.advanceTimersByTimeAsync(LOCAL_SERVER_WAIT_MS);
+      const result = await promise;
+      expect(result.ok).toBe(false);
+      expect(result.waitedMs).toBeGreaterThanOrEqual(LOCAL_SERVER_WAIT_MS);
+      if (!result.ok) {
+        expect(result.aborted).toBeUndefined();
+        expect(result.message).toMatch(/fetch failed/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waitForLocalServer succeeds when health turns good at about 90 s', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const fetchFn = async () => {
+        if (Date.now() - start < 90_000) throw new TypeError('fetch failed');
+        return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+      };
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        requireHealthy: true,
+        fetchFn,
+        onProgress: () => {},
+      });
+      await vi.advanceTimersByTimeAsync(100_000);
+      const result = await promise;
+      expect(result.ok).toBe(true);
+      expect(result.waitedMs).toBeGreaterThanOrEqual(90_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waitForLocalServer fails fast when the API container has exited', async () => {
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        project: 'server',
+        requireHealthy: true,
+        fetchFn: refused,
+        probe: () => containerProbe({ status: 'exited', exitCode: 1 }),
+        onProgress: () => {},
+      });
+      void promise.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).toBe(true);
+      const result = await promise;
+      expect(result).toMatchObject({ ok: false, aborted: true });
+      if (!result.ok) expect(result.message).toMatch(/exited with code 1/);
+      expect(result.waitedMs).toBeLessThan(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waitForLocalServer fails fast on a restart loop', async () => {
+    vi.useFakeTimers();
+    try {
+      const counts = [0, 1, 2];
+      let call = 0;
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        project: 'server',
+        requireHealthy: true,
+        fetchFn: refused,
+        probe: () => {
+          const restartCount = counts[Math.min(call, counts.length - 1)];
+          call += 1;
+          return containerProbe({ restartCount });
+        },
+        onProgress: () => {},
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const result = await promise;
+      expect(result).toMatchObject({ ok: false, aborted: true });
+      if (!result.ok) expect(result.message).toMatch(/restarted 2 times/);
+      expect(call).toBe(3);
+      expect(result.waitedMs).toBeLessThan(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function milestonesOver95s(options: {
+    project?: string;
+    probe?: (project: string) => ApiContainerProbe | undefined;
+  }): Promise<{ milestones: string[]; progress: string[] }> {
+    vi.useFakeTimers();
+    try {
+      const milestones: string[] = [];
+      const progress: string[] = [];
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        requireHealthy: true,
+        deadlineMs: 95_000,
+        fetchFn: refused,
+        ...options,
+        onProgress: (text) => progress.push(text),
+        onMilestone: (text) => milestones.push(text),
+      });
+      await vi.advanceTimersByTimeAsync(100_000);
+      await promise;
+      return { milestones, progress };
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('announces a constant phase once plus a line every 30 s', async () => {
+    const { milestones, progress } = await milestonesOver95s({
+      project: 'server',
+      probe: () => containerProbe({ logTail: DOWNLOAD_TAIL }),
+    });
+    expect(milestones).toHaveLength(4);
+    expect(milestones[0]).toBe(`Still waiting for AutoMem · 0m 00s · ${DOWNLOAD_PHASE}`);
+    expect(milestones.slice(1)).toEqual([
+      `Still waiting for AutoMem · 0m 30s · ${DOWNLOAD_PHASE}`,
+      `Still waiting for AutoMem · 1m 00s · ${DOWNLOAD_PHASE}`,
+      `Still waiting for AutoMem · 1m 30s · ${DOWNLOAD_PHASE}`,
+    ]);
+    expect(progress[0]).toBe(`${DOWNLOAD_PHASE} · 0m 00s`);
+    // Server log text itself never reaches the progress line.
+    expect(progress.join('\n')).not.toContain('This may take');
+  });
+
+  it('prints a timed milestone every 30 s when no phase is known', async () => {
+    const { milestones } = await milestonesOver95s({
+      project: 'server',
+      probe: () => containerProbe(),
+    });
+    expect(milestones).toEqual([
+      'Still waiting for AutoMem · 0m 30s',
+      'Still waiting for AutoMem · 1m 00s',
+      'Still waiting for AutoMem · 1m 30s',
+    ]);
+  });
+
+  it('never probes without a Compose project', async () => {
+    const probe = vi.fn(() => containerProbe({ status: 'exited', exitCode: 1 }));
+    const { milestones } = await milestonesOver95s({ probe });
+    expect(probe).not.toHaveBeenCalled();
+    expect(milestones).toHaveLength(3);
+  });
+
+  it('treats a throwing probe as unknown instead of rejecting the wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const promise = waitForLocalServer({
+        endpoint: ENDPOINT,
+        project: 'server',
+        requireHealthy: true,
+        deadlineMs: 10_000,
+        fetchFn: refused,
+        probe: () => {
+          throw new Error('spawn docker ENOENT');
+        },
+        onProgress: () => {},
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const result = await promise;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.aborted).toBeUndefined();
+        expect(result.phase).toBeUndefined();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fitToColumns keeps a spinner line on one row', () => {
+    expect(fitToColumns('short line', 40)).toBe('short line');
+    const long = `${DOWNLOAD_PHASE} · 2m 05s`;
+    const cut = fitToColumns(long, 40);
+    expect(cut.length).toBeLessThanOrEqual(36);
+    expect(cut.endsWith('…')).toBe(true);
+    expect(long.startsWith(cut.slice(0, -1))).toBe(true);
+    expect(fitToColumns(long, undefined)).toBe(fitToColumns(long, 80));
+    expect(fitToColumns('x'.repeat(76), undefined)).toBe('x'.repeat(76));
+    expect(fitToColumns('x'.repeat(77), undefined)).toHaveLength(76);
+  });
+
+  it('after a full wait the timeout hint says the server may still be starting', () => {
+    const err = localHealthTimeoutError({
+      endpoint: ENDPOINT,
+      localDir: '/tmp/automem-server',
+      waitMessage: FULL_WAIT_MESSAGE,
+      retryCommand: RETRY,
+      waitedMs: 300_000,
+      inspect: { composePs: 'flask-api   Up 5 minutes' },
+    });
+    expect(err.message).toBe(
+      'The local server started, but AutoMem did not answer at http://127.0.0.1:8001 within 5 minutes.'
+    );
+    expect(err.message).not.toMatch(/151 attempts/);
+    const hint = err.hint ?? '';
+    expect(hint).toContain('5 minutes');
+    expect(hint).toMatch(/may still be starting/);
+    expect(hint).toContain('docker compose logs -f flask-api');
+    expect(hint).toContain('curl http://127.0.0.1:8001/health');
+    expect(hint).toContain(RETRY);
+    expect(hint).toMatch(/reuses the running server/);
+    expect(hint).toMatch(/tokens/);
+    expect(hint).toContain('Containers right now:');
+    expect(hint).not.toContain('Starting Flask API');
+    expect(hint).not.toContain('Last seen:');
+    expect(hint).not.toMatch(/151 attempts/);
+  });
+
+  it('a full-wait hint names the last boot phase when it is known', () => {
+    const hint = localHealthRecoveryHint({
+      endpoint: ENDPOINT,
+      localDir: '/tmp/automem-server',
+      waitMessage: FULL_WAIT_MESSAGE,
+      retryCommand: RETRY,
+      waitedMs: 301_234,
+      phase: DOWNLOAD_PHASE,
+      inspect: {},
+    });
+    expect(hint).toContain(`Last seen: ${DOWNLOAD_PHASE}.`);
+    expect(hint).toContain('5 minutes');
+  });
+
+  it('a short wait or a degraded server still gets the existing hint', () => {
+    const today = localHealthRecoveryHint({
+      endpoint: ENDPOINT,
+      localDir: '/tmp/automem-server',
+      waitMessage: FULL_WAIT_MESSAGE,
+      retryCommand: RETRY,
+      inspect: {},
+    });
+    expect(
+      localHealthRecoveryHint({
+        endpoint: ENDPOINT,
+        localDir: '/tmp/automem-server',
+        waitMessage: FULL_WAIT_MESSAGE,
+        retryCommand: RETRY,
+        waitedMs: 30_000,
+        phase: DOWNLOAD_PHASE,
+        inspect: {},
+      })
+    ).toBe(today);
+    const degraded = 'AutoMem is degraded (FalkorDB disconnected, Qdrant connected).';
+    expect(
+      localHealthRecoveryHint({
+        endpoint: ENDPOINT,
+        localDir: '/tmp/automem-server',
+        waitMessage: degraded,
+        retryCommand: RETRY,
+        waitedMs: 300_000,
+        inspect: {},
+      })
+    ).toBe(
+      localHealthRecoveryHint({
+        endpoint: ENDPOINT,
+        localDir: '/tmp/automem-server',
+        waitMessage: degraded,
+        retryCommand: RETRY,
+        inspect: {},
+      })
+    );
+    expect(today).toContain('What to try:');
+    expect(
+      localHealthTimeoutError({
+        endpoint: ENDPOINT,
+        localDir: '/tmp/automem-server',
+        waitMessage: FULL_WAIT_MESSAGE,
+        retryCommand: RETRY,
+        waitedMs: 30_000,
+        inspect: {},
+      }).message
+    ).toBe(
+      'The local server started, but AutoMem did not answer at http://127.0.0.1:8001 within 30 seconds.'
+    );
+  });
+
+  it('localApiExitedError shows the redacted crash log and how to read the rest', () => {
+    const err = localApiExitedError({
+      localDir: '/tmp/AutoMem Server',
+      reason: 'the flask-api container exited with code 1',
+      retryCommand: RETRY,
+      inspect: { apiLogs: 'Authorization: Bearer abc123\nRuntimeError: boom' },
+    });
+    expect(err).toBeInstanceOf(InstallError);
+    expect(err.message).toBe(
+      'The AutoMem API stopped before it came online: the flask-api container exited with code 1.'
+    );
+    const hint = err.hint ?? '';
+    expect(hint).toContain('RuntimeError: boom');
+    expect(hint).not.toContain('abc123');
+    expect(hint).toContain("cd '/tmp/AutoMem Server' && docker compose logs flask-api --tail 80");
+    expect(hint).toContain(RETRY);
+    expect(hint.indexOf('RuntimeError: boom')).toBeLessThan(hint.indexOf('--tail 80'));
+    expect(hint.indexOf('--tail 80')).toBeLessThan(hint.indexOf(RETRY));
   });
 });

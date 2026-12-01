@@ -123,9 +123,36 @@ function portNumber(value: string | undefined): number | undefined {
   return number >= 1 && number <= 65535 ? number : undefined;
 }
 
+/** Parsed <localDir>/.env; {} when the file is absent or unreadable. */
+export function readServerEnv(localDir: string): Record<string, string> {
+  try {
+    return parseDotenv(fs.readFileSync(path.join(localDir, '.env'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The project name Compose gives a stack started from `localDir`: COMPOSE_PROJECT_NAME
+ * from the environment, then from the server .env, otherwise the normalised
+ * directory name.
+ */
+export function composeProjectName(
+  localDir: string,
+  env: NodeJS.ProcessEnv,
+  serverEnv: Record<string, string>
+): string {
+  const configured = env.COMPOSE_PROJECT_NAME || serverEnv.COMPOSE_PROJECT_NAME;
+  if (configured) return configured;
+  return path
+    .basename(localDir)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[-_]+/, '');
+}
+
 export function readLocalPorts(localDir: string, env: NodeJS.ProcessEnv = process.env): LocalPorts {
-  const envFile = path.join(localDir, '.env');
-  const file = fs.existsSync(envFile) ? parseDotenv(fs.readFileSync(envFile, 'utf8')) : {};
+  const file = readServerEnv(localDir);
   return Object.fromEntries(
     Object.entries(LOCAL_PORTS).map(([key, spec]) => {
       const value = env[key] || file[key];
@@ -431,4 +458,160 @@ export function portEnv(ports: LocalPorts): Record<LocalPortKey, string> {
   return Object.fromEntries(
     Object.entries(ports).map(([key, value]) => [key, String(value)])
   ) as Record<LocalPortKey, string>;
+}
+
+/** Mask credentials in container output before any of it reaches the terminal. */
+export function redactLogSnippet(text: string): string {
+  return text
+    .replace(/Bearer\s+\S+/gi, 'Bearer ***')
+    .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD))\s*=\s*\S+/gi, '$1=***');
+}
+
+export type ApiContainerProbe = {
+  /** docker State.Status: created | running | restarting | exited | dead | paused */
+  status: string;
+  restarting: boolean;
+  exitCode: number;
+  restartCount: number;
+  /**
+   * Newest log lines, oldest first: time-ordered across both streams, timestamp
+   * prefix removed, split on \r and \n, ANSI codes removed, redacted, empty lines
+   * dropped. At most 8.
+   */
+  logTail: string[];
+};
+
+const LOG_TAIL_LINES = 8;
+const PROBE_TIMEOUT_MS = 3_000;
+const DOCKER_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+
+/**
+ * Merge the two streams of `docker logs --timestamps` in time order. Docker keeps
+ * stdout and stderr apart, so plain concatenation is not chronological; the
+ * fixed-width UTC timestamp prefix sorts correctly as a string.
+ */
+export function orderLogLines(stdout: string, stderr: string): string[] {
+  const entries: { key: string; text: string }[] = [];
+  for (const stream of [stdout, stderr]) {
+    let key = '';
+    for (const entry of stream.split('\n')) {
+      const stamp = DOCKER_TIMESTAMP.exec(entry);
+      if (stamp) key = stamp[0];
+      entries.push({ key, text: stamp ? entry.slice(stamp[0].length) : entry });
+    }
+  }
+  // Array.prototype.sort is stable, so same-key entries keep their stream order.
+  entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return entries.flatMap(({ text }) =>
+    text
+      .split('\r')
+      .map((segment) => redactLogSnippet(segment.replace(ANSI_ESCAPE, '')).trimEnd())
+      .filter(Boolean)
+  );
+}
+
+function safeRun(run: CapturedCommand, args: string[]): ReturnType<CapturedCommand> {
+  try {
+    return run('docker', args, PROBE_TIMEOUT_MS);
+  } catch {
+    return { ok: false, stdout: '' };
+  }
+}
+
+/**
+ * State and recent log lines of a Compose project's flask-api container, using
+ * plain docker calls (never `docker compose`, which needs the project files).
+ * Returns undefined, meaning "unknown", whenever anything is missing or unparsable.
+ */
+export function probeApiContainer(
+  project: string,
+  run: CapturedCommand = captureCommand
+): ApiContainerProbe | undefined {
+  const ps = safeRun(run, [
+    'ps',
+    '-a',
+    '-q',
+    '--filter',
+    `label=com.docker.compose.project=${project}`,
+    '--filter',
+    'label=com.docker.compose.service=flask-api',
+  ]);
+  const id = ps.ok
+    ? ps.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean)
+    : undefined;
+  if (!id) return undefined;
+  const inspected = safeRun(run, [
+    'inspect',
+    '--format',
+    '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}',
+    id,
+  ]);
+  if (!inspected.ok) return undefined;
+  const fields = inspected.stdout.trim().split(/\s+/);
+  if (
+    fields.length !== 4 ||
+    !/^[a-z]+$/.test(fields[0]) ||
+    !/^(?:true|false)$/.test(fields[1]) ||
+    !/^-?\d+$/.test(fields[2]) ||
+    !/^\d+$/.test(fields[3])
+  )
+    return undefined;
+  const logs = safeRun(run, ['logs', '--timestamps', '--tail', String(LOG_TAIL_LINES), id]);
+  return {
+    status: fields[0],
+    restarting: fields[1] === 'true',
+    exitCode: Number(fields[2]),
+    restartCount: Number(fields[3]),
+    logTail: logs.ok ? orderLogLines(logs.stdout, logs.stderr ?? '').slice(-LOG_TAIL_LINES) : [],
+  };
+}
+
+/**
+ * Why waiting longer is pointless: the API exited, is dead, or has restarted at
+ * least twice since the wait began (Compose restarts it `unless-stopped`).
+ */
+export function apiContainerFailure(
+  probe: ApiContainerProbe | undefined,
+  baselineRestarts: number
+): string | undefined {
+  if (!probe) return undefined;
+  if (probe.status === 'exited')
+    return `the flask-api container exited with code ${probe.exitCode}`;
+  if (probe.status === 'dead') return 'the flask-api container is dead';
+  const restarts = probe.restartCount - baselineRestarts;
+  if (restarts >= 2) return `the flask-api container restarted ${restarts} times`;
+  return undefined;
+}
+
+const DOWNLOAD_STARTED = /Downloading \S+ embedding model \(~([^,)\s]+)/;
+const DOWNLOAD_OVER = [
+  /ready \(dimension=/,
+  /Serving Flask app/,
+  /Running on http/,
+  /Loading \S+ from cache/,
+];
+
+/**
+ * A short phrase for a boot phase we recognise, else undefined. Never raw log
+ * text: some normal boot lines look alarming (an expected vector-store 404).
+ */
+export function describeBootPhase(logTail: string[]): string | undefined {
+  for (let index = logTail.length - 1; index >= 0; index -= 1) {
+    const line = logTail[index];
+    const download = DOWNLOAD_STARTED.exec(line);
+    if (download) return `Downloading the embedding model (~${download[1]}, first run only)`;
+    if (DOWNLOAD_OVER.some((pattern) => pattern.test(line))) return undefined;
+  }
+  return undefined;
+}
+
+/** 5_000 -> '0m 05s', 125_000 -> '2m 05s'. */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }

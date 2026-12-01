@@ -40,11 +40,29 @@ case "$1" in
   --version) exit 0 ;;
   info) test -f "$FAKE_DOCKER_READY" ; exit $? ;;
   ps)
+    # The installer's container probe: ps -a -q --filter label=…project=<name> …
+    if [ "$FAKE_CRASH" = 1 ] && [ "$2" = -a ]; then
+      if [ "$5" = "label=com.docker.compose.project=$FAKE_CRASH_PROJECT" ]; then echo fake-crashed-api; fi
+      exit 0
+    fi
     if { [ "$FAKE_EXISTING" = 1 ] || [ -f "$FAKE_REUSE_READY" ]; } && { [ "$3" = "expose=8001" ] || [ "$3" = "publish=$FAKE_API_PORT" ]; }; then echo fake-api; fi
     exit 0 ;;
-  inspect) cat "$FAKE_INSPECT"; exit 0 ;;
+  inspect)
+    if [ "$FAKE_CRASH" = 1 ] && [ "$3" = '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}' ]; then
+      echo 'exited false 1 0'; exit 0
+    fi
+    cat "$FAKE_INSPECT"; exit 0 ;;
+  logs)
+    [ "$FAKE_CRASH" = 1 ] || exit 1
+    printf '%s\\n' '2026-11-25T10:44:59.473820719Z 2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001' '2026-11-25T10:44:59.500000000Z AUTOMEM_API_TOKEN=supersecret'
+    printf '%s\\n' '2026-11-25T10:44:59.480000000Z Traceback (most recent call last):' '2026-11-25T10:44:59.490000000Z RuntimeError: boom' >&2
+    exit 0 ;;
   compose)
     echo "docker $*" >> "$FAKE_LOG"
+    if [ "$FAKE_CRASH" = 1 ] && [ "$2" = logs ]; then
+      printf '%s\\n' 'flask-api-1  | Traceback (most recent call last):' 'flask-api-1  | AUTOMEM_API_TOKEN=supersecret' 'flask-api-1  | RuntimeError: boom'
+      exit 0
+    fi
     printf '%s %s %s %s %s\\n' "$FALKORDB_HOST_PORT" "$FALKORDB_BROWSER_HOST_PORT" "$QDRANT_HOST_PORT" "$QDRANT_GRPC_HOST_PORT" "$AUTOMEM_API_HOST_PORT" > "$FAKE_PORTS"
     if [ "$FAKE_RACE" = 1 ] && [ ! -f "$FAKE_COMPOSE_FAILED" ]; then
       touch "$FAKE_COMPOSE_FAILED"
@@ -574,6 +592,85 @@ async function headlessRace() {
   }
 }
 
+// A new install whose API container crashes on boot. The installer probes the
+// flask-api container while it waits, so it must stop within seconds (not after
+// the five-minute wait) and show the crash log with secrets redacted.
+async function headlessCrash() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-local-headless-crash-'));
+  try {
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home);
+    const bin = fakeExecutables(home, false);
+    const ready = path.join(root, 'docker-ready');
+    const log = path.join(root, 'calls.log');
+    fs.writeFileSync(ready, '');
+    const selected = new Set();
+    while (selected.size < 5) selected.add(await freePort());
+    const [falkor, browser, qdrant, grpc, api] = selected;
+    const started = Date.now();
+    const result = spawnSync(
+      process.execPath,
+      [
+        dist,
+        'install',
+        '--target',
+        'local',
+        '--local-dir',
+        path.join(home, 'server'),
+        '--no-agent-install',
+        '--yes',
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: {
+          HOME: home,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          TMPDIR: os.tmpdir(),
+          NO_COLOR: '1',
+          AUTOMEM_NO_ANIM: '1',
+          CI: '1',
+          FAKE_LOG: log,
+          FAKE_DOCKER_READY: ready,
+          FAKE_EXISTING: '0',
+          FAKE_REUSE_READY: path.join(root, 'not-running'),
+          FAKE_CRASH: '1',
+          // Compose names the project after the --local-dir basename.
+          FAKE_CRASH_PROJECT: 'server',
+          FAKE_COMPOSE_STARTED: path.join(root, 'started'),
+          FAKE_PORTS: path.join(root, 'ports'),
+          FAKE_API_PORT: String(api),
+          FALKORDB_HOST_PORT: String(falkor),
+          FALKORDB_BROWSER_HOST_PORT: String(browser),
+          QDRANT_HOST_PORT: String(qdrant),
+          QDRANT_GRPC_HOST_PORT: String(grpc),
+          // Nothing listens here, so /health never answers.
+          AUTOMEM_API_HOST_PORT: String(api),
+        },
+      }
+    );
+    const elapsed = Date.now() - started;
+    const out = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    assert.equal(result.error, undefined, `installer did not finish: ${result.error}`);
+    assert.notEqual(result.status, 0, 'a crashed API fails the install');
+    assert.ok(elapsed < 30_000, `installer took ${elapsed} ms to notice the crash`);
+    assert.match(out, /stopped before it came online/);
+    assert.match(out, /exited with code 1/);
+    assert.match(out, /RuntimeError: boom/);
+    assert.match(out, /docker compose logs flask-api --tail 80/);
+    assert.doesNotMatch(out, /did not come online/);
+    assert.ok(!out.includes('supersecret'), 'container secret not displayed');
+    assert.equal(
+      (fs.readFileSync(log, 'utf8').match(/docker compose --env-file \.env up/g) ?? []).length,
+      1
+    );
+    console.log('local guided install (headless crash) … pass');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 preview();
 for (const kind of [
   'start',
@@ -588,3 +685,4 @@ for (const kind of [
 ])
   await scenario(kind);
 await headlessRace();
+await headlessCrash();
