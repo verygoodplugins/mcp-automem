@@ -2,7 +2,7 @@
 // CLI, isolated HOME and a mock API. It never starts or changes real containers.
 // Run after `npm run build`: node tests/e2e/local-guided-install.mjs
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn as spawnChild, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -40,19 +40,36 @@ case "$1" in
   --version) exit 0 ;;
   info) test -f "$FAKE_DOCKER_READY" ; exit $? ;;
   ps)
-    # The installer's container probe: ps -a -q --filter label=…project=<name> …
-    if [ "$FAKE_CRASH" = 1 ] && [ "$2" = -a ]; then
-      if [ "$5" = "label=com.docker.compose.project=$FAKE_CRASH_PROJECT" ]; then echo fake-crashed-api; fi
+    # The installer's container probe:
+    # ps -a -q --filter label=…project=<name> --filter label=…service=flask-api --filter label=…oneoff=False
+    if { [ "$FAKE_CRASH" = 1 ] || [ "$FAKE_BOOT" = 1 ]; } && [ "$2" = -a ]; then
+      if [ "$5" = "label=com.docker.compose.project=$FAKE_PROBE_PROJECT" ] && [ "$9" = label=com.docker.compose.oneoff=False ]; then echo fake-probed-api; fi
       exit 0
     fi
     if { [ "$FAKE_EXISTING" = 1 ] || [ -f "$FAKE_REUSE_READY" ]; } && { [ "$3" = "expose=8001" ] || [ "$3" = "publish=$FAKE_API_PORT" ]; }; then echo fake-api; fi
     exit 0 ;;
   inspect)
-    if [ "$FAKE_CRASH" = 1 ] && [ "$3" = '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}' ]; then
-      echo 'exited false 1 0'; exit 0
+    if [ "$3" = '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}' ]; then
+      if [ "$FAKE_CRASH" = 1 ]; then echo 'exited false 1 0'; exit 0; fi
+      if [ "$FAKE_BOOT" = 1 ]; then echo 'running false 0 0'; exit 0; fi
     fi
     cat "$FAKE_INSPECT"; exit 0 ;;
   logs)
+    if [ "$FAKE_BOOT" = 1 ]; then
+      # A first boot mid-download, as docker logs --timestamps prints it: Python
+      # logging on stdout, warnings on stderr. Only the probe's exact argv answers.
+      [ $# = 5 ] && [ "$2 $3 $4 $5" = '--timestamps --tail 8 fake-probed-api' ] || exit 1
+      printf '%s\\n' \\
+        '2026-11-25T10:44:59.473820719Z 2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001' \\
+        '2026-11-25T10:44:59.666000000Z 2026-11-25 10:44:59,666 | INFO | automem.embedding.fastembed | Auto-selected fastembed model for 1024 dimensions: BAAI/bge-large-en-v1.5' \\
+        '2026-11-25T10:44:59.667090803Z 2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-large-en-v1.5 embedding model (~1.2GB, first time only)' \\
+        '2026-11-25T10:44:59.667092000Z Model will be cached to: /root/.config/automem/models' \\
+        '2026-11-25T10:44:59.667093886Z This may take 1-2 minutes...'
+      printf '%s\\n' \\
+        '2026-11-25T10:44:59.477777303Z /usr/local/lib/python3.11/site-packages/qdrant_client/qdrant_remote.py:130: UserWarning: Api key is used with an insecure connection.' \\
+        '2026-11-25T10:44:59.477781261Z   warnings.warn("Api key is used with an insecure connection.")' >&2
+      exit 0
+    fi
     [ "$FAKE_CRASH" = 1 ] || exit 1
     printf '%s\\n' '2026-11-25T10:44:59.473820719Z 2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001' '2026-11-25T10:44:59.500000000Z AUTOMEM_API_TOKEN=supersecret'
     printf '%s\\n' '2026-11-25T10:44:59.480000000Z Traceback (most recent call last):' '2026-11-25T10:44:59.490000000Z RuntimeError: boom' >&2
@@ -637,7 +654,7 @@ async function headlessCrash() {
           FAKE_REUSE_READY: path.join(root, 'not-running'),
           FAKE_CRASH: '1',
           // Compose names the project after the --local-dir basename.
-          FAKE_CRASH_PROJECT: 'server',
+          FAKE_PROBE_PROJECT: 'server',
           FAKE_COMPOSE_STARTED: path.join(root, 'started'),
           FAKE_PORTS: path.join(root, 'ports'),
           FAKE_API_PORT: String(api),
@@ -655,10 +672,11 @@ async function headlessCrash() {
     assert.equal(result.error, undefined, `installer did not finish: ${result.error}`);
     assert.notEqual(result.status, 0, 'a crashed API fails the install');
     assert.ok(elapsed < 30_000, `installer took ${elapsed} ms to notice the crash`);
-    assert.match(out, /stopped before it came online/);
+    assert.match(out, /The AutoMem API did not start/);
     assert.match(out, /exited with code 1/);
     assert.match(out, /RuntimeError: boom/);
     assert.match(out, /docker compose logs flask-api --tail 80/);
+    assert.match(out, /docker compose up -d flask-api/);
     assert.doesNotMatch(out, /did not come online/);
     assert.ok(!out.includes('supersecret'), 'container secret not displayed');
     assert.equal(
@@ -667,6 +685,119 @@ async function headlessCrash() {
     );
     console.log('local guided install (headless crash) … pass');
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A new install on a slow first boot: the API container is up and downloading
+// its embedding model, and /health answers only after about 33 s. Headless
+// output has no spinner redraws, so the wait prints plain milestone lines: the
+// recognised phase at once, then one at 30 s. The phase comes from the real
+// probe argv (`docker logs --timestamps --tail 8 <id>`) through the fake docker.
+async function headlessSlowBoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-local-headless-boot-'));
+  let mock;
+  let child;
+  let killTimer;
+  try {
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home);
+    const bin = fakeExecutables(home, false);
+    const ready = path.join(root, 'docker-ready');
+    const log = path.join(root, 'calls.log');
+    const started = path.join(root, 'started');
+    fs.writeFileSync(ready, '');
+    const selected = new Set();
+    while (selected.size < 5) selected.add(await freePort());
+    const [falkor, browser, qdrant, grpc, api] = selected;
+    // Async spawn: a spawnSync would block this process, so the mock could never answer.
+    child = spawnChild(
+      process.execPath,
+      [
+        dist,
+        'install',
+        '--target',
+        'local',
+        '--local-dir',
+        path.join(home, 'server'),
+        '--no-agent-install',
+        '--yes',
+      ],
+      {
+        cwd: root,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          HOME: home,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          TMPDIR: os.tmpdir(),
+          NO_COLOR: '1',
+          AUTOMEM_NO_ANIM: '1',
+          CI: '1',
+          FAKE_LOG: log,
+          FAKE_DOCKER_READY: ready,
+          FAKE_EXISTING: '0',
+          FAKE_REUSE_READY: path.join(root, 'not-running'),
+          FAKE_BOOT: '1',
+          // Compose names the project after the --local-dir basename.
+          FAKE_PROBE_PROJECT: 'server',
+          FAKE_COMPOSE_STARTED: started,
+          FAKE_PORTS: path.join(root, 'ports'),
+          FAKE_API_PORT: String(api),
+          FALKORDB_HOST_PORT: String(falkor),
+          FALKORDB_BROWSER_HOST_PORT: String(browser),
+          QDRANT_HOST_PORT: String(qdrant),
+          QDRANT_GRPC_HOST_PORT: String(grpc),
+          AUTOMEM_API_HOST_PORT: String(api),
+        },
+      }
+    );
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (data) => (out += data));
+    child.stderr.setEncoding('utf8').on('data', (data) => (out += data));
+    let exitCode;
+    const exited = new Promise((resolve) =>
+      child.on('exit', (code) => {
+        exitCode = code;
+        resolve();
+      })
+    );
+    killTimer = setTimeout(() => child.kill('SIGKILL'), 90_000);
+    // The API port must stay free until Compose has "started" the stack: the
+    // --yes preflight refuses a taken port.
+    while (!fs.existsSync(started) && exitCode === undefined) await sleep(50);
+    assert.ok(fs.existsSync(started), `Compose never started:\n${out.slice(-3000)}`);
+    await Promise.race([exited, sleep(33_000)]);
+    if (exitCode === undefined) mock = await createMock({ port: api });
+    await exited;
+    clearTimeout(killTimer);
+    try {
+      assert.equal(exitCode, 0, 'a slow first boot still installs');
+      assert.ok(
+        out.includes('Downloading the embedding model (~1.2GB, first run only) · 0m 0'),
+        'the recognised phase is printed when first seen'
+      );
+      assert.ok(
+        out.includes(
+          'Still waiting for AutoMem · 0m 30s · Downloading the embedding model (~1.2GB, first run only)'
+        ),
+        'a plain milestone line at 30 s'
+      );
+      assert.ok(out.includes('AutoMem is online (after 0m 3'), 'the wait time is reported');
+      // Server log text itself never reaches a normal install's output.
+      assert.ok(!out.includes('This may take'), 'raw log text not displayed');
+      const calls = fs.readFileSync(log, 'utf8');
+      // The same Compose calls as any new install: the one `up`, nothing else.
+      assert.equal((calls.match(/docker compose/g) ?? []).length, 1);
+      assert.equal((calls.match(/docker compose --env-file \.env up/g) ?? []).length, 1);
+    } catch (error) {
+      console.error(`local guided install (headless slow boot) … FAIL\n${out.slice(-5000)}`);
+      throw error;
+    }
+    console.log('local guided install (headless slow boot) … pass');
+  } finally {
+    clearTimeout(killTimer);
+    if (child && child.exitCode === null) child.kill('SIGKILL');
+    if (mock) await mock.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
@@ -686,3 +817,4 @@ for (const kind of [
   await scenario(kind);
 await headlessRace();
 await headlessCrash();
+await headlessSlowBoot();

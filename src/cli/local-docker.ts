@@ -144,15 +144,24 @@ export function composeProjectName(
 ): string {
   const configured = env.COMPOSE_PROJECT_NAME || serverEnv.COMPOSE_PROJECT_NAME;
   if (configured) return configured;
+  // Compose runs with this cwd and names the project after the real folder: a
+  // symlink resolves to its target, and '.' to the current directory's name.
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(localDir);
+  } catch {
+    resolved = path.resolve(localDir);
+  }
   return path
-    .basename(localDir)
+    .basename(resolved)
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '')
     .replace(/^[-_]+/, '');
 }
 
 export function readLocalPorts(localDir: string, env: NodeJS.ProcessEnv = process.env): LocalPorts {
-  const file = readServerEnv(localDir);
+  const envFile = path.join(localDir, '.env');
+  const file = fs.existsSync(envFile) ? parseDotenv(fs.readFileSync(envFile, 'utf8')) : {};
   return Object.fromEntries(
     Object.entries(LOCAL_PORTS).map(([key, spec]) => {
       const value = env[key] || file[key];
@@ -537,14 +546,20 @@ export function probeApiContainer(
     `label=com.docker.compose.project=${project}`,
     '--filter',
     'label=com.docker.compose.service=flask-api',
+    // `docker compose run` leaves one-off containers (oneoff=True) that can be
+    // listed first; an exited one must not be mistaken for the service.
+    '--filter',
+    'label=com.docker.compose.oneoff=False',
   ]);
-  const id = ps.ok
+  const ids = ps.ok
     ? ps.stdout
         .split('\n')
         .map((line) => line.trim())
-        .find(Boolean)
-    : undefined;
-  if (!id) return undefined;
+        .filter(Boolean)
+    : [];
+  // None is unknown, and so is more than one: an ambiguous match never fails the wait.
+  if (ids.length !== 1) return undefined;
+  const id = ids[0];
   const inspected = safeRun(run, [
     'inspect',
     '--format',

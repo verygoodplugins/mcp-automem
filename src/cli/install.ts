@@ -875,10 +875,10 @@ function explainLocalHealthFailure(waitMessage: string): string {
   return waitMessage;
 }
 
-/** 300_000 -> '5 minutes', 30_000 -> '30 seconds'. */
+/** 300_000 -> '5 minutes', 150_000 -> '2 minutes', 30_000 -> '30 seconds'. Never rounds up. */
 function waitedPhrase(ms: number): string {
   if (ms >= 60_000) {
-    const minutes = Math.round(ms / 60_000);
+    const minutes = Math.floor(ms / 60_000);
     return `${minutes} minute${minutes === 1 ? '' : 's'}`;
   }
   const seconds = Math.round(ms / 1000);
@@ -1001,8 +1001,14 @@ export function localHealthTimeoutError(params: {
   );
 }
 
-/** The API container crashed (or crash-loops) before /health ever answered. */
+/**
+ * The API container crashed (or crash-loops) before /health ever answered. Only
+ * flask-api is down: the database containers keep running and keep their ports,
+ * so re-running the install at once would fail on those ports. A re-run finds the
+ * server to reuse through /health, so the API has to be answering first.
+ */
 export function localApiExitedError(params: {
+  endpoint: string;
   localDir: string;
   reason: string;
   retryCommand: string;
@@ -1010,22 +1016,30 @@ export function localApiExitedError(params: {
 }): InstallError {
   const dir = shellQuote(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
-  const lines = ["The container's own log usually names the cause."];
+  const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
+  const lines = [
+    "The API container's own log usually names the cause. The database containers are still running.",
+  ];
   if (inspect.apiLogs) {
     lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs));
   }
   lines.push(
     '',
-    'Read more of the log:',
-    `  cd ${dir} && docker compose logs flask-api --tail 80`,
-    '',
-    'After fixing the cause, finish the install with:',
-    `  ${params.retryCommand}`
+    'What to try:',
+    '1. Read the full log:',
+    `     cd ${dir} && docker compose logs flask-api --tail 80`,
+    '2. Fix the cause, then start the API again:',
+    `     cd ${dir} && docker compose up -d flask-api`,
+    '3. When this answers, finish the install:',
+    `     curl ${healthUrl}`,
+    `     ${params.retryCommand}`,
+    '     The re-run reuses the running server and keeps its tokens.'
   );
-  return new InstallError(
-    `The AutoMem API stopped before it came online: ${params.reason}.`,
-    lines.join('\n')
-  );
+  const logFile = path.join(params.localDir, 'install.log');
+  if (fs.existsSync(logFile)) {
+    lines.push('', `Full compose log: ${tildify(logFile)}`);
+  }
+  return new InstallError(`The AutoMem API did not start: ${params.reason}.`, lines.join('\n'));
 }
 
 function parseBooleanEnv(value: string | undefined): boolean {
@@ -1879,13 +1893,21 @@ export async function waitForAutoMemEndpoint(
   let attempted = 0;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+    let remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
     if (remainingMs !== undefined && remainingMs <= 0) {
       break;
     }
-    const abortReason = options.abortCheck?.();
-    if (abortReason) {
-      return { ok: false, message: abortReason, aborted: true };
+    if (options.abortCheck) {
+      const abortReason = options.abortCheck();
+      if (abortReason) {
+        return { ok: false, message: abortReason, aborted: true };
+      }
+      // The check can be slow (it may run docker); it must not push an attempt
+      // past the deadline.
+      remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+      if (remainingMs !== undefined && remainingMs <= 0) {
+        break;
+      }
     }
     attempted = attempt;
     options.onAttempt?.(attempt, attempts);
@@ -1975,13 +1997,15 @@ export async function waitForLocalServer(params: {
   const abortCheck = (): string | undefined => {
     const project = params.project;
     if (!project || Date.now() - lastProbeAt < probeIntervalMs) return undefined;
-    lastProbeAt = Date.now();
     let probed: ApiContainerProbe | undefined;
     try {
       probed = probe(project);
     } catch {
       probed = undefined;
     }
+    // Count the interval from the end of the probe, so a slow docker CLI is not
+    // probed back to back.
+    lastProbeAt = Date.now();
     // Unknown keeps the last known phase; docker can be briefly unresponsive.
     if (!probed) return undefined;
     baselineRestarts ??= probed.restartCount;
@@ -1990,18 +2014,18 @@ export async function waitForLocalServer(params: {
   };
 
   const onAttempt = () => {
-    const elapsed = Date.now() - start;
-    params.onProgress(
-      `${phase ?? 'Waiting for AutoMem to come online…'} · ${formatElapsed(elapsed)}`
-    );
-    const timed = elapsed >= nextMilestone;
-    if (timed) nextMilestone = (Math.floor(elapsed / LOCAL_MILESTONE_MS) + 1) * LOCAL_MILESTONE_MS;
-    const newPhase = phase !== undefined && phase !== announcedPhase;
-    if (newPhase) announcedPhase = phase;
-    if (timed || newPhase) {
-      params.onMilestone?.(
-        `Still waiting for AutoMem · ${formatElapsed(elapsed)}${phase ? ` · ${phase}` : ''}`
-      );
+    const elapsedMs = Date.now() - start;
+    const elapsed = formatElapsed(elapsedMs);
+    params.onProgress(`${phase ?? 'Waiting for AutoMem to come online…'} · ${elapsed}`);
+    // A newly seen phase gets a line shaped like the progress text; the 30 s marks
+    // get their own line. Both can fall on the same attempt.
+    if (phase !== undefined && phase !== announcedPhase) {
+      announcedPhase = phase;
+      params.onMilestone?.(`${phase} · ${elapsed}`);
+    }
+    if (elapsedMs >= nextMilestone) {
+      nextMilestone = (Math.floor(elapsedMs / LOCAL_MILESTONE_MS) + 1) * LOCAL_MILESTONE_MS;
+      params.onMilestone?.(`Still waiting for AutoMem · ${elapsed}${phase ? ` · ${phase}` : ''}`);
     }
   };
 
@@ -2029,7 +2053,9 @@ export async function waitForLocalServer(params: {
  * place, so each redraw would leave a stale copy behind.
  */
 export function fitToColumns(text: string, columns: number | undefined): string {
-  const width = Math.max(1, (columns ?? 80) - 4);
+  // Some pseudo-terminals report 0 columns; any unusable width counts as 80.
+  const usable = typeof columns === 'number' && Number.isFinite(columns) && columns > 0;
+  const width = Math.max(1, (usable ? columns : 80) - 4);
   return text.length <= width ? text : `${text.slice(0, width - 1)}…`;
 }
 
@@ -3477,8 +3503,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             apiKeyProvided: resolved.apiKeyFromFlag,
           });
           if (ready.aborted) {
-            spin.error('The AutoMem API stopped');
-            throw localApiExitedError({ localDir, reason: ready.message, retryCommand });
+            spin.error('The AutoMem API did not start');
+            throw localApiExitedError({
+              endpoint,
+              localDir,
+              reason: ready.message,
+              retryCommand,
+            });
           }
           spin.error('AutoMem did not come online');
           throw localHealthTimeoutError({

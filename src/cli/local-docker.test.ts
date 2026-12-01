@@ -158,6 +158,12 @@ describe('local Docker preflight', () => {
     expect(() => readLocalPorts(dir, { QDRANT_HOST_PORT: '70000' })).toThrow(/QDRANT_HOST_PORT/);
   });
 
+  it('reports an unreadable server .env instead of silently using default ports', () => {
+    const dir = tempDir();
+    fs.mkdirSync(path.join(dir, '.env'));
+    expect(() => readLocalPorts(dir, {})).toThrow(/EISDIR/);
+  });
+
   it('passes every chosen port to Compose and persists the same API URL for agents', async () => {
     const dir = tempDir();
     const selected = { ...ports, QDRANT_HOST_PORT: 6444, AUTOMEM_API_HOST_PORT: 8100 };
@@ -437,6 +443,24 @@ describe('local server boot probes', () => {
     ).toBe('from-file');
   });
 
+  it('names the project after the real directory, as Compose does with that cwd', () => {
+    const root = tempDir();
+    const real = path.join(root, 'My Server.v2');
+    fs.mkdirSync(real);
+    const previous = process.cwd();
+    try {
+      process.chdir(real);
+      expect(composeProjectName('.', {}, {})).toBe('myserverv2');
+    } finally {
+      process.chdir(previous);
+    }
+    const target = path.join(root, 'downloading');
+    fs.mkdirSync(target);
+    const link = path.join(root, 'Link Dir.v2');
+    fs.symlinkSync(target, link, 'dir');
+    expect(composeProjectName(link, {}, {})).toBe('downloading');
+  });
+
   it('reads the server .env and tolerates a missing one', () => {
     const dir = tempDir();
     expect(readServerEnv(path.join(dir, 'absent'))).toEqual({});
@@ -491,7 +515,7 @@ describe('local server boot probes', () => {
     const probe = probeApiContainer(
       'server',
       stub({
-        ps: { ok: true, stdout: '\n0123abcd\n4567efgh\n' },
+        ps: { ok: true, stdout: '\n0123abcd\n' },
         inspect: { ok: true, stdout: 'running false 0 0\n' },
         logs,
       })
@@ -515,6 +539,8 @@ describe('local server boot probes', () => {
           'label=com.docker.compose.project=server',
           '--filter',
           'label=com.docker.compose.service=flask-api',
+          '--filter',
+          'label=com.docker.compose.oneoff=False',
         ],
         timeoutMs: 3_000,
       },
@@ -537,6 +563,16 @@ describe('local server boot probes', () => {
     expect(calls.some((call) => call.args[0] === 'compose')).toBe(false);
 
     expect(probeApiContainer('server', stub({ ps: { ok: true, stdout: '\n' } }))).toBeUndefined();
+    // Two matching containers is ambiguous: never report a failure from a guess.
+    expect(
+      probeApiContainer(
+        'server',
+        stub({
+          ps: { ok: true, stdout: '0123abcd\n\n4567efgh\n' },
+          inspect: { ok: true, stdout: 'exited false 0 0\n' },
+        })
+      )
+    ).toBeUndefined();
     expect(
       probeApiContainer(
         'server',
