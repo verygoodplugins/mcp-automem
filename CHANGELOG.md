@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.20.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.19.3...mcp-automem-v0.20.0) (2026-12-02)
+
+
+### Features
+
+* **install:** default the guided installer to a local Docker install ([#308](https://github.com/verygoodplugins/mcp-automem/issues/308)) ([086decd](https://github.com/verygoodplugins/mcp-automem/commit/086decdd700c59880cce1dc966e14e28b24cb0ab))
+* **install:** deliver the plugin API key and pre-approve memory tools ([#316](https://github.com/verygoodplugins/mcp-automem/issues/316)) ([4acc1c1](https://github.com/verygoodplugins/mcp-automem/commit/4acc1c13bf10784995c0f2dcdebed5190e9ec0c1))
+
+
+### Bug Fixes
+
+* **install:** wait up to five minutes for the local server and fail fast when the API crashes ([#317](https://github.com/verygoodplugins/mcp-automem/issues/317)) ([bedc92a](https://github.com/verygoodplugins/mcp-automem/commit/bedc92abd10bd7ea00a7998159c692bf3b8eb4cb))
+
 ## [0.19.3](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.19.2...mcp-automem-v0.19.3) (2026-11-08)
 
 
