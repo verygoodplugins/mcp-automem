@@ -469,11 +469,92 @@ export function portEnv(ports: LocalPorts): Record<LocalPortKey, string> {
   ) as Record<LocalPortKey, string>;
 }
 
-/** Mask credentials in container output before any of it reaches the terminal. */
-export function redactLogSnippet(text: string): string {
-  return text
-    .replace(/Bearer\s+\S+/gi, 'Bearer ***')
-    .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD))\s*=\s*\S+/gi, '$1=***');
+// Every pattern below runs in linear time: none nests quantifiers, adjacent
+// quantified parts never match the same characters (inside a quoted value, a
+// plain character and a backslash escape start differently), and a secret name
+// can only start at the beginning of a run of name characters, so no text is
+// re-scanned from many start positions.
+//
+// A value is one of:
+// - a quoted string up to its closing quote (or the end of the line), skipping
+//   backslash-escaped characters;
+// - a string quoted with escaped quotes, as in escaped JSON (`\"value\"`), up to
+//   its closing escaped quote (or the end of the line). Inside it, each step is
+//   either one character other than a backslash or a newline, or two backslashes
+//   followed by an escaped character (`\\\"`, `\\\\`) or by one plain character,
+//   so a quote or backslash escaped twice does not end the value early;
+// - an unquoted run up to whitespace, `&`, a backslash or `|`. A backslash ends it
+//   because debug dumps print CR LF as the literal text `\r\n` before the next
+//   header. Quotes, `,` and `;` do not: `SecretStr('abc')` is all value.
+// A name may close with a quote or an escaped quote before its `:` or `=`.
+const ESCAPED_QUOTED_BODY = String.raw`(?:[^\\\n]|\\\\(?:\\.|[^\\\n]))*`;
+const QUOTED_VALUE = String.raw`"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|\\"${ESCAPED_QUOTED_BODY}(?:\\")?|\\'${ESCAPED_QUOTED_BODY}(?:\\')?`;
+const NAME_END = String.raw`\\?["']?[ \t]*[:=][ \t]*`;
+/**
+ * `Authorization: <scheme> <credentials>`, any scheme, or a quoted value. No word
+ * boundary before the name: it follows `_` in `HTTP_AUTHORIZATION` and `n` in a
+ * literal `\r\n`, and the word is distinctive enough on its own.
+ */
+const AUTHORIZATION = new RegExp(
+  String.raw`(authorization${NAME_END})(${QUOTED_VALUE}|(?:[A-Za-z][\w-]*[ \t]+)?[^\s\\|]+)`,
+  'gi'
+);
+/** A name ending in token, key, secret, password or passwd, then `=` or `:`. */
+const NAMED_SECRET = new RegExp(
+  String.raw`(?<![\w-])([\w-]*(?:token|key|secret|passwd|password)${NAME_END})(${QUOTED_VALUE}|[^\s&\\|]+)`,
+  'gi'
+);
+const BEARER = /\b(Bearer[ \t]+)[^\s\\|]+/gi;
+/** The `user:password@` part of a URL. */
+const URL_USERINFO = /\/\/[^\s/@:]*:[^\s/@]*@/g;
+
+/** The masked value keeps its quoting style: `"…"`, `'…'`, `\"…\"` or none. */
+function maskValue(head: string, value: string): string {
+  const quote = /^\\?["']/.exec(value)?.[0] ?? '';
+  return `${head}${quote}***${quote}`;
+}
+
+/**
+ * Mask credentials in container output before any of it reaches the terminal:
+ * first every known secret value (at least 6 characters, matched literally, as
+ * written and as it reads once or twice JSON-encoded inside a string), then
+ * anything shaped like a credential. Names are kept; values become ***.
+ */
+export function redactLogSnippet(text: string, secrets: readonly string[] = []): string {
+  let masked = text;
+  const literals = new Set<string>();
+  for (const secret of secrets) {
+    if (secret.length < 6) continue;
+    const once = JSON.stringify(secret).slice(1, -1);
+    const twice = JSON.stringify(once).slice(1, -1);
+    for (const form of [secret, once, twice]) literals.add(form);
+  }
+  const ordered = [...literals].sort((a, b) => b.length - a.length);
+  for (const literal of ordered) masked = masked.split(literal).join('***');
+  return masked
+    .replace(AUTHORIZATION, (_match, head: string, value: string) => maskValue(head, value))
+    .replace(BEARER, '$1***')
+    .replace(NAMED_SECRET, (_match, head: string, value: string) => maskValue(head, value))
+    .replace(URL_USERINFO, '//***@');
+}
+
+const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD/i;
+
+/**
+ * Values that look like credentials, for literal masking: those in
+ * <localDir>/.env (at least 6 characters), and those in `env` (at least 8),
+ * because Compose passes keys such as VOYAGE_API_KEY from the installer's
+ * environment into the container without the installer writing them to .env.
+ */
+export function serverSecrets(localDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const values = new Set<string>();
+  for (const [key, value] of Object.entries(readServerEnv(localDir))) {
+    if (SECRET_NAME.test(key) && value.length >= 6) values.add(value);
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && SECRET_NAME.test(key) && value.length >= 8) values.add(value);
+  }
+  return [...values];
 }
 
 export type ApiContainerProbe = {
@@ -493,8 +574,59 @@ export type ApiContainerProbe = {
 const LOG_TAIL_LINES = 8;
 const PROBE_TIMEOUT_MS = 3_000;
 const DOCKER_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
+// Operating system commands (window titles, hyperlinks), 7- and 8-bit forms, up
+// to BEL or ST. Removed before ANSI_ESCAPE, which would take only `ESC ]`.
+// eslint-disable-next-line no-control-regex
+const OSC_SEQUENCE = /(?:\x1B\]|\x9D)[^\x07\x1B\x9C]*(?:\x07|\x1B\\|\x9C)?/g;
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+const CSI_8BIT = /\x9B[0-?]*[ -/]*[@-~]/g;
+// ESC, intermediate bytes, final byte (`ESC ( B` selects a character set). After
+// ANSI_ESCAPE, which this would otherwise cut short at `ESC [`.
+// eslint-disable-next-line no-control-regex
+const ESC_INTERMEDIATE = /\x1B[ -/]*[0-~]/g;
+// C0 control characters other than tab (\n and \r are split on before this
+// runs), DEL, and the C1 range.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\x00-\x08\x0B-\x1F\x7F-\x9F]/g;
+/** `docker compose logs` puts `<container>  | ` at the start of each \n line. */
+const COMPOSE_PREFIX = /^\S+\s+\| /;
+
+function stripControls(segment: string): string {
+  return segment
+    .replace(OSC_SEQUENCE, '')
+    .replace(ANSI_ESCAPE, '')
+    .replace(CSI_8BIT, '')
+    .replace(ESC_INTERMEDIATE, '')
+    .replace(CONTROL_CHARS, '');
+}
+
+/** The last non-empty \r frame of a line, with the line's Compose prefix put back. */
+function lastFrame(line: string): string[] {
+  const frames = line.split('\r').map(stripControls);
+  const last = frames.filter((frame) => frame.trim()).pop();
+  if (last === undefined) return [];
+  const prefix = COMPOSE_PREFIX.exec(frames[0])?.[0];
+  return [prefix && !last.startsWith(prefix) ? `${prefix}${last}` : last];
+}
+
+/**
+ * Log text made safe to print: split on \n and \r (progress bars redraw with \r),
+ * escape sequences and other control characters removed, credentials masked,
+ * right side trimmed, empty lines dropped. With `lastFrameOnly`, for a log
+ * excerpt, each \n line keeps only its last non-empty \r frame, so the stale
+ * frames of a progress bar do not push real lines out of the excerpt.
+ */
+export function cleanLogLines(
+  text: string,
+  secrets: readonly string[] = [],
+  options: { lastFrameOnly?: boolean } = {}
+): string[] {
+  const segments = options.lastFrameOnly
+    ? text.split('\n').flatMap(lastFrame)
+    : text.split(/[\r\n]/).map(stripControls);
+  return segments.map((segment) => redactLogSnippet(segment, secrets).trimEnd()).filter(Boolean);
+}
 
 /**
  * Merge the two streams of `docker logs --timestamps` in time order. Docker keeps
@@ -513,12 +645,7 @@ export function orderLogLines(stdout: string, stderr: string): string[] {
   }
   // Array.prototype.sort is stable, so same-key entries keep their stream order.
   entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  return entries.flatMap(({ text }) =>
-    text
-      .split('\r')
-      .map((segment) => redactLogSnippet(segment.replace(ANSI_ESCAPE, '')).trimEnd())
-      .filter(Boolean)
-  );
+  return entries.flatMap(({ text }) => cleanLogLines(text));
 }
 
 function safeRun(run: CapturedCommand, args: string[]): ReturnType<CapturedCommand> {
