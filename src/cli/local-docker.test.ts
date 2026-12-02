@@ -4,17 +4,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  apiContainerFailure,
   chooseLocalPorts,
+  composeProjectName,
+  describeBootPhase,
   discoverExistingLocalServer,
   discoverPreferredLocalServer,
   dockerRunning,
   dockerStatus,
+  formatElapsed,
   inspectLocalVersion,
   isPortAvailable,
   launchDocker,
+  orderLogLines,
   portEnv,
+  probeApiContainer,
   readLocalPorts,
+  readServerEnv,
   waitForDocker,
+  type ApiContainerProbe,
   type CapturedCommand,
   type LocalPorts,
 } from './local-docker.js';
@@ -148,6 +156,12 @@ describe('local Docker preflight', () => {
       QDRANT_HOST_PORT: 6444,
     });
     expect(() => readLocalPorts(dir, { QDRANT_HOST_PORT: '70000' })).toThrow(/QDRANT_HOST_PORT/);
+  });
+
+  it('reports an unreadable server .env instead of silently using default ports', () => {
+    const dir = tempDir();
+    fs.mkdirSync(path.join(dir, '.env'));
+    expect(() => readLocalPorts(dir, {})).toThrow(/EISDIR/);
   });
 
   it('passes every chosen port to Compose and persists the same API URL for agents', async () => {
@@ -384,5 +398,245 @@ describe('local Docker preflight', () => {
     expect(
       inspectLocalVersion(server, runner(false, remote, 'https://example.com/other.git'))
     ).toMatchObject({ status: 'unknown', canUpdate: false });
+  });
+});
+
+// Verbatim `docker logs --timestamps` entries from a real first boot (see the
+// task brief). Python logging goes to stdout; warnings and progress to stderr.
+const BOOT_STDOUT = [
+  '2026-11-25T10:44:59.473820719Z 2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001',
+  '2026-11-25T10:44:59.666000000Z 2026-11-25 10:44:59,666 | INFO | automem.embedding.fastembed | Auto-selected fastembed model for 1024 dimensions: BAAI/bge-large-en-v1.5',
+  '2026-11-25T10:44:59.667090803Z 2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-large-en-v1.5 embedding model (~1.2GB, first time only)',
+  '2026-11-25T10:44:59.667092000Z Model will be cached to: /root/.config/automem/models',
+  '2026-11-25T10:44:59.667093886Z This may take 1-2 minutes...',
+  '',
+].join('\n');
+const BOOT_STDERR = [
+  '2026-11-25T10:44:59.477777303Z /usr/local/lib/python3.11/site-packages/qdrant_client/qdrant_remote.py:130: UserWarning: Api key is used with an insecure connection.',
+  '2026-11-25T10:44:59.477781261Z   warnings.warn("Api key is used with an insecure connection.")',
+  '',
+].join('\n');
+const DOWNLOAD_TAIL = [
+  '2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001',
+  '/usr/local/lib/python3.11/site-packages/qdrant_client/qdrant_remote.py:130: UserWarning: Api key is used with an insecure connection.',
+  '  warnings.warn("Api key is used with an insecure connection.")',
+  '2026-11-25 10:44:59,666 | INFO | automem.embedding.fastembed | Auto-selected fastembed model for 1024 dimensions: BAAI/bge-large-en-v1.5',
+  '2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-large-en-v1.5 embedding model (~1.2GB, first time only)',
+  'Model will be cached to: /root/.config/automem/models',
+  'This may take 1-2 minutes...',
+];
+
+describe('local server boot probes', () => {
+  it('derives the Compose project name the way Compose does', () => {
+    expect(composeProjectName('/home/u/.automem/server', {}, {})).toBe('server');
+    expect(composeProjectName('/tmp/My AutoMem.Server', {}, {})).toBe('myautomemserver');
+    expect(composeProjectName('/tmp/_-Lead', {}, {})).toBe('lead');
+    expect(
+      composeProjectName(
+        '/home/u/.automem/server',
+        { COMPOSE_PROJECT_NAME: 'from-env' },
+        { COMPOSE_PROJECT_NAME: 'from-file' }
+      )
+    ).toBe('from-env');
+    expect(
+      composeProjectName('/home/u/.automem/server', {}, { COMPOSE_PROJECT_NAME: 'from-file' })
+    ).toBe('from-file');
+  });
+
+  it('names the project after the real directory, as Compose does with that cwd', () => {
+    const root = tempDir();
+    const real = path.join(root, 'My Server.v2');
+    fs.mkdirSync(real);
+    const previous = process.cwd();
+    try {
+      process.chdir(real);
+      expect(composeProjectName('.', {}, {})).toBe('myserverv2');
+    } finally {
+      process.chdir(previous);
+    }
+    const target = path.join(root, 'downloading');
+    fs.mkdirSync(target);
+    const link = path.join(root, 'Link Dir.v2');
+    fs.symlinkSync(target, link, 'dir');
+    expect(composeProjectName(link, {}, {})).toBe('downloading');
+  });
+
+  it('reads the server .env and tolerates a missing one', () => {
+    const dir = tempDir();
+    expect(readServerEnv(path.join(dir, 'absent'))).toEqual({});
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'COMPOSE_PROJECT_NAME=custom\nAUTOMEM_API_HOST_PORT=8011\n'
+    );
+    expect(readServerEnv(dir)).toEqual({
+      COMPOSE_PROJECT_NAME: 'custom',
+      AUTOMEM_API_HOST_PORT: '8011',
+    });
+  });
+
+  it('merges both docker log streams in time order and cleans each line', () => {
+    expect(orderLogLines(BOOT_STDOUT, BOOT_STDERR)).toEqual(DOWNLOAD_TAIL);
+
+    const progress =
+      '2026-11-25T10:45:19.297097548Z \rFetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]\rFetching 5 files: 100%|██████████| 5/5 [00:19<00:00,  3.87s/it]\n';
+    const stdout = [
+      '2026-11-25T10:45:20.292249632Z 2026-11-25 10:45:20,291 | INFO | automem.embedding.fastembed | ✓ BAAI/bge-large-en-v1.5 ready (dimension=1024)',
+      '2026-11-25T10:45:20.294400000Z 2026-11-25 10:45:20,294 | INFO | werkzeug | \u001b[33mPress CTRL+C to quit\u001b[0m',
+      '2026-11-25T10:45:21.000000000Z AUTOMEM_API_TOKEN=abc',
+      '2026-11-25T10:45:21.000000001Z Authorization: Bearer abc',
+      '',
+    ].join('\n');
+    const lines = orderLogLines(stdout, progress);
+    expect(lines).toEqual([
+      'Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]',
+      'Fetching 5 files: 100%|██████████| 5/5 [00:19<00:00,  3.87s/it]',
+      '2026-11-25 10:45:20,291 | INFO | automem.embedding.fastembed | ✓ BAAI/bge-large-en-v1.5 ready (dimension=1024)',
+      '2026-11-25 10:45:20,294 | INFO | werkzeug | Press CTRL+C to quit',
+      'AUTOMEM_API_TOKEN=***',
+      'Authorization: Bearer ***',
+    ]);
+    expect(lines.join('\n')).not.toContain('abc');
+    expect(lines.join('\n')).not.toContain('\u001b');
+  });
+
+  it('probes the flask-api container with plain docker calls and never docker compose', () => {
+    const calls: { command: string; args: string[]; timeoutMs?: number }[] = [];
+    const stub =
+      (responses: Partial<Record<string, ReturnType<CapturedCommand>>>): CapturedCommand =>
+      (command, args, timeoutMs) => {
+        calls.push({ command, args, timeoutMs });
+        return responses[args[0]] ?? { ok: false, stdout: '' };
+      };
+    const logs = {
+      ok: true,
+      stdout: `${BOOT_STDOUT}2026-11-25T10:45:00.000000000Z AUTOMEM_API_TOKEN=supersecret\n`,
+      stderr: BOOT_STDERR,
+    };
+    const probe = probeApiContainer(
+      'server',
+      stub({
+        ps: { ok: true, stdout: '\n0123abcd\n' },
+        inspect: { ok: true, stdout: 'running false 0 0\n' },
+        logs,
+      })
+    );
+    expect(probe).toEqual({
+      status: 'running',
+      restarting: false,
+      exitCode: 0,
+      restartCount: 0,
+      logTail: [...DOWNLOAD_TAIL.slice(-7), 'AUTOMEM_API_TOKEN=***'],
+    });
+    expect(JSON.stringify(probe)).not.toContain('supersecret');
+    expect(calls).toEqual([
+      {
+        command: 'docker',
+        args: [
+          'ps',
+          '-a',
+          '-q',
+          '--filter',
+          'label=com.docker.compose.project=server',
+          '--filter',
+          'label=com.docker.compose.service=flask-api',
+          '--filter',
+          'label=com.docker.compose.oneoff=False',
+        ],
+        timeoutMs: 3_000,
+      },
+      {
+        command: 'docker',
+        args: [
+          'inspect',
+          '--format',
+          '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}',
+          '0123abcd',
+        ],
+        timeoutMs: 3_000,
+      },
+      {
+        command: 'docker',
+        args: ['logs', '--timestamps', '--tail', '8', '0123abcd'],
+        timeoutMs: 3_000,
+      },
+    ]);
+    expect(calls.some((call) => call.args[0] === 'compose')).toBe(false);
+
+    expect(probeApiContainer('server', stub({ ps: { ok: true, stdout: '\n' } }))).toBeUndefined();
+    // Two matching containers is ambiguous: never report a failure from a guess.
+    expect(
+      probeApiContainer(
+        'server',
+        stub({
+          ps: { ok: true, stdout: '0123abcd\n\n4567efgh\n' },
+          inspect: { ok: true, stdout: 'exited false 0 0\n' },
+        })
+      )
+    ).toBeUndefined();
+    expect(
+      probeApiContainer(
+        'server',
+        stub({
+          ps: { ok: true, stdout: 'abc\n' },
+          inspect: { ok: true, stdout: 'running maybe 0' },
+        })
+      )
+    ).toBeUndefined();
+    expect(
+      probeApiContainer(
+        'server',
+        stub({
+          ps: { ok: true, stdout: 'abc\n' },
+          inspect: { ok: true, stdout: 'exited false 1 3\n' },
+          logs: { ok: false, stdout: '', stderr: 'Error: no such container' },
+        })
+      )
+    ).toEqual({ status: 'exited', restarting: false, exitCode: 1, restartCount: 3, logTail: [] });
+    const throwing: CapturedCommand = () => {
+      throw new Error('spawn docker ENOENT');
+    };
+    expect(probeApiContainer('server', throwing)).toBeUndefined();
+  });
+
+  it('recognises the embedding download phase without echoing log text', () => {
+    expect(describeBootPhase(DOWNLOAD_TAIL)).toBe(
+      'Downloading the embedding model (~1.2GB, first run only)'
+    );
+    expect(
+      describeBootPhase([
+        ...DOWNLOAD_TAIL,
+        '2026-11-25 10:45:20,291 | INFO | automem.embedding.fastembed | ✓ BAAI/bge-large-en-v1.5 ready (dimension=1024)',
+      ])
+    ).toBeUndefined();
+    expect(describeBootPhase(['qdrant 404 Not Found', 'something else'])).toBeUndefined();
+    expect(describeBootPhase([])).toBeUndefined();
+  });
+
+  it('reports a crashed or crash-looping API container and nothing else', () => {
+    const probe = (overrides: Partial<ApiContainerProbe>): ApiContainerProbe => ({
+      status: 'running',
+      restarting: false,
+      exitCode: 0,
+      restartCount: 0,
+      logTail: [],
+      ...overrides,
+    });
+    expect(apiContainerFailure(probe({ status: 'exited', exitCode: 1 }), 0)).toMatch(
+      /exited with code 1/
+    );
+    expect(apiContainerFailure(probe({ status: 'dead' }), 0)).toBeTruthy();
+    expect(apiContainerFailure(probe({ restartCount: 3 }), 1)).toMatch(/restart/);
+    expect(apiContainerFailure(probe({ restartCount: 2 }), 1)).toBeUndefined();
+    expect(
+      apiContainerFailure(probe({ status: 'restarting', restarting: true, restartCount: 1 }), 0)
+    ).toBeUndefined();
+    expect(apiContainerFailure(probe({ status: 'created' }), 0)).toBeUndefined();
+    expect(apiContainerFailure(undefined, 0)).toBeUndefined();
+  });
+
+  it('formats elapsed time as minutes and zero-padded seconds', () => {
+    expect(formatElapsed(125_000)).toBe('2m 05s');
+    expect(formatElapsed(5_000)).toBe('0m 05s');
+    expect(formatElapsed(0)).toBe('0m 00s');
   });
 });

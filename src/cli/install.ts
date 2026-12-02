@@ -42,15 +42,23 @@ import { provisionViaInstaPodsLink, provisionViaRailway } from './cloud/installe
 import { promptWelcomeTarget, startWelcome, welcomeTargets } from './welcome.js';
 import {
   LOCAL_PORTS,
+  apiContainerFailure,
   chooseLocalPorts,
+  composeProjectName,
+  describeBootPhase,
   discoverPreferredLocalServer,
   dockerStatus,
+  formatElapsed,
   inspectLocalVersion,
   isPortAvailable,
   launchDocker,
   portEnv,
+  probeApiContainer,
   readLocalPorts,
+  readServerEnv,
+  redactLogSnippet,
   waitForDocker,
+  type ApiContainerProbe,
   type DockerStatus,
   type LocalDockerPlan,
   type LocalPorts,
@@ -548,6 +556,11 @@ type WaitEndpointOptions = VerifyEndpointOptions & {
   // Called before each attempt — lets the caller surface retry progress.
   onAttempt?: (attempt: number, attempts: number) => void;
   /**
+   * Called before each attempt, after the deadline check. A returned reason ends
+   * the wait at once (`aborted: true`), e.g. when the server's container exited.
+   */
+  abortCheck?: () => string | undefined;
+  /**
    * Require this many CONSECUTIVE successful verifies before declaring ready
    * (default 1). A freshly deployed service can flicker during early boot — health
    * is up but the auth'd recall route flaps as dynamic blueprints register / the
@@ -804,12 +817,6 @@ export type LocalHealthInspect = {
   apiLogs?: string;
 };
 
-function redactLogSnippet(text: string): string {
-  return text
-    .replace(/Bearer\s+\S+/gi, 'Bearer ***')
-    .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD))\s*=\s*\S+/gi, '$1=***');
-}
-
 function runDockerCompose(localDir: string, args: string[], timeoutMs = 8_000): string | undefined {
   const result = spawnSync('docker', ['compose', ...args], {
     cwd: localDir,
@@ -836,16 +843,24 @@ export function inspectLocalHealth(localDir: string): LocalHealthInspect {
   }
 }
 
+// Timeout first: verifyAutoMemEndpoint formats hangs as
+// "Could not reach AutoMem endpoint …: timed out after Ns", so the reachability
+// pattern would otherwise steal those and send people looking for a crash or a
+// port conflict.
+function localConnectionFailure(waitMessage: string): 'timeout' | 'unreachable' | undefined {
+  const lower = waitMessage.toLowerCase();
+  if (/timed out|timeout|aborted/.test(lower)) return 'timeout';
+  if (/econnrefused|fetch failed|could not reach|enotfound/.test(lower)) return 'unreachable';
+  return undefined;
+}
+
 function explainLocalHealthFailure(waitMessage: string): string {
   const lower = waitMessage.toLowerCase();
-  // Timeout first: verifyAutoMemEndpoint formats hangs as
-  // "Could not reach AutoMem endpoint …: timed out after Ns", so the
-  // reachability pattern would otherwise steal those and send people looking
-  // for a crash or a port conflict.
-  if (/timed out|timeout|aborted/.test(lower)) {
+  const connection = localConnectionFailure(waitMessage);
+  if (connection === 'timeout') {
     return 'The health check timed out. First boot after a rebuild can take a couple of minutes while Python and models load.';
   }
-  if (/econnrefused|fetch failed|could not reach|enotfound/.test(lower)) {
+  if (connection === 'unreachable') {
     return 'Nothing accepted the connection. The API container is usually still booting, crashed, or something else is bound to port 8001.';
   }
   if (/degraded|falkordb|qdrant/.test(lower)) {
@@ -860,17 +875,95 @@ function explainLocalHealthFailure(waitMessage: string): string {
   return waitMessage;
 }
 
+/**
+ * localDir as it goes into a pasted `cd … && docker compose …`. The installer runs
+ * Compose with this cwd, so Compose names the project after the real path; a
+ * shell `cd` into a symlink keeps a logical $PWD that Compose would name a
+ * second project after. The given path when it cannot be resolved.
+ */
+function recoveryDir(localDir: string): string {
+  try {
+    return shellQuote(fs.realpathSync(localDir));
+  } catch {
+    return shellQuote(localDir);
+  }
+}
+
+/** 300_000 -> '5 minutes', 150_000 -> '2 minutes', 30_000 -> '30 seconds'. Never rounds up. */
+function waitedPhrase(ms: number): string {
+  if (ms >= 60_000) {
+    const minutes = Math.floor(ms / 60_000);
+    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  }
+  const seconds = Math.round(ms / 1000);
+  return `${seconds} second${seconds === 1 ? '' : 's'}`;
+}
+
+function recentApiLogLines(apiLogs: string): string[] {
+  return redactLogSnippet(apiLogs)
+    .split('\n')
+    .slice(-8)
+    .map((row) => `  ${row}`);
+}
+
+function localInspectLines(localDir: string, inspect: LocalHealthInspect): string[] {
+  const lines: string[] = [];
+  if (inspect.composePs) {
+    lines.push('', 'Containers right now:');
+    for (const row of inspect.composePs.split('\n').slice(0, 8)) {
+      lines.push(`  ${row}`);
+    }
+  }
+  if (inspect.apiLogs) {
+    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs));
+  }
+  const logFile = path.join(localDir, 'install.log');
+  if (fs.existsSync(logFile)) {
+    lines.push('', `Full compose log: ${tildify(logFile)}`);
+  }
+  return lines;
+}
+
 export function localHealthRecoveryHint(params: {
   endpoint: string;
   localDir: string;
   waitMessage: string;
   retryCommand: string;
   inspect?: LocalHealthInspect;
+  waitedMs?: number;
+  phase?: string;
 }): string {
-  const dir = shellQuote(params.localDir);
+  const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const apiPort = new URL(params.endpoint).port || '8001';
+  if (
+    params.waitedMs !== undefined &&
+    params.waitedMs >= 120_000 &&
+    localConnectionFailure(params.waitMessage)
+  ) {
+    // After a long wait on a server that never answered, the likeliest cause is a
+    // slow first boot (the embedding model downloads before Flask listens).
+    // Re-running is only useful once /health answers: then install discovers the
+    // running server and reuses it with its own tokens, instead of starting a new
+    // stack on ports that are now taken.
+    const lines = [
+      // The error message above this hint already says how long we waited.
+      'It may still be starting: on a first run the server downloads its embedding model before it listens.',
+    ];
+    if (params.phase) lines.push(`Last seen: ${params.phase}.`);
+    lines.push(
+      '',
+      'What to do:',
+      `1. Watch it finish starting. It is ready when curl ${healthUrl} answers:`,
+      `     cd ${dir} && docker compose logs -f flask-api`,
+      `     curl ${healthUrl}`,
+      '2. Once it answers, re-run the install. It reuses the running server and keeps its tokens:',
+      `     ${params.retryCommand}`,
+      ...localInspectLines(params.localDir, inspect)
+    );
+    return lines.join('\n');
+  }
   const lines = [
     `Docker Compose started the containers, then we waited for GET ${healthUrl}.`,
     explainLocalHealthFailure(params.waitMessage),
@@ -901,22 +994,7 @@ export function localHealthRecoveryHint(params: {
     );
   }
   lines.push('', 'Or skip Docker and pick Hosted Cloud on the next run.');
-  if (inspect.composePs) {
-    lines.push('', 'Containers right now:');
-    for (const row of inspect.composePs.split('\n').slice(0, 8)) {
-      lines.push(`  ${row}`);
-    }
-  }
-  if (inspect.apiLogs) {
-    lines.push('', 'Recent flask-api logs:');
-    for (const row of redactLogSnippet(inspect.apiLogs).split('\n').slice(-8)) {
-      lines.push(`  ${row}`);
-    }
-  }
-  const logFile = path.join(params.localDir, 'install.log');
-  if (fs.existsSync(logFile)) {
-    lines.push('', `Full compose log: ${tildify(logFile)}`);
-  }
+  lines.push(...localInspectLines(params.localDir, inspect));
   return lines.join('\n');
 }
 
@@ -926,11 +1004,57 @@ export function localHealthTimeoutError(params: {
   waitMessage: string;
   retryCommand: string;
   inspect?: LocalHealthInspect;
+  waitedMs?: number;
+  phase?: string;
 }): InstallError {
+  const endpoint = params.endpoint.replace(/\/$/, '');
   return new InstallError(
-    `The local server started, but AutoMem never answered at ${params.endpoint.replace(/\/$/, '')}.`,
+    params.waitedMs === undefined
+      ? `The local server started, but AutoMem never answered at ${endpoint}.`
+      : `The local server started, but AutoMem did not answer at ${endpoint} within ${waitedPhrase(params.waitedMs)}.`,
     localHealthRecoveryHint(params)
   );
+}
+
+/**
+ * The API container crashed (or crash-loops) before /health ever answered. Only
+ * flask-api is down: the database containers keep running and keep their ports,
+ * so re-running the install at once would fail on those ports. A re-run finds the
+ * server to reuse through /health, so the API has to be answering first.
+ */
+export function localApiExitedError(params: {
+  endpoint: string;
+  localDir: string;
+  reason: string;
+  retryCommand: string;
+  inspect?: LocalHealthInspect;
+}): InstallError {
+  const dir = recoveryDir(params.localDir);
+  const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
+  const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
+  const lines = [
+    "The API container's own log usually names the cause. The database containers are still running.",
+  ];
+  if (inspect.apiLogs) {
+    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs));
+  }
+  lines.push(
+    '',
+    'What to try:',
+    '1. Read the full log:',
+    `     cd ${dir} && docker compose logs flask-api --tail 80`,
+    '2. Fix the cause, then start the API again:',
+    `     cd ${dir} && docker compose up -d flask-api`,
+    '3. When this answers, finish the install:',
+    `     curl ${healthUrl}`,
+    `     ${params.retryCommand}`,
+    '     The re-run reuses the running server and keeps its tokens.'
+  );
+  const logFile = path.join(params.localDir, 'install.log');
+  if (fs.existsSync(logFile)) {
+    lines.push('', `Full compose log: ${tildify(logFile)}`);
+  }
+  return new InstallError(`The AutoMem API did not start: ${params.reason}.`, lines.join('\n'));
 }
 
 function parseBooleanEnv(value: string | undefined): boolean {
@@ -1770,7 +1894,7 @@ function sleep(ms: number): Promise<void> {
 
 export async function waitForAutoMemEndpoint(
   options: WaitEndpointOptions
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<{ ok: true } | { ok: false; message: string; aborted?: true }> {
   const attempts = options.attempts ?? 30;
   const intervalMs = options.intervalMs ?? 1000;
   const stableChecks = Math.max(1, options.stableChecks ?? 1);
@@ -1784,9 +1908,21 @@ export async function waitForAutoMemEndpoint(
   let attempted = 0;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+    let remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
     if (remainingMs !== undefined && remainingMs <= 0) {
       break;
+    }
+    if (options.abortCheck) {
+      const abortReason = options.abortCheck();
+      if (abortReason) {
+        return { ok: false, message: abortReason, aborted: true };
+      }
+      // The check can be slow (it may run docker); it must not push an attempt
+      // past the deadline.
+      remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+      if (remainingMs !== undefined && remainingMs <= 0) {
+        break;
+      }
     }
     attempted = attempt;
     options.onAttempt?.(attempt, attempts);
@@ -1830,6 +1966,121 @@ export async function waitForAutoMemEndpoint(
     ok: false,
     message: `AutoMem endpoint did not become healthy after ${attempted || attempts} attempts: ${detail}`,
   };
+}
+
+/**
+ * How long a fresh local server gets to answer /health. A first boot downloads the
+ * embedding model (about 1.2 GB) before Flask listens, which outlasts a minute on a
+ * slow connection.
+ */
+export const LOCAL_SERVER_WAIT_MS = 300_000;
+const LOCAL_WAIT_INTERVAL_MS = 2_000;
+const LOCAL_MILESTONE_MS = 30_000;
+
+/**
+ * Wait for a just-started local server, reporting elapsed time and any boot phase
+ * recognised in the API container's log. With a Compose `project`, the container
+ * is probed (at most once per `probeIntervalMs`) so a crash ends the wait within
+ * seconds instead of after the full deadline.
+ */
+export async function waitForLocalServer(params: {
+  endpoint: string;
+  apiKey?: string;
+  /** Compose project of the stack; without it, no probing at all. */
+  project?: string;
+  requireHealthy: boolean;
+  deadlineMs?: number;
+  fetchFn?: VerifyEndpointOptions['fetchFn'];
+  probe?: (project: string) => ApiContainerProbe | undefined;
+  probeIntervalMs?: number;
+  onProgress: (text: string) => void;
+  onMilestone?: (text: string) => void;
+}): Promise<
+  | { ok: true; waitedMs: number }
+  | { ok: false; message: string; aborted?: true; waitedMs: number; phase?: string }
+> {
+  const deadlineMs = params.deadlineMs ?? LOCAL_SERVER_WAIT_MS;
+  const probe = params.probe ?? probeApiContainer;
+  const probeIntervalMs = params.probeIntervalMs ?? 5_000;
+  const start = Date.now();
+  let lastProbeAt = -Infinity;
+  let baselineRestarts: number | undefined;
+  let phase: string | undefined;
+  let announcedPhase: string | undefined;
+  let nextMilestone = LOCAL_MILESTONE_MS;
+
+  const abortCheck = (): string | undefined => {
+    const project = params.project;
+    if (!project || Date.now() - lastProbeAt < probeIntervalMs) return undefined;
+    let probed: ApiContainerProbe | undefined;
+    try {
+      probed = probe(project);
+    } catch {
+      probed = undefined;
+    }
+    // Count the interval from the end of the probe, so a slow docker CLI is not
+    // probed back to back.
+    lastProbeAt = Date.now();
+    // Unknown keeps the last known phase; docker can be briefly unresponsive.
+    if (!probed) return undefined;
+    baselineRestarts ??= probed.restartCount;
+    phase = describeBootPhase(probed.logTail);
+    return apiContainerFailure(probed, baselineRestarts);
+  };
+
+  const onAttempt = () => {
+    const elapsedMs = Date.now() - start;
+    const elapsed = formatElapsed(elapsedMs);
+    params.onProgress(`${phase ?? 'Waiting for AutoMem to come online…'} · ${elapsed}`);
+    // The 30 s marks get their own line, which carries the phase; a newly seen
+    // phase off a mark gets a line shaped like the progress text. One line per
+    // attempt: a phase first seen on a mark is announced by the timed line.
+    const newPhase = phase !== undefined && phase !== announcedPhase;
+    announcedPhase = phase ?? announcedPhase;
+    if (elapsedMs >= nextMilestone) {
+      nextMilestone = (Math.floor(elapsedMs / LOCAL_MILESTONE_MS) + 1) * LOCAL_MILESTONE_MS;
+      params.onMilestone?.(`Still waiting for AutoMem · ${elapsed}${phase ? ` · ${phase}` : ''}`);
+    } else if (newPhase) {
+      params.onMilestone?.(`${phase} · ${elapsed}`);
+    }
+  };
+
+  const ready = await waitForAutoMemEndpoint({
+    endpoint: params.endpoint,
+    apiKey: params.apiKey,
+    fetchFn: params.fetchFn,
+    requireHealthy: params.requireHealthy,
+    intervalMs: LOCAL_WAIT_INTERVAL_MS,
+    timeoutMs: LOCAL_WAIT_INTERVAL_MS,
+    deadlineMs,
+    // One more than the deadline allows, so the deadline is what ends the wait.
+    attempts: Math.ceil(deadlineMs / LOCAL_WAIT_INTERVAL_MS) + 1,
+    abortCheck,
+    onAttempt,
+  });
+  const waitedMs = Date.now() - start;
+  if (ready.ok) return { ok: true, waitedMs };
+  if (ready.aborted) return { ok: false, message: ready.message, aborted: true, waitedMs };
+  return { ok: false, message: ready.message, waitedMs, ...(phase ? { phase } : {}) };
+}
+
+/**
+ * Fit a spinner line to one terminal row: a line that wraps cannot be redrawn in
+ * place, so each redraw would leave a stale copy behind. A trailing " · <elapsed>"
+ * is kept when there is room, because the ticking time is the sign of life.
+ */
+export function fitToColumns(text: string, columns: number | undefined): string {
+  // Some pseudo-terminals report 0 columns; any unusable width counts as 80.
+  const usable = typeof columns === 'number' && Number.isFinite(columns) && columns > 0;
+  const width = Math.max(1, (usable ? columns : 80) - 4);
+  if (text.length <= width) return text;
+  const tailAt = text.lastIndexOf(' · ');
+  const tail = tailAt > 0 ? text.slice(tailAt) : '';
+  // Keep the tail only when some of the text in front of it still fits.
+  if (tail && tail.length + 8 <= width) {
+    return `${text.slice(0, width - tail.length - 1)}…${tail}`;
+  }
+  return `${text.slice(0, width - 1)}…`;
 }
 
 function mergeEnvFile(
@@ -3250,32 +3501,55 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         );
 
         if (!endpoint) throw new InstallError('The local AutoMem endpoint is missing.');
-        const waiting = 'Waiting for AutoMem to come online (first start can take a minute)…';
-        const spin = startSpinner(waiting);
-        const ready = await waitForAutoMemEndpoint({
+        const localDir = resolved.localDir ?? plan.localDir;
+        const spin = startSpinner('Waiting for AutoMem to come online…');
+        const ready = await waitForLocalServer({
           endpoint,
           apiKey,
-          attempts: 60,
-          timeoutMs: 2_000,
-          deadlineMs: 60_000,
+          project:
+            localDocker?.mode === 'reuse'
+              ? localDocker.project
+              : composeProjectName(localDir, process.env, readServerEnv(localDir)),
           requireHealthy: localDocker?.mode !== 'reuse',
-          onAttempt: (attempt, attempts) => spin.update(`${waiting} (${attempt}/${attempts})`),
+          onProgress: (text) => spin.update(fitToColumns(text, process.stdout.columns)),
+          // A non-TTY spinner prints nothing between its first and last line, so
+          // piped and CI output gets a plain line at each milestone instead.
+          onMilestone:
+            process.stdout.isTTY !== true
+              ? (text) => process.stdout.write(`  ${text}\n`)
+              : undefined,
         });
         if (!ready.ok) {
+          const retryCommand = equivalentInstallCommand({
+            ...resolved,
+            localDir: plan.localDir,
+            yes: true,
+            apiKeyProvided: resolved.apiKeyFromFlag,
+          });
+          if (ready.aborted) {
+            spin.error('The AutoMem API did not start');
+            throw localApiExitedError({
+              endpoint,
+              localDir,
+              reason: ready.message,
+              retryCommand,
+            });
+          }
           spin.error('AutoMem did not come online');
           throw localHealthTimeoutError({
             endpoint,
-            localDir: resolved.localDir ?? plan.localDir,
+            localDir,
             waitMessage: ready.message,
-            retryCommand: equivalentInstallCommand({
-              ...resolved,
-              localDir: plan.localDir,
-              yes: true,
-              apiKeyProvided: resolved.apiKeyFromFlag,
-            }),
+            retryCommand,
+            waitedMs: ready.waitedMs,
+            phase: ready.phase,
           });
         }
-        spin.stop('AutoMem is online');
+        spin.stop(
+          ready.waitedMs >= 30_000
+            ? `AutoMem is online (after ${formatElapsed(ready.waitedMs)})`
+            : 'AutoMem is online'
+        );
         break;
       }
     }
