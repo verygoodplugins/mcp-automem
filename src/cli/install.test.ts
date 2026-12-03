@@ -1422,6 +1422,68 @@ describe('guided install helpers', () => {
     }
   });
 
+  it('fails loudly when /health reports silent placeholder embedding fallback', async () => {
+    const fetchFn = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'degraded',
+        falkordb: 'connected',
+        qdrant: 'connected',
+        embedding: {
+          provider: 'placeholder',
+          placeholder_fallback: true,
+        },
+      }),
+    });
+    const result = await verifyAutoMemEndpoint({ endpoint: 'http://127.0.0.1:8001', fetchFn });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('placeholder embeddings');
+      expect(result.message).toContain('server logs');
+      expect(result.message).toContain('FastEmbed');
+      expect(result.message).toContain('VOYAGE_API_KEY');
+      expect(result.message).toContain('OPENAI_API_KEY');
+    }
+  });
+
+  it('passes when /health reports a real embedding provider without placeholder fallback', async () => {
+    const fetchFn = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'healthy',
+        falkordb: 'connected',
+        qdrant: 'connected',
+        embedding: {
+          provider: 'fastembed:BAAI/bge-base-en-v1.5',
+          placeholder_fallback: false,
+        },
+      }),
+    });
+    await expect(
+      verifyAutoMemEndpoint({ endpoint: 'http://127.0.0.1:8001', fetchFn })
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it('passes on legacy /health payloads without embedding.provider', async () => {
+    const fetchFn = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'healthy',
+        falkordb: 'connected',
+        qdrant: 'connected',
+        embedding: {
+          queue_depth: 0,
+        },
+      }),
+    });
+    await expect(
+      verifyAutoMemEndpoint({ endpoint: 'http://127.0.0.1:8001', fetchFn })
+    ).resolves.toEqual({ ok: true });
+  });
+
   it('fails fast with a clean message when the endpoint hangs (abort timeout)', async () => {
     // A fetch that never resolves on its own, but rejects when the abort fires.
     const hangingFetch = (_url: string, init?: { signal?: AbortSignal }) =>

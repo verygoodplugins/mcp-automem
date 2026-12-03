@@ -1842,12 +1842,26 @@ export async function verifyAutoMemEndpoint(
       status?: unknown;
       falkordb?: unknown;
       qdrant?: unknown;
+      embedding?: unknown;
     } | null;
     const status = healthPayload?.status;
     if (typeof status !== 'string') {
       return {
         ok: false,
         message: `Health check returned HTTP ${health.res.status} without an AutoMem status field — is ${endpoint} really an AutoMem endpoint?`,
+      };
+    }
+    const embedding = isRecord(healthPayload?.embedding) ? healthPayload.embedding : undefined;
+    const embeddingProvider =
+      typeof embedding?.provider === 'string' ? embedding.provider.trim().toLowerCase() : undefined;
+    const placeholderFallback =
+      embedding?.placeholder_fallback === true ||
+      (embeddingProvider === 'placeholder' && status === 'degraded');
+    if (placeholderFallback) {
+      return {
+        ok: false,
+        message:
+          'AutoMem fell back to placeholder embeddings (semantic search is disabled). Check server logs, verify FastEmbed model download and disk space, or set VOYAGE_API_KEY or OPENAI_API_KEY.',
       };
     }
     if (options.requireHealthy && status !== 'healthy') {
