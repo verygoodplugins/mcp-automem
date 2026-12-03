@@ -122,11 +122,11 @@ function configureStagedPlugin(
   // Exclusive creation refuses an unexpected file or symlink in the bundle.
   const fd = fs.openSync(connectionPath, 'wx', 0o600);
   try {
-    fs.writeFileSync(
-      fd,
-      `${JSON.stringify({ endpoint: connection.endpoint, apiKey: connection.apiKey ?? '' })}\n`,
-      'utf8'
-    );
+    const payload: { endpoint: string; apiKey?: string } = { endpoint: connection.endpoint };
+    if (connection.apiKey) {
+      payload.apiKey = connection.apiKey;
+    }
+    fs.writeFileSync(fd, `${JSON.stringify(payload)}\n`, 'utf8');
     if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
   } finally {
     fs.closeSync(fd);

@@ -1871,6 +1871,15 @@ export async function verifyAutoMemEndpoint(
         })
       );
       if (!recall.ok) {
+        if (recall.status === 401 || recall.status === 403) {
+          const authHint = options.apiKey
+            ? 'Check that your API key is valid.'
+            : 'This server requires an API key. Re-run with --api-key YOUR_KEY_HERE or set AUTOMEM_API_KEY.';
+          return {
+            ok: false,
+            message: `Authenticated recall probe failed with HTTP ${recall.status}. ${authHint}`,
+          };
+        }
         return {
           ok: false,
           message: `Authenticated recall probe failed with HTTP ${recall.status}.`,
@@ -1943,6 +1952,9 @@ export async function waitForAutoMemEndpoint(
     // lucky single hit. Any failure resets the streak.
     streak = last.ok ? streak + 1 : 0;
     if (last.ok && streak >= stableChecks) {
+      return last;
+    }
+    if (!last.ok && /recall probe failed with HTTP (401|403)/.test(last.message)) {
       return last;
     }
     if (attempt < attempts) {
@@ -3586,6 +3598,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         const ready = await waitForAutoMemEndpoint({
           endpoint,
           apiKey,
+          verifyRecall: true,
           attempts: 150,
           intervalMs: 2000,
           stableChecks: 3,
@@ -3643,6 +3656,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       const verify = await waitForAutoMemEndpoint({
         endpoint,
         apiKey,
+        verifyRecall: true,
         attempts: 8,
         intervalMs: 2000,
         // From the second try onward, show the ladder — 16 quiet seconds of
@@ -3654,6 +3668,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       });
       if (!verify.ok) {
         list.fail('verify');
+        const authFailed = /recall probe failed with HTTP (401|403)/.test(verify.message);
         // Retry against the endpoint we actually verified — for a cloud run
         // that's the freshly provisioned deployment. Reconstructing the
         // resolve-time cloud options would re-provision (and re-bill) a second
@@ -3662,14 +3677,14 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           resolved.target === 'local'
             ? equivalentInstallCommand({
                 ...resolved,
-                apiKeyProvided: resolved.apiKeyFromFlag,
+                apiKeyProvided: resolved.apiKeyFromFlag || authFailed,
               })
             : equivalentInstallCommand({
                 ...resolved,
                 target: 'existing',
                 cloudProvider: undefined,
                 endpoint,
-                apiKeyProvided: Boolean(apiKey),
+                apiKeyProvided: Boolean(apiKey) || authFailed,
               });
         // Be precise about machine state per target: a cloud deploy already
         // exists (and may bill), a local run has cloned/started containers.
@@ -3679,6 +3694,17 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             : resolved.target === 'local'
               ? 'The local server may still be starting — no agent files were changed.'
               : "Nothing was installed — your machine wasn't changed.";
+        if (authFailed) {
+          throw new InstallError(
+            apiKey
+              ? 'Your AutoMem server rejected the API key.'
+              : 'Your AutoMem server requires an API key.',
+            `${machineState}\n` +
+              `${apiKey ? 'Check that your API key is valid and re-run:' : 'Pass an API key with --api-key (or set AUTOMEM_API_KEY) and re-run:'}\n` +
+              `  ${retryCommand}\n` +
+              `Technical detail: ${verify.message}`
+          );
+        }
         throw new InstallError(
           "Couldn't reach your AutoMem server.",
           `${machineState}\n` +
