@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COLIMA_INSTALL_COMMAND,
   describeDockerInstall,
   dockerPermissionHint,
   planDockerInstall,
@@ -11,11 +12,18 @@ const has =
     commands.includes(command);
 
 describe('planDockerInstall', () => {
-  it('uses Homebrew on macOS and the current cask name', () => {
-    expect(planDockerInstall('darwin', has('brew'))).toMatchObject({
+  it('uses Homebrew on macOS and suggests Colima as a lightweight alternative alongside Docker Desktop', () => {
+    const plan = planDockerInstall('darwin', has('brew'));
+    expect(plan).toMatchObject({
       command: 'brew',
       args: ['install', '--cask', 'docker-desktop'],
     });
+    expect(plan?.alternatives).toHaveLength(1);
+    expect(plan?.alternatives?.[0].label).toMatch(/Colima/i);
+    expect(describeDockerInstall(plan!.alternatives![0])).toBe(COLIMA_INSTALL_COMMAND);
+    expect(describeDockerInstall(plan!.alternatives![0])).toBe(
+      'brew install colima docker docker-compose && colima start --cpu 2 --memory 4'
+    );
   });
 
   it('uses winget on Windows and the official script on Linux', () => {

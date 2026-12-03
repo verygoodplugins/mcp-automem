@@ -4,11 +4,18 @@ export const DOCKER_DOWNLOAD_URL = 'https://www.docker.com/products/docker-deskt
 export const DOCKER_LINUX_POSTINSTALL_URL =
   'https://docs.docker.com/engine/install/linux-postinstall/';
 
+export const COLIMA_INSTALL_COMMAND =
+  'brew install colima docker docker-compose && colima start --cpu 2 --memory 4';
+
 /** One concrete way to put Docker on this machine. Always shown before it runs. */
 export type DockerInstallPlan = {
   label: string;
   command: string;
   args: string[];
+  /** Human-readable command line when different from raw argv quoting. */
+  displayCommand?: string;
+  /** Optional lighter or alternative install routes suggested alongside the default. */
+  alternatives?: DockerInstallPlan[];
 };
 
 /**
@@ -24,6 +31,14 @@ export function planDockerInstall(
       label: 'Docker Desktop via Homebrew',
       command: 'brew',
       args: ['install', '--cask', 'docker-desktop'],
+      alternatives: [
+        {
+          label: 'Colima (lightweight runtime via Homebrew)',
+          command: 'sh',
+          args: ['-c', COLIMA_INSTALL_COMMAND],
+          displayCommand: COLIMA_INSTALL_COMMAND,
+        },
+      ],
     };
   }
   if (platform === 'win32' && commandExists('winget')) {
@@ -52,6 +67,7 @@ export function planDockerInstall(
 }
 
 export function describeDockerInstall(plan: DockerInstallPlan): string {
+  if (plan.displayCommand) return plan.displayCommand;
   return [plan.command, ...plan.args.map((arg) => (/[\s|]/.test(arg) ? `'${arg}'` : arg))].join(
     ' '
   );

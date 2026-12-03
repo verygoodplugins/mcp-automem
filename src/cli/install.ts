@@ -46,6 +46,7 @@ import {
   chooseLocalPorts,
   composeProjectName,
   describeBootPhase,
+  detectDockerMemoryGb,
   discoverPreferredLocalServer,
   dockerStatus,
   formatElapsed,
@@ -72,6 +73,7 @@ import { sectionTitle } from './ui/messages.js';
 import { renderBrandHeader, renderSuccessCard, renderWorkingMascot } from './ui/brand.js';
 import { startSpinner } from './ui/tasks.js';
 import {
+  COLIMA_INSTALL_COMMAND,
   DOCKER_DOWNLOAD_URL,
   describeDockerInstall,
   dockerPermissionHint,
@@ -430,6 +432,7 @@ export type ParsedInstallOptions = {
   endpoint?: string;
   apiKey?: string;
   localDir?: string;
+  embedder?: string;
   hermesMode: HermesInstallMode;
   claudeCodeMode: ClaudeCodeMode;
   cursorMode: CursorMode;
@@ -1130,6 +1133,7 @@ export function parseInstallArgs(
   let endpointFromFlag = false;
   let apiKeyFromFlag = false;
   let localDir = env.AUTOMEM_LOCAL_DIR;
+  let embedder = env.AUTOMEM_EMBEDDER;
   let hermesMode = parseHermesMode(env.AUTOMEM_HERMES_MODE);
   let claudeCodeMode = parseClaudeCodeMode(env.AUTOMEM_CLAUDE_CODE_MODE);
   let cursorMode = parseCursorMode(env.AUTOMEM_CURSOR_MODE);
@@ -1170,6 +1174,10 @@ export function parseInstallArgs(
         break;
       case '--local-dir':
         localDir = assertValue(args, i, arg);
+        i += 1;
+        break;
+      case '--embedder':
+        embedder = assertValue(args, i, arg);
         i += 1;
         break;
       case '--hermes-mode':
@@ -1226,6 +1234,7 @@ export function parseInstallArgs(
     endpoint,
     apiKey,
     localDir,
+    ...(embedder ? { embedder } : {}),
     hermesMode: hermesMode ?? 'mcp',
     claudeCodeMode: claudeCodeMode ?? 'plugin',
     cursorMode: cursorMode ?? 'plugin',
@@ -2187,11 +2196,17 @@ export async function ensureDockerInstalled(
 ): Promise<void> {
   if (environment.prerequisites.docker) return;
   const plan = planDockerInstall(environment.platform, deps.commandExists ?? defaultCommandExists);
+  const alt = plan?.alternatives?.[0];
+  const altHint = alt
+    ? `\nLightweight option (${alt.label}): ${describeDockerInstall(alt)}`
+    : environment.platform === 'darwin'
+      ? `\nLightweight option (Colima via Homebrew): ${COLIMA_INSTALL_COMMAND}`
+      : '';
   const manual = new InstallError(
     "AutoMem's local option needs Docker on this machine.",
     plan && !installDocker
-      ? `Re-run with --install-docker to let the installer run: ${describeDockerInstall(plan)}\nOr install Docker Desktop yourself: ${DOCKER_DOWNLOAD_URL}`
-      : `Install Docker Desktop: ${DOCKER_DOWNLOAD_URL}`
+      ? `Re-run with --install-docker to let the installer run: ${describeDockerInstall(plan)}\nOr install Docker Desktop yourself: ${DOCKER_DOWNLOAD_URL}${altHint}`
+      : `Install Docker Desktop: ${DOCKER_DOWNLOAD_URL}${altHint}`
   );
   if (!plan) throw manual;
   const consent =
@@ -2526,6 +2541,134 @@ export function updateExistingLocalServer(params: {
   }
 }
 
+export type LocalEmbedderChoice = {
+  provider: 'voyage' | 'openai' | 'local';
+  model: string;
+  vectorSize: 768 | 1024 | 1536;
+  env: Record<string, string>;
+  reason: string;
+};
+
+export type SelectLocalEmbedderOptions = {
+  env?: NodeJS.ProcessEnv;
+  serverEnv?: Record<string, string>;
+  requestedEmbedder?: string;
+  requestedVectorSize?: number;
+  availableRamGb?: number;
+};
+
+export const LOCAL_BGE_BASE_MODEL = 'BAAI/bge-base-en-v1.5';
+export const LOCAL_BGE_LARGE_MODEL = 'BAAI/bge-large-en-v1.5';
+
+function parseVectorSize(value: string | number | undefined): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (!value || !/^\d+$/.test(value.trim())) return undefined;
+  const parsed = Number(value.trim());
+  return parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Pick the embedding provider and vector dimension for a local Compose install:
+ * 1. Explicit local overrides (`bge-large` / `bge-base` / `local`)
+ * 2. Cloud API keys (`VOYAGE_API_KEY` -> Voyage 1024d, `OPENAI_API_KEY` -> OpenAI 1536d)
+ * 3. Keyless local FastEmbed: defaults to `BAAI/bge-base-en-v1.5` (768d, 210 MB),
+ *    keeping memory usage safe under 8 GB VM RAM while allowing `bge-large` (1024d)
+ *    when explicitly requested or already configured on disk.
+ */
+export function selectLocalEmbedder(options: SelectLocalEmbedderOptions = {}): LocalEmbedderChoice {
+  const env = options.env ?? {};
+  const serverEnv = options.serverEnv ?? {};
+  const requested = (options.requestedEmbedder ?? env.AUTOMEM_EMBEDDER ?? '').trim().toLowerCase();
+  const explicitVectorSize =
+    parseVectorSize(options.requestedVectorSize) ?? parseVectorSize(env.VECTOR_SIZE);
+  const existingVectorSize = parseVectorSize(serverEnv.VECTOR_SIZE);
+  const voyageKey = env.VOYAGE_API_KEY || serverEnv.VOYAGE_API_KEY;
+  const openaiKey = env.OPENAI_API_KEY || serverEnv.OPENAI_API_KEY;
+
+  const makeLocalBase = (reason: string): LocalEmbedderChoice => ({
+    provider: 'local',
+    model: LOCAL_BGE_BASE_MODEL,
+    vectorSize: 768,
+    env: {
+      EMBEDDING_PROVIDER: 'local',
+      VECTOR_SIZE: '768',
+      FASTEMBED_MODEL: LOCAL_BGE_BASE_MODEL,
+    },
+    reason,
+  });
+
+  const makeLocalLarge = (reason: string): LocalEmbedderChoice => ({
+    provider: 'local',
+    model: LOCAL_BGE_LARGE_MODEL,
+    vectorSize: 1024,
+    env: {
+      EMBEDDING_PROVIDER: 'local',
+      VECTOR_SIZE: '1024',
+      FASTEMBED_MODEL: LOCAL_BGE_LARGE_MODEL,
+    },
+    reason,
+  });
+
+  if (requested === 'bge-large' || requested === 'local-large') {
+    return makeLocalLarge('Local FastEmbed bge-large (1024d) explicitly requested');
+  }
+  if (requested === 'bge-base' || requested === 'local-base') {
+    return makeLocalBase('Local FastEmbed bge-base (768d, 210 MB) explicitly requested');
+  }
+  if (requested === 'local') {
+    if (explicitVectorSize === 1024) {
+      return makeLocalLarge('Local FastEmbed bge-large (1024d) requested via VECTOR_SIZE=1024');
+    }
+    return makeLocalBase('Local FastEmbed bge-base (768d, 210 MB) selected');
+  }
+
+  if (voyageKey && requested !== 'openai') {
+    return {
+      provider: 'voyage',
+      model: 'voyage-4',
+      vectorSize: 1024,
+      env: {
+        EMBEDDING_PROVIDER: 'voyage',
+        VECTOR_SIZE: '1024',
+        VOYAGE_API_KEY: voyageKey,
+      },
+      reason: 'VOYAGE_API_KEY detected (Voyage 1024d)',
+    };
+  }
+
+  if (openaiKey && requested !== 'voyage') {
+    return {
+      provider: 'openai',
+      model: 'text-embedding-3-small',
+      vectorSize: 1536,
+      env: {
+        EMBEDDING_PROVIDER: 'openai',
+        VECTOR_SIZE: '1536',
+        OPENAI_API_KEY: openaiKey,
+      },
+      reason: 'OPENAI_API_KEY detected (OpenAI 1536d)',
+    };
+  }
+
+  if (explicitVectorSize === 1024) {
+    return makeLocalLarge('Local FastEmbed bge-large (1024d) requested via VECTOR_SIZE=1024');
+  }
+
+  if (existingVectorSize === 1024 && explicitVectorSize === undefined) {
+    return makeLocalLarge('Preserving existing local 1024d configuration from server .env');
+  }
+
+  if (options.availableRamGb !== undefined && options.availableRamGb < 8) {
+    return makeLocalBase(
+      `Local FastEmbed bge-base (768d, 210 MB) selected for ${options.availableRamGb.toFixed(1)} GB VM/system RAM`
+    );
+  }
+
+  return makeLocalBase('Local FastEmbed bge-base (768d, 210 MB) default for keyless local install');
+}
+
 export async function prepareLocalServer(params: {
   localDir: string;
   apiKey?: string;
@@ -2533,9 +2676,14 @@ export async function prepareLocalServer(params: {
   dryRun: boolean;
   checkoutPrepared?: boolean;
   runCommand?: CommandRunner;
-}): Promise<{ endpoint: string; apiKey: string }> {
+  env?: NodeJS.ProcessEnv;
+  embedder?: string;
+  vectorSize?: number;
+  availableRamGb?: number;
+}): Promise<{ endpoint: string; apiKey: string; embedder: LocalEmbedderChoice }> {
   const runCommand = params.runCommand ?? defaultRunCommand;
   const envFile = path.join(params.localDir, '.env');
+  const existingServerEnv = readServerEnv(params.localDir);
   // Re-running a local install must not rotate the server tokens: a fresh token
   // would invalidate every agent .env already pointing at this server. Reuse the
   // existing localDir/.env tokens when present; generate only when absent, or when
@@ -2544,9 +2692,16 @@ export async function prepareLocalServer(params: {
   const adminToken = readEnvFileValue(envFile, 'ADMIN_API_TOKEN') || randomToken();
   const ports = params.ports ?? readLocalPorts(params.localDir);
   const endpoint = `http://127.0.0.1:${ports.AUTOMEM_API_HOST_PORT}`;
+  const embedder = selectLocalEmbedder({
+    env: params.env ?? process.env,
+    serverEnv: existingServerEnv,
+    requestedEmbedder: params.embedder,
+    requestedVectorSize: params.vectorSize,
+    availableRamGb: params.availableRamGb,
+  });
 
   if (params.dryRun) {
-    return { endpoint, apiKey };
+    return { endpoint, apiKey, embedder };
   }
 
   if (!params.checkoutPrepared) {
@@ -2570,6 +2725,7 @@ export async function prepareLocalServer(params: {
     {
       AUTOMEM_API_TOKEN: apiKey,
       ADMIN_API_TOKEN: adminToken,
+      ...embedder.env,
       ...portEnv(ports),
     },
     false
@@ -2581,6 +2737,7 @@ export async function prepareLocalServer(params: {
       cwd: params.localDir,
       env: {
         ...process.env,
+        ...embedder.env,
         ...portEnv(ports),
         AUTOMEM_API_TOKEN: apiKey,
         ADMIN_API_TOKEN: adminToken,
@@ -2620,7 +2777,7 @@ export async function prepareLocalServer(params: {
     throw new InstallError("Local AutoMem server didn't start (docker compose).", hint);
   }
 
-  return { endpoint, apiKey };
+  return { endpoint, apiKey, embedder };
 }
 
 // The user picked a labeled option; the review should echo that label back, not
@@ -3468,12 +3625,15 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           );
           let local: Awaited<ReturnType<typeof prepareLocalServer>>;
           try {
+            const availableRamGb = detectDockerMemoryGb() ?? os.totalmem() / 1024 ** 3;
             local = await prepareLocalServer({
               localDir: plan.localDir,
               apiKey,
               dryRun: false,
               ports: localDocker?.mode === 'new' ? localDocker.ports : undefined,
               checkoutPrepared,
+              embedder: resolved.embedder,
+              availableRamGb,
             });
           } catch (err) {
             if (!(err instanceof LocalDockerPortConflict) || recoveries >= 5) throw err;
