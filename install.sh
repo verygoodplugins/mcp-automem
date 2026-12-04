@@ -11,6 +11,89 @@ selected_client="${AUTOMEM_CLIENT:-openclaw}"
 replace_memory="${AUTOMEM_REPLACE_OPENCLAW_MEMORY:-0}"
 tty_fd="3"
 interactive="0"
+user_args=("$@")
+has_endpoint_flag="0"
+has_api_key_flag="0"
+has_mode_flag="0"
+has_scope_flag="0"
+has_workspace_flag="0"
+has_plugin_source_flag="0"
+has_replace_memory_flag="0"
+
+parse_user_args() {
+  local idx=0
+  local count=${#user_args[@]}
+  while (( idx < count )); do
+    local arg="${user_args[$idx]}"
+    case "$arg" in
+      --endpoint)
+        has_endpoint_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+          endpoint="${user_args[$idx]}"
+        fi
+        ;;
+      --endpoint=*)
+        has_endpoint_flag="1"
+        endpoint="${arg#*=}"
+        ;;
+      --api-key)
+        has_api_key_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+          api_key="${user_args[$idx]}"
+        fi
+        ;;
+      --api-key=*)
+        has_api_key_flag="1"
+        api_key="${arg#*=}"
+        ;;
+      --mode)
+        has_mode_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+        fi
+        ;;
+      --mode=*)
+        has_mode_flag="1"
+        ;;
+      --scope)
+        has_scope_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+          scope="${user_args[$idx]}"
+        fi
+        ;;
+      --scope=*)
+        has_scope_flag="1"
+        scope="${arg#*=}"
+        ;;
+      --workspace)
+        has_workspace_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+        fi
+        ;;
+      --workspace=*)
+        has_workspace_flag="1"
+        ;;
+      --plugin-source)
+        has_plugin_source_flag="1"
+        if (( idx + 1 < count )); then
+          idx=$((idx + 1))
+        fi
+        ;;
+      --plugin-source=*)
+        has_plugin_source_flag="1"
+        ;;
+      --replace-memory)
+        has_replace_memory_flag="1"
+        replace_memory="1"
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+}
 
 open_tty() {
   if [[ "$interactive" == "1" ]]; then
@@ -204,18 +287,30 @@ build_runner() {
 }
 
 run_openclaw_install() {
-  local args=(openclaw --mode plugin --scope "$scope" --endpoint "$endpoint")
-  if [[ -n "$api_key" ]]; then
+  local args=(openclaw)
+  if [[ "$has_mode_flag" != "1" ]]; then
+    args+=(--mode plugin)
+  fi
+  if [[ "$has_scope_flag" != "1" ]]; then
+    args+=(--scope "$scope")
+  fi
+  if [[ "$has_endpoint_flag" != "1" ]]; then
+    args+=(--endpoint "$endpoint")
+  fi
+  if [[ "$has_api_key_flag" != "1" && -n "$api_key" ]]; then
     args+=(--api-key "$api_key")
   fi
-  if [[ -n "${AUTOMEM_OPENCLAW_WORKSPACE:-}" ]]; then
+  if [[ "$has_workspace_flag" != "1" && -n "${AUTOMEM_OPENCLAW_WORKSPACE:-}" ]]; then
     args+=(--workspace "$AUTOMEM_OPENCLAW_WORKSPACE")
   fi
-  if [[ -n "${AUTOMEM_OPENCLAW_PLUGIN_SOURCE:-}" ]]; then
+  if [[ "$has_plugin_source_flag" != "1" && -n "${AUTOMEM_OPENCLAW_PLUGIN_SOURCE:-}" ]]; then
     args+=(--plugin-source "$AUTOMEM_OPENCLAW_PLUGIN_SOURCE")
   fi
-  if [[ "$replace_memory" == "1" ]]; then
+  if [[ "$has_replace_memory_flag" != "1" && "$replace_memory" == "1" ]]; then
     args+=(--replace-memory)
+  fi
+  if (( ${#user_args[@]} > 0 )); then
+    args+=("${user_args[@]}")
   fi
 
   echo "Installing AutoMem into OpenClaw..."
@@ -233,6 +328,7 @@ if ! command -v openclaw >/dev/null 2>&1; then
 fi
 
 build_runner
+parse_user_args
 
 case "$selected_client" in
   openclaw)

@@ -115,10 +115,20 @@ describe('Cursor local plugin install', () => {
     const after = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).mcpServers.memory.env
       .AUTOMEM_CURSOR_REVISION;
     expect(after).not.toBe(before);
-    expect(JSON.parse(fs.readFileSync(cursorPluginConnectionPath(home), 'utf8'))).toEqual({
-      endpoint: 'https://new.example',
-      apiKey: '',
+    const saved = JSON.parse(fs.readFileSync(cursorPluginConnectionPath(home), 'utf8'));
+    expect(saved).toEqual({ endpoint: 'https://new.example' });
+    expect('apiKey' in saved).toBe(false);
+  });
+
+  it('omits apiKey from cursor/connection.json when connection.apiKey is empty', () => {
+    installCursorPlugin({
+      homeDir: home,
+      quiet: true,
+      connection: { endpoint: 'https://empty-key.example', apiKey: '' },
     });
+    const saved = JSON.parse(fs.readFileSync(cursorPluginConnectionPath(home), 'utf8'));
+    expect(saved).toEqual({ endpoint: 'https://empty-key.example' });
+    expect('apiKey' in saved).toBe(false);
   });
 
   it('keeps the old plugin intact if a staged connection cannot be created', () => {

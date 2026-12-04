@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
 import fs from 'fs';
+import http from 'node:http';
 import { parse as parseDotenvForTest } from 'dotenv';
 import os from 'os';
 import path from 'path';
@@ -3889,4 +3891,165 @@ describe('local server wait', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('auth-protected endpoint verification (verifyRecall)', () => {
+  it('verifyAutoMemEndpoint with verifyRecall fails with HTTP 401 and fix hint when no API key is given', async () => {
+    const requests: Array<{ url: string; authorization?: string }> = [];
+    const fetchFn = async (url: string, init?: { headers?: Record<string, string> }) => {
+      requests.push({ url, authorization: init?.headers?.Authorization });
+      if (url.endsWith('/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+      }
+      return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+    };
+
+    const result = await verifyAutoMemEndpoint({
+      endpoint: 'https://auth.example',
+      verifyRecall: true,
+      fetchFn,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('HTTP 401');
+      expect(result.message).toContain('--api-key YOUR_KEY_HERE');
+      expect(result.message).toContain('AUTOMEM_API_KEY');
+    }
+    expect(requests).toEqual([
+      { url: 'https://auth.example/health', authorization: undefined },
+      { url: 'https://auth.example/recall?limit=1', authorization: undefined },
+    ]);
+  });
+
+  it('waitForAutoMemEndpoint fails fast on HTTP 401 without retrying all attempts', async () => {
+    let attempts = 0;
+    const fetchFn = async (url: string) => {
+      if (url.endsWith('/health')) {
+        attempts += 1;
+        return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+      }
+      return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+    };
+
+    const result = await waitForAutoMemEndpoint({
+      endpoint: 'https://auth.example',
+      verifyRecall: true,
+      attempts: 8,
+      intervalMs: 1000,
+      fetchFn,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(attempts).toBe(1);
+    if (!result.ok) {
+      expect(result.message).toContain('HTTP 401');
+      expect(result.message).toContain('--api-key YOUR_KEY_HERE');
+    }
+  });
+
+  it('guided install rejects an auth-protected existing server when no API key is given and succeeds with a valid key', async () => {
+    const validKey = 'test-secret-token';
+    const recallHeaders: Array<string | undefined> = [];
+    const server = http.createServer((req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'healthy' }));
+        return;
+      }
+      if (req.url?.startsWith('/recall')) {
+        recallHeaders.push(req.headers.authorization);
+        if (req.headers.authorization === `Bearer ${validKey}`) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ results: [] }));
+        } else {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unauthorized' }));
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind test HTTP server');
+    }
+    const endpoint = `http://127.0.0.1:${address.port}`;
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-guided-401-'));
+    const homeDir = path.join(root, 'home');
+    const projectDir = path.join(root, 'project');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    const runInstall = (extraArgs: string[]) =>
+      new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+        const entry = path.resolve(__dirname, '../index.ts');
+        const child = spawn(
+          process.execPath,
+          ['--import', import.meta.resolve('tsx'), entry, 'install', ...extraArgs],
+          {
+            cwd: projectDir,
+            env: {
+              PATH: process.env.PATH,
+              HOME: homeDir,
+              NO_COLOR: '1',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }
+        );
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += String(chunk);
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      });
+
+    try {
+      const noKey = await runInstall([
+        '--target',
+        'existing',
+        '--endpoint',
+        endpoint,
+        '--no-agent-install',
+        '--no-welcome',
+        '--yes',
+      ]);
+      expect(noKey.code).not.toBe(0);
+      const noKeyOutput = `${noKey.stdout}\n${noKey.stderr}`;
+      expect(noKeyOutput).toContain('HTTP 401');
+      expect(noKeyOutput).toContain('--api-key YOUR_KEY_HERE');
+      expect(noKeyOutput).toContain('AUTOMEM_API_KEY');
+      expect(fs.existsSync(path.join(projectDir, '.env'))).toBe(false);
+
+      const withKey = await runInstall([
+        '--target',
+        'existing',
+        '--endpoint',
+        endpoint,
+        '--api-key',
+        validKey,
+        '--no-agent-install',
+        '--no-welcome',
+        '--yes',
+      ]);
+      expect(withKey.code).toBe(0);
+      expect(recallHeaders).toEqual([undefined, `Bearer ${validKey}`]);
+      expect(fs.existsSync(path.join(projectDir, '.env'))).toBe(true);
+      const envContent = fs.readFileSync(path.join(projectDir, '.env'), 'utf8');
+      expect(envContent).toContain(`AUTOMEM_API_URL=${endpoint}`);
+      expect(envContent).toContain(`AUTOMEM_API_KEY=${validKey}`);
+    } finally {
+      server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
