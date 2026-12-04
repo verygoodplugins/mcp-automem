@@ -68,31 +68,220 @@ export function dockerStatus(run: CapturedCommand = captureCommand): DockerStatu
     : 'unavailable';
 }
 
-/** Start the installed desktop app/service; never install Docker or request sudo. */
+export type ContainerRuntime =
+  | 'docker-desktop'
+  | 'colima'
+  | 'orbstack'
+  | 'rancher-desktop'
+  | 'podman'
+  | 'wsl'
+  | 'docker-engine'
+  | 'unknown';
+
+export type DetectContainerRuntimeOptions = {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  run?: CapturedCommand;
+  pathExists?: (filePath: string) => boolean;
+  readFile?: (filePath: string) => string | undefined;
+  homeDir?: string;
+};
+
+function matchRuntimeHint(value: string | undefined): ContainerRuntime | undefined {
+  if (!value) return undefined;
+  const text = value.toLowerCase();
+  if (text.includes('colima')) return 'colima';
+  if (text.includes('orbstack')) return 'orbstack';
+  if (text.includes('rancher-desktop') || text.includes('rancher') || /\/\.rd\b/.test(text)) {
+    return 'rancher-desktop';
+  }
+  if (text.includes('podman')) return 'podman';
+  if (
+    text.includes('desktop-linux') ||
+    text.includes('desktop-windows') ||
+    text.includes('docker-desktop')
+  ) {
+    return 'docker-desktop';
+  }
+  return undefined;
+}
+
+/**
+ * Identify the active or installed container runtime so startup and guidance
+ * dispatch to the right tool (Docker Desktop, Colima, OrbStack, Rancher Desktop,
+ * Podman, WSL, or Linux Docker Engine).
+ */
+export function detectContainerRuntime(
+  options: DetectContainerRuntimeOptions = {}
+): ContainerRuntime {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const run = options.run ?? captureCommand;
+  const pathExists = options.pathExists ?? fs.existsSync;
+  const readFile =
+    options.readFile ??
+    ((filePath: string) => {
+      try {
+        return fs.readFileSync(filePath, 'utf8');
+      } catch {
+        return undefined;
+      }
+    });
+  const homeDir = options.homeDir ?? os.homedir();
+
+  // Explicit DOCKER_HOST or DOCKER_CONTEXT environment settings win first.
+  const envHint = matchRuntimeHint(env.DOCKER_HOST) ?? matchRuntimeHint(env.DOCKER_CONTEXT);
+  if (envHint) return envHint;
+
+  // Detect WSL on Linux via /proc/version before generic Linux daemon probes.
+  if (platform === 'linux') {
+    const procVersion = readFile('/proc/version');
+    if (procVersion && /microsoft|wsl/i.test(procVersion)) {
+      return 'wsl';
+    }
+  }
+
+  // Check active Docker context when it names a specific runtime.
+  const contextResult = run('docker', ['context', 'show'], 3_000);
+  if (contextResult.ok) {
+    const contextHint = matchRuntimeHint(contextResult.stdout.trim());
+    if (contextHint) return contextHint;
+  }
+
+  if (platform === 'darwin') {
+    if (
+      pathExists('/Applications/OrbStack.app') ||
+      pathExists(path.join(homeDir, '.orbstack', 'run', 'docker.sock'))
+    ) {
+      return 'orbstack';
+    }
+    if (pathExists(path.join(homeDir, '.colima'))) {
+      return 'colima';
+    }
+    const colima = run('colima', ['version'], 2_000);
+    if (colima.ok && /colima/i.test(colima.stdout)) {
+      return 'colima';
+    }
+    if (
+      pathExists('/Applications/Rancher Desktop.app') ||
+      pathExists(path.join(homeDir, '.rd', 'docker.sock'))
+    ) {
+      return 'rancher-desktop';
+    }
+    if (pathExists('/Applications/Docker.app')) {
+      return 'docker-desktop';
+    }
+    const podman = run('podman', ['--version'], 2_000);
+    if (podman.ok && /podman/i.test(podman.stdout)) {
+      return 'podman';
+    }
+    return 'unknown';
+  }
+
+  if (platform === 'win32') {
+    if (
+      pathExists('C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe') ||
+      Boolean(
+        env.ProgramFiles &&
+        pathExists(path.join(env.ProgramFiles, 'Docker', 'Docker', 'Docker Desktop.exe'))
+      )
+    ) {
+      return 'docker-desktop';
+    }
+    if (pathExists(path.join(homeDir, '.rd'))) {
+      return 'rancher-desktop';
+    }
+    const rdctl = run('rdctl', ['version'], 2_000);
+    if (rdctl.ok && /rdctl/i.test(rdctl.stdout)) {
+      return 'rancher-desktop';
+    }
+    const podman = run('podman', ['--version'], 2_000);
+    if (podman.ok && /podman/i.test(podman.stdout)) {
+      return 'podman';
+    }
+    return 'unknown';
+  }
+
+  if (platform === 'linux') {
+    const colima = run('colima', ['version'], 2_000);
+    if (colima.ok && /colima/i.test(colima.stdout)) {
+      return 'colima';
+    }
+    if (pathExists(path.join(homeDir, '.rd', 'docker.sock'))) {
+      return 'rancher-desktop';
+    }
+    const podman = run('podman', ['--version'], 2_000);
+    if (podman.ok && /podman/i.test(podman.stdout)) {
+      return 'podman';
+    }
+    if (pathExists('/opt/docker-desktop')) {
+      return 'docker-desktop';
+    }
+    if (pathExists('/var/run/docker.sock') || pathExists('/usr/bin/dockerd')) {
+      return 'docker-engine';
+    }
+    return 'unknown';
+  }
+
+  return 'unknown';
+}
+
+/** Return Docker VM memory in GiB from `docker info`, or undefined when unavailable. */
+export function detectDockerMemoryGb(run: CapturedCommand = captureCommand): number | undefined {
+  const result = run('docker', ['info', '--format', '{{.MemTotal}}'], 3_000);
+  if (!result.ok) return undefined;
+  const bytes = Number(result.stdout.trim());
+  if (!Number.isFinite(bytes) || bytes <= 0) return undefined;
+  return bytes / 1024 ** 3;
+}
+
+/** Start the installed container runtime; never install Docker or request sudo. */
 export function launchDocker(
   platform: NodeJS.Platform,
-  run: CapturedCommand = captureCommand
+  run: CapturedCommand = captureCommand,
+  runtime?: ContainerRuntime
 ): boolean {
-  if (platform === 'darwin') return run('open', ['-a', 'Docker'], 10_000).ok;
-  if (platform === 'win32') {
-    return run(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Start-Process "$env:ProgramFiles\\Docker\\Docker\\Docker Desktop.exe"',
-      ],
-      10_000
-    ).ok;
+  const resolved = runtime ?? detectContainerRuntime({ platform, run });
+  switch (resolved) {
+    case 'colima':
+      return run('colima', ['start', '--cpu', '2', '--memory', '4'], 120_000).ok;
+    case 'orbstack':
+      if (platform === 'darwin') return run('open', ['-a', 'OrbStack'], 10_000).ok;
+      return run('orbctl', ['start'], 30_000).ok;
+    case 'rancher-desktop':
+      if (platform === 'darwin') return run('open', ['-a', 'Rancher Desktop'], 10_000).ok;
+      return run('rdctl', ['start'], 30_000).ok;
+    case 'podman':
+      return run('podman', ['machine', 'start'], 60_000).ok;
+    case 'wsl':
+      return (
+        run('systemctl', ['start', 'docker'], 10_000).ok ||
+        run('service', ['docker', 'start'], 10_000).ok
+      );
+    case 'docker-desktop':
+    case 'docker-engine':
+    case 'unknown':
+      if (platform === 'darwin') return run('open', ['-a', 'Docker'], 10_000).ok;
+      if (platform === 'win32') {
+        return run(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            'Start-Process "$env:ProgramFiles\\Docker\\Docker\\Docker Desktop.exe"',
+          ],
+          10_000
+        ).ok;
+      }
+      if (platform === 'linux') {
+        return (
+          run('systemctl', ['--user', 'start', 'docker-desktop'], 10_000).ok ||
+          run('systemctl', ['start', 'docker'], 10_000).ok
+        );
+      }
+      return false;
   }
-  if (platform === 'linux') {
-    return (
-      run('systemctl', ['--user', 'start', 'docker-desktop'], 10_000).ok ||
-      run('systemctl', ['start', 'docker'], 10_000).ok
-    );
-  }
-  return false;
 }
 
 export async function waitForDocker(

@@ -8,6 +8,8 @@ import {
   chooseLocalPorts,
   composeProjectName,
   describeBootPhase,
+  detectContainerRuntime,
+  detectDockerMemoryGb,
   discoverExistingLocalServer,
   discoverPreferredLocalServer,
   dockerRunning,
@@ -86,10 +88,10 @@ describe('dockerStatus', () => {
 describe('local Docker preflight', () => {
   it('starts the installed application for each supported platform and polls the daemon', async () => {
     const run = vi.fn(() => ({ ok: true, stdout: '' }));
-    expect(launchDocker('darwin', run)).toBe(true);
+    expect(launchDocker('darwin', run, 'docker-desktop')).toBe(true);
     expect(run).toHaveBeenCalledWith('open', ['-a', 'Docker'], 10_000);
-    expect(launchDocker('win32', run)).toBe(true);
-    expect(launchDocker('linux', run)).toBe(true);
+    expect(launchDocker('win32', run, 'docker-desktop')).toBe(true);
+    expect(launchDocker('linux', run, 'docker-desktop')).toBe(true);
     expect(dockerRunning(run)).toBe(true);
     const running = vi
       .fn()
@@ -638,5 +640,241 @@ describe('local server boot probes', () => {
     expect(formatElapsed(125_000)).toBe('2m 05s');
     expect(formatElapsed(5_000)).toBe('0m 05s');
     expect(formatElapsed(0)).toBe('0m 00s');
+  });
+});
+
+describe('detectContainerRuntime and launchDocker dispatch', () => {
+  const noRun: CapturedCommand = () => ({ ok: false, stdout: '' });
+  const noPaths = () => false;
+
+  it('detects Docker Desktop on macOS, Windows, and Linux', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: noRun,
+        pathExists: (p) => p === '/Applications/Docker.app',
+        homeDir: '/Users/dev',
+      })
+    ).toBe('docker-desktop');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'win32',
+        env: {},
+        run: noRun,
+        pathExists: (p) => p === 'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe',
+        homeDir: 'C:\\Users\\dev',
+      })
+    ).toBe('docker-desktop');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'linux',
+        env: {},
+        run: noRun,
+        readFile: () => 'Linux version 6.8.0-generic',
+        pathExists: (p) => p === '/opt/docker-desktop',
+        homeDir: '/home/dev',
+      })
+    ).toBe('docker-desktop');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: (_cmd, args) =>
+          args[0] === 'context'
+            ? { ok: true, stdout: 'desktop-linux\n' }
+            : { ok: false, stdout: '' },
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('docker-desktop');
+  });
+
+  it('detects Colima via DOCKER_HOST, docker context, ~/.colima, or colima CLI', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: { DOCKER_HOST: 'unix:///Users/dev/.colima/default/docker.sock' },
+        run: noRun,
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('colima');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: (_cmd, args) =>
+          args[0] === 'context' ? { ok: true, stdout: 'colima\n' } : { ok: false, stdout: '' },
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('colima');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: noRun,
+        pathExists: (p) => p === '/Users/dev/.colima',
+        homeDir: '/Users/dev',
+      })
+    ).toBe('colima');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: (cmd) =>
+          cmd === 'colima'
+            ? { ok: true, stdout: 'colima version 0.7.5\n' }
+            : { ok: false, stdout: '' },
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('colima');
+  });
+
+  it('detects OrbStack via app bundle, socket, or docker context', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: noRun,
+        pathExists: (p) => p === '/Applications/OrbStack.app',
+        homeDir: '/Users/dev',
+      })
+    ).toBe('orbstack');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: (_cmd, args) =>
+          args[0] === 'context' ? { ok: true, stdout: 'orbstack\n' } : { ok: false, stdout: '' },
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('orbstack');
+  });
+
+  it('detects Rancher Desktop via app bundle, socket, or context', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: noRun,
+        pathExists: (p) => p === '/Applications/Rancher Desktop.app',
+        homeDir: '/Users/dev',
+      })
+    ).toBe('rancher-desktop');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: { DOCKER_HOST: 'unix:///Users/dev/.rd/docker.sock' },
+        run: noRun,
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('rancher-desktop');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'linux',
+        env: {},
+        run: noRun,
+        readFile: () => 'Linux version 6.6.0',
+        pathExists: (p) => p === '/home/dev/.rd/docker.sock',
+        homeDir: '/home/dev',
+      })
+    ).toBe('rancher-desktop');
+  });
+
+  it('detects Podman via DOCKER_HOST or podman CLI', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: { DOCKER_HOST: 'unix:///var/folders/podman/podman-machine-default-api.sock' },
+        run: noRun,
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('podman');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'darwin',
+        env: {},
+        run: (cmd) =>
+          cmd === 'podman'
+            ? { ok: true, stdout: 'podman version 5.2.0\n' }
+            : { ok: false, stdout: '' },
+        pathExists: noPaths,
+        homeDir: '/Users/dev',
+      })
+    ).toBe('podman');
+  });
+
+  it('detects WSL on Linux by reading /proc/version for microsoft or wsl', () => {
+    expect(
+      detectContainerRuntime({
+        platform: 'linux',
+        env: {},
+        run: noRun,
+        pathExists: noPaths,
+        readFile: (p) =>
+          p === '/proc/version'
+            ? 'Linux version 5.15.153.1-microsoft-standard-WSL2 (root@build)'
+            : undefined,
+        homeDir: '/home/dev',
+      })
+    ).toBe('wsl');
+
+    expect(
+      detectContainerRuntime({
+        platform: 'linux',
+        env: {},
+        run: noRun,
+        pathExists: noPaths,
+        readFile: (p) => (p === '/proc/version' ? 'Linux version 6.1.0-wsl-custom' : undefined),
+        homeDir: '/home/dev',
+      })
+    ).toBe('wsl');
+  });
+
+  it('dispatches launchDocker commands for Colima, OrbStack, Rancher Desktop, Docker Desktop, Podman, and WSL', () => {
+    const calls: { cmd: string; args: string[] }[] = [];
+    const run: CapturedCommand = (cmd, args) => {
+      calls.push({ cmd, args });
+      return { ok: true, stdout: '' };
+    };
+
+    expect(launchDocker('darwin', run, 'colima')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'colima', args: ['start', '--cpu', '2', '--memory', '4'] });
+
+    expect(launchDocker('darwin', run, 'orbstack')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'open', args: ['-a', 'OrbStack'] });
+
+    expect(launchDocker('darwin', run, 'rancher-desktop')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'open', args: ['-a', 'Rancher Desktop'] });
+
+    expect(launchDocker('darwin', run, 'docker-desktop')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'open', args: ['-a', 'Docker'] });
+
+    expect(launchDocker('darwin', run, 'podman')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'podman', args: ['machine', 'start'] });
+
+    expect(launchDocker('linux', run, 'wsl')).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: 'systemctl', args: ['start', 'docker'] });
+  });
+
+  it('reads Docker VM memory in GiB from docker info', () => {
+    expect(detectDockerMemoryGb(() => ({ ok: true, stdout: `${4 * 1024 ** 3}\n` }))).toBe(4);
+    expect(detectDockerMemoryGb(() => ({ ok: false, stdout: '' }))).toBeUndefined();
   });
 });

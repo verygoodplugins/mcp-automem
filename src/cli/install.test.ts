@@ -40,7 +40,10 @@ import {
   waitForLocalServer,
   localApiExitedError,
   fitToColumns,
+  LOCAL_BGE_BASE_MODEL,
+  LOCAL_BGE_LARGE_MODEL,
   LOCAL_SERVER_WAIT_MS,
+  selectLocalEmbedder,
   writeProjectEnv,
 } from './install.js';
 import { waitForDocker, type ApiContainerProbe, type DockerStatus } from './local-docker.js';
@@ -3234,6 +3237,9 @@ describe('local-Docker-first defaults', () => {
       expect(error).toBeInstanceOf(InstallError);
       expect(error.hint).toContain('--install-docker');
       expect(error.hint).toContain('brew install --cask docker-desktop');
+      expect(error.hint).toContain(
+        'brew install colima docker docker-compose && colima start --cpu 2 --memory 4'
+      );
       expect(run).not.toHaveBeenCalled();
     });
 
@@ -3887,6 +3893,160 @@ describe('local server wait', () => {
       ]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('selectLocalEmbedder and prepareLocalServer embedder wiring', () => {
+  it('defaults keyless local installs to bge-base 768d and EMBEDDING_PROVIDER=local', () => {
+    const choice = selectLocalEmbedder({ env: {} });
+    expect(choice.provider).toBe('local');
+    expect(choice.model).toBe(LOCAL_BGE_BASE_MODEL);
+    expect(choice.vectorSize).toBe(768);
+    expect(choice.env).toEqual({
+      EMBEDDING_PROVIDER: 'local',
+      VECTOR_SIZE: '768',
+      FASTEMBED_MODEL: LOCAL_BGE_BASE_MODEL,
+    });
+  });
+
+  it('selects Voyage 1024d when VOYAGE_API_KEY is set and OpenAI 1536d when OPENAI_API_KEY is set', () => {
+    const voyage = selectLocalEmbedder({ env: { VOYAGE_API_KEY: 'pa-voyage-123' } });
+    expect(voyage.provider).toBe('voyage');
+    expect(voyage.vectorSize).toBe(1024);
+    expect(voyage.env).toMatchObject({
+      EMBEDDING_PROVIDER: 'voyage',
+      VECTOR_SIZE: '1024',
+      VOYAGE_API_KEY: 'pa-voyage-123',
+    });
+
+    const openai = selectLocalEmbedder({ env: { OPENAI_API_KEY: 'sk-openai-123' } });
+    expect(openai.provider).toBe('openai');
+    expect(openai.vectorSize).toBe(1536);
+    expect(openai.env).toMatchObject({
+      EMBEDDING_PROVIDER: 'openai',
+      VECTOR_SIZE: '1536',
+      OPENAI_API_KEY: 'sk-openai-123',
+    });
+
+    // Voyage takes precedence over OpenAI unless OpenAI is explicitly requested.
+    const both = selectLocalEmbedder({
+      env: { VOYAGE_API_KEY: 'pa-voyage-123', OPENAI_API_KEY: 'sk-openai-123' },
+    });
+    expect(both.provider).toBe('voyage');
+
+    const preferOpenai = selectLocalEmbedder({
+      env: { VOYAGE_API_KEY: 'pa-voyage-123', OPENAI_API_KEY: 'sk-openai-123' },
+      requestedEmbedder: 'openai',
+    });
+    expect(preferOpenai.provider).toBe('openai');
+  });
+
+  it('selects bge-base 768d under 8 GB VM RAM and respects explicit bge-large / 1024d overrides', () => {
+    const lowRam = selectLocalEmbedder({ env: {}, availableRamGb: 4 });
+    expect(lowRam.provider).toBe('local');
+    expect(lowRam.model).toBe(LOCAL_BGE_BASE_MODEL);
+    expect(lowRam.vectorSize).toBe(768);
+    expect(lowRam.reason).toContain('4.0 GB');
+
+    const largeByName = selectLocalEmbedder({
+      env: {},
+      availableRamGb: 16,
+      requestedEmbedder: 'bge-large',
+    });
+    expect(largeByName.provider).toBe('local');
+    expect(largeByName.model).toBe(LOCAL_BGE_LARGE_MODEL);
+    expect(largeByName.vectorSize).toBe(1024);
+    expect(largeByName.env).toEqual({
+      EMBEDDING_PROVIDER: 'local',
+      VECTOR_SIZE: '1024',
+      FASTEMBED_MODEL: LOCAL_BGE_LARGE_MODEL,
+    });
+
+    const largeByVectorSize = selectLocalEmbedder({ env: { VECTOR_SIZE: '1024' } });
+    expect(largeByVectorSize.model).toBe(LOCAL_BGE_LARGE_MODEL);
+    expect(largeByVectorSize.vectorSize).toBe(1024);
+
+    // Preserves an existing 1024d server .env on re-run.
+    const preserved = selectLocalEmbedder({ env: {}, serverEnv: { VECTOR_SIZE: '1024' } });
+    expect(preserved.model).toBe(LOCAL_BGE_LARGE_MODEL);
+    expect(preserved.vectorSize).toBe(1024);
+  });
+
+  it('parses --embedder flag and AUTOMEM_EMBEDDER env var', () => {
+    expect(parseInstallArgs(['--embedder', 'bge-large'], {}).embedder).toBe('bge-large');
+    expect(parseInstallArgs([], { AUTOMEM_EMBEDDER: 'bge-base' }).embedder).toBe('bge-base');
+  });
+
+  it('writes VECTOR_SIZE=768 and EMBEDDING_PROVIDER=local in prepareLocalServer for keyless installs', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-embedder-local-'));
+    const localDir = path.join(root, 'server');
+    const commands: { command: string; args: string[]; env?: NodeJS.ProcessEnv }[] = [];
+    try {
+      const result = await prepareLocalServer({
+        localDir,
+        dryRun: false,
+        env: {},
+        availableRamGb: 4,
+        runCommand: (command, args, options) => {
+          if (command === 'git') fs.mkdirSync(localDir, { recursive: true });
+          commands.push({ command, args, env: options?.env });
+        },
+      });
+      expect(result.embedder.vectorSize).toBe(768);
+      expect(result.embedder.provider).toBe('local');
+      const envContent = fs.readFileSync(path.join(localDir, '.env'), 'utf8');
+      expect(envContent).toContain('VECTOR_SIZE=768');
+      expect(envContent).toContain('EMBEDDING_PROVIDER=local');
+      expect(envContent).toContain(`FASTEMBED_MODEL=${LOCAL_BGE_BASE_MODEL}`);
+      const compose = commands.find((entry) => entry.command === 'docker');
+      expect(compose?.env).toMatchObject({
+        VECTOR_SIZE: '768',
+        EMBEDDING_PROVIDER: 'local',
+        FASTEMBED_MODEL: LOCAL_BGE_BASE_MODEL,
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('persists Voyage or requested bge-large settings in prepareLocalServer', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-embedder-override-'));
+    const voyageDir = path.join(root, 'voyage');
+    const largeDir = path.join(root, 'large');
+    try {
+      const voyageRes = await prepareLocalServer({
+        localDir: voyageDir,
+        dryRun: false,
+        env: { VOYAGE_API_KEY: 'pa-test-key' },
+        runCommand: (command) => {
+          if (command === 'git') fs.mkdirSync(voyageDir, { recursive: true });
+        },
+      });
+      expect(voyageRes.embedder.provider).toBe('voyage');
+      expect(voyageRes.embedder.vectorSize).toBe(1024);
+      const voyageEnv = fs.readFileSync(path.join(voyageDir, '.env'), 'utf8');
+      expect(voyageEnv).toContain('EMBEDDING_PROVIDER=voyage');
+      expect(voyageEnv).toContain('VECTOR_SIZE=1024');
+      expect(voyageEnv).toContain('VOYAGE_API_KEY=pa-test-key');
+
+      const largeRes = await prepareLocalServer({
+        localDir: largeDir,
+        dryRun: false,
+        env: {},
+        embedder: 'bge-large',
+        availableRamGb: 16,
+        runCommand: (command) => {
+          if (command === 'git') fs.mkdirSync(largeDir, { recursive: true });
+        },
+      });
+      expect(largeRes.embedder.provider).toBe('local');
+      expect(largeRes.embedder.vectorSize).toBe(1024);
+      const largeEnv = fs.readFileSync(path.join(largeDir, '.env'), 'utf8');
+      expect(largeEnv).toContain('VECTOR_SIZE=1024');
+      expect(largeEnv).toContain(`FASTEMBED_MODEL=${LOCAL_BGE_LARGE_MODEL}`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
