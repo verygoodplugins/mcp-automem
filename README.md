@@ -185,9 +185,9 @@ The one-click button configures only the MCP server for a local AutoMem instance
 
 ## Remote MCP via HTTP
 
-An optional sidecar service (deployable to Railway or any Docker host) connects AutoMem to platforms that support remote MCP over **Streamable HTTP** or SSE — ChatGPT (Developer Mode connectors), Claude.ai web and Claude Mobile, and ElevenLabs Agents.
+An optional sidecar service (deployable to Railway or any Docker host) puts AutoMem behind an HTTPS MCP endpoint for clients that can't run a local process: Claude on the web, Desktop and mobile, ElevenLabs Agents, and anything else that can send an `Authorization` header. It speaks **Streamable HTTP**, with SSE for older clients. ChatGPT and Grok Bot only take OAuth, which the sidecar doesn't have yet.
 
-👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, connect URLs, and per-platform screenshots.
+👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, header auth, and per-client steps.
 
 ## Architecture
 
@@ -324,7 +324,7 @@ mcp__memory__recall_memory({
 ### MCP Client & Integrations (this repo)
 
 - 📦 **[Installation Guide](INSTALLATION.md)** - MCP client setup for all platforms
-- 🌐 **[Remote MCP via HTTP](INSTALLATION.md#remote-mcp-via-http-sidecar)** - Connect ChatGPT, Claude Web/Mobile, ElevenLabs
+- 🌐 **[Remote MCP via HTTP](INSTALLATION.md#remote-mcp-via-http-sidecar)** - Connect Claude Web/Desktop/Mobile, ElevenLabs
 - 🎯 **[Cursor Setup](INSTALLATION.md#cursor-ide)** - IDE integration with rules and a session-start hook
 - 🤖 **[Claude Code Setup](templates/CLAUDE_CODE_INTEGRATION.md)** - Plugin install, hooks, and memory rules
 - ⚠️ **[Deprecations](DEPRECATION.md)** - History of the plugin deprecation and its reversal

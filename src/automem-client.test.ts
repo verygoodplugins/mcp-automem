@@ -1556,9 +1556,10 @@ describe('AutoMemClient', () => {
       expect(result.error).toContain('AutoMem API base URL');
     });
 
-    // `?api_key=` is a sidecar auth mode, so the URL users copy carries it and
-    // `${endpoint}/health` lands on the sidecar's /mcp handler, which answers
-    // with JSON rather than an HTML 404.
+    // `?api_key=` was a sidecar auth mode (sidecars up to automem v0.16.3 still
+    // accept it), so a URL a user copied can carry it. `${endpoint}/health` then
+    // lands on the sidecar's /mcp handler, which answers with JSON rather than an
+    // HTML 404.
     it('fails health for an /mcp URL whatever the sidecar answers', async () => {
       const sidecarClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp?api_key=k' });
       mockFetch.mockResolvedValue({
