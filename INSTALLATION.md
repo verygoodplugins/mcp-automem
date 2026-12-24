@@ -250,7 +250,7 @@ The sidecar needs one variable:
 
 - `AUTOMEM_API_URL` is the URL of your AutoMem API. On Railway, use the internal one, for example `http://memory-service.railway.internal:8001`.
 
-Don't set `AUTOMEM_API_TOKEN` on the sidecar service. The current sidecar never reads it, and an older one turns it into an open door (see [Older sidecars](#older-sidecars)).
+The sidecar service shouldn't carry `AUTOMEM_API_TOKEN`. The Railway template puts it there for you (a reference to the API service's token), so check the sidecar's variables even if you never set one. The current sidecar never reads it, and an older one turns it into an open door (see [Older sidecars](#older-sidecars)).
 
 Sidecar endpoints:
 
@@ -335,7 +335,11 @@ Header-only auth landed in [automem #312](https://github.com/verygoodplugins/aut
 A v0.16.3 or older sidecar differs in two ways:
 
 - It still accepts a token in the URL. Don't use that. The header works on every version.
-- With `AUTOMEM_API_TOKEN` set on the sidecar service, a request with no token at all is served with that token. **Anyone who finds the URL can read and write your memories.** Remove the variable from the sidecar service (not from the AutoMem API) and redeploy. Calls that carry a token keep working.
+- With `AUTOMEM_API_TOKEN` set on the sidecar service, a request with no token at all is served with that token. **Anyone who finds the URL can read and write your memories.** The Railway template sets that variable on the sidecar, so a sidecar deployed from it is in this state until you remove it.
+
+To close it, remove `AUTOMEM_API_TOKEN` from the sidecar service (not from the AutoMem API) and redeploy. Calls that carry a token keep working.
+
+Look at the sidecar's health check path first. It has to be `/health`. On v0.16.3, `/ready` answers `503` once the variable is gone, so Railway marks the new deploy failed and the fix never goes live.
 
 Run the `curl` check above after any change. You want `401`.
 
