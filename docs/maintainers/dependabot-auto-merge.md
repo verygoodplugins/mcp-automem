@@ -19,7 +19,9 @@ of those events. A Dependabot PR already open when the workflow lands gets no ev
 because the workflow file appeared, and stays unarmed until its branch next moves. To
 backfill one, comment `@dependabot recreate` on it: Dependabot force-pushes the branch,
 which fires `synchronize` and arms it. (The backlog that existed at rollout was merged by
-hand instead.)
+hand instead.) Closing the PR and reopening it straight away works too, and does not wait
+on Dependabot: it fires `reopened`. On 2026-12-24 a recreate comment on #329 went
+unanswered for twenty minutes, and a close and reopen then armed it inside half a minute.
 
 Eligibility is decided by commit provenance, not by who triggered the run: the job
 runs whenever the PR *author* is Dependabot, then arms auto-merge only if every commit on the head is Dependabot's, and otherwise cancels any
@@ -70,6 +72,38 @@ token it mints to the `permission-*` inputs it is given, so widening the App alo
 the minted token without workflow permission — and either gap stops the merge of a PR
 that touches `.github/workflows/`.
 
+**The trigger needs an Actions policy, and without one the workflow cannot start.** Since
+2 December 2026 GitHub blocks `pull_request_target` by default in every public repository
+unless an Actions event policy allows it
+([changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/),
+[docs](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)).
+That event is this workflow's only trigger. The organization policy `AutoMerge` (org
+Settings, Actions, Policies; id 40291) allows it. It targets every repository and one
+workflow file, `.github/workflows/dependabot-auto-merge.yml`, and for that file it allows
+every event.
+
+The policy matches the workflow by path, so renaming or moving the file takes it out of
+scope. Its event rule is an allowlist: if the list is ever narrowed it must still include
+`pull_request_target`, or whichever trigger the workflow uses by then.
+
+When the policy is missing, disabled or no longer matches, every run ends in
+`startup_failure` with no jobs, on every pull request and not only Dependabot's. Nothing
+arms, **and nothing disarms either**: the cancel step belongs to the job that never
+starts, so an auto-merge armed earlier survives a maintainer's push. Because this workflow
+is not a required check, no pull request is blocked and the failure is easy to miss: the
+first refused run here was on 2026-12-08, and the policy was added on 2026-12-24.
+`gh run view` reports only "This run likely failed because of a workflow file issue". The
+real reason is an annotation on the run's web page, and the run, job and check-run records
+in the REST API do not carry it. To check:
+
+```bash
+gh run list --repo verygoodplugins/mcp-automem --workflow dependabot-auto-merge.yml --limit 5
+gh api repos/verygoodplugins/mcp-automem/actions/policies --jq '.policies[] | {name, enforcement, source}'
+```
+
+Healthy runs end `success` or `skipped`. The second command needs repository admin access
+and lists inherited organization policies too, so `AutoMerge` should appear as `active`.
+
 **A merge queue would need the same token, and now has it.** PR #178 added `merge_group`
 support to `ci.yml` and `semantic-pr-title.yml` so a merge-queue ruleset *could* be
 turned on, but no such rule exists today — no ruleset carries a `merge_queue` rule and
@@ -78,8 +112,13 @@ queue, which used to mean the token had to be swapped in the same commit that en
 queue; the App token already covers that. If a queue is enabled, check whether the App
 also needs merge-queue permission.
 
-Two things worth knowing when a Dependabot PR does not merge:
+Three things worth knowing when a Dependabot PR does not merge:
 
+- **The workflow may not have started.** A `Dependabot Auto-merge` run that ended in
+  `startup_failure` means the Actions policy above no longer allows the trigger. Nothing
+  rechecked a PR that was already armed, so first disarm every armed Dependabot PR with
+  `gh pr merge --disable-auto <number>`. Then fix the policy and give each open Dependabot
+  PR a new event as described near the top: the fresh run re-arms the ones still eligible.
 - **Unresolved review threads block the merge.** The `Protect MCP Main Branches`
   ruleset sets `required_review_thread_resolution`, so a single unresolved review
   thread holds a PR at `BLOCKED` even with every check green and auto-merge armed.

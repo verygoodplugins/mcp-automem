@@ -7,6 +7,11 @@ name: Dependabot Auto-merge
 # from the base branch rather than the PR head, so the provenance check below cannot be
 # edited by whatever is on the branch it is judging. Nothing here checks out or executes
 # PR code, which is what keeps `pull_request_target` safe to use.
+#
+# Since 2026-12-02 GitHub refuses this event in public repositories unless an Actions
+# policy allows it. The organization policy `AutoMerge` does, and it matches this file by
+# path: rename or move the file and every run ends in `startup_failure` with no jobs. See
+# docs/maintainers/dependabot-auto-merge.md.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize]
