@@ -125,3 +125,46 @@ describe('Codex installer docs', () => {
     );
   });
 });
+
+describe('Remote MCP sidecar docs', () => {
+  const readme = repoFile('README.md');
+  const installation = repoFile('INSTALLATION.md');
+  // The whole `## Remote MCP via HTTP (Sidecar)` chapter, including its subsections.
+  const remoteStart = installation.indexOf('\n## Remote MCP via HTTP (Sidecar)\n');
+  const remoteEnd = installation.indexOf('\n## ', remoteStart + 1);
+  const remote = remoteStart === -1 ? '' : installation.slice(remoteStart, remoteEnd);
+  const oauthClients = section(remote, 'ChatGPT and Grok');
+
+  it('never tells a reader to connect with a token in the URL', () => {
+    expect(remote).not.toBe('');
+    // The one warning that quotes the old URL ends in `...`, which the first pattern allows.
+    expect(remote).not.toMatch(
+      /\/mcp(\/sse)?\?(api_token|api_key|apiKey|token|access_token)=[^.\s`]/
+    );
+    expect(readme).not.toMatch(/\/mcp(\/sse)?\?(api_token|api_key|apiKey|token|access_token)=/);
+  });
+
+  it('documents how to turn on OAuth sign-in for the sidecar', () => {
+    const oauth = section(remote, 'Sign in with OAuth');
+    expect(oauth).toContain('`MCP_OAUTH_SECRET`');
+    expect(oauth).toContain('`MCP_PUBLIC_URL=https://<your-mcp-domain>`');
+    expect(oauth).toContain('`oauth_enabled`');
+    expect(oauth).toContain('v0.17.0');
+  });
+
+  it('sends ChatGPT and Grok to OAuth and the plain /mcp endpoint', () => {
+    expect(oauthClients).toContain('(#sign-in-with-oauth)');
+    expect(oauthClients).toContain('ChatGPT, on the web:');
+    expect(oauthClients).toContain('grok.com');
+    expect(oauthClients).toContain('Grok Bot');
+    expect(oauthClients).toContain('`https://<your-mcp-domain>/mcp`');
+    expect(oauthClients).not.toMatch(/^Not yet\./m);
+  });
+
+  it('does not say the sidecar is still waiting for OAuth', () => {
+    expect(installation).not.toMatch(/wait for OAuth|OAuth support is not released/);
+    expect(installation).not.toContain('No tagged release includes it');
+    expect(readme).not.toContain("which the sidecar doesn't have yet");
+    expect(installation).toContain('See [ChatGPT and Grok](#chatgpt-and-grok).');
+  });
+});

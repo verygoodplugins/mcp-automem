@@ -185,9 +185,9 @@ The one-click button configures only the MCP server for a local AutoMem instance
 
 ## Remote MCP via HTTP
 
-An optional sidecar service (deployable to Railway or any Docker host) puts AutoMem behind an HTTPS MCP endpoint for clients that can't run a local process: Claude on the web, Desktop and mobile, ElevenLabs Agents, and anything else that can send an `Authorization` header. It speaks **Streamable HTTP**, with SSE for older clients. ChatGPT and Grok Bot only take OAuth, which the sidecar doesn't have yet.
+An optional sidecar service (deployable to Railway or any Docker host) puts AutoMem behind an HTTPS MCP endpoint for clients that can't run a local process: Claude on the web, Desktop and mobile, ElevenLabs Agents, and anything else that can send an `Authorization` header. It speaks **Streamable HTTP**, with SSE for older clients. ChatGPT and Grok sign in with OAuth instead, which the sidecar has from AutoMem v0.17.0.
 
-👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, header auth, and per-client steps.
+👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, header auth, OAuth sign-in, and per-client steps.
 
 ## Architecture
 
