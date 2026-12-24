@@ -24,6 +24,7 @@ const runtimeFiles = [
   'openclaw-startup-profile.js',
   'automem-client.js',
   'types.js',
+  'env.js',
   'memory-policy/shared.js',
 ];
 

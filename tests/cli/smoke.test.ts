@@ -8,6 +8,9 @@ import { execFileSync, execSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { builtinModules } from 'module';
+import { pathToFileURL } from 'url';
+import ts from 'typescript';
 
 // These tests spawn the built CLI as a child process (runCli allows the
 // subprocess up to 10s). The default 5s vitest timeout fires before that
@@ -17,6 +20,7 @@ import path from 'path';
 vi.setConfig({ testTimeout: 15000 });
 
 const CLI_PATH = path.resolve(__dirname, '../../dist/index.js');
+const OPENCLAW_PACKAGE_DIR = path.resolve(__dirname, '../../dist/openclaw-plugin-package');
 
 function runCli(
   args: string[],
@@ -702,6 +706,67 @@ describe('Template Generation', () => {
       'utf8'
     );
     expect(openclawBuildScript).toContain("chmodSync(join(DIST_ROOT, 'index.js'), 0o755)");
+  });
+
+  it('lean OpenClaw plugin package should load from outside the repo', () => {
+    // OpenClaw copies this package to ~/.openclaw/extensions, where no node_modules is in
+    // reach. Importing it in place would let a third-party import resolve from the repo.
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-openclaw-package-'));
+    try {
+      const installed = path.join(tempDir, 'automem');
+      fs.cpSync(OPENCLAW_PACKAGE_DIR, installed, { recursive: true });
+      const entry = pathToFileURL(path.join(installed, 'dist/openclaw-plugin.js')).href;
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import(${JSON.stringify(entry)}).then(
+            () => console.log('loads'),
+            (error) => console.log(error.code + ': ' + error.message)
+          );`,
+        ],
+        { encoding: 'utf8', timeout: 10000 }
+      );
+
+      expect(output.trim()).toBe('loads');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('lean OpenClaw plugin package should stage every module its entry file reaches', () => {
+    // Walk the full dist/, not the staged copy: there the walk would stop at the first
+    // missing file and hide whatever that file imports.
+    const distDir = path.resolve(__dirname, '../../dist');
+    const reached = new Set<string>();
+    const external = new Set<string>();
+    const queue = ['openclaw-plugin.js'];
+
+    for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+      if (reached.has(file)) continue;
+      reached.add(file);
+      const source = fs.readFileSync(path.join(distDir, file), 'utf8');
+      for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+        if (fileName.startsWith('.')) {
+          queue.push(path.posix.join(path.posix.dirname(file), fileName));
+        } else if (!builtinModules.includes(fileName.replace(/^node:/, ''))) {
+          external.add(`${file} -> ${fileName}`);
+        }
+      }
+    }
+
+    const missing = [...reached].filter(
+      (file) => !fs.existsSync(path.join(OPENCLAW_PACKAGE_DIR, 'dist', file))
+    );
+    expect(
+      missing,
+      '\nModules missing from the lean OpenClaw package. Add them to `runtimeFiles` in scripts/build-openclaw-plugin-package.mjs, or drop the import'
+    ).toEqual([]);
+    expect(
+      [...external],
+      '\nThe lean OpenClaw package installs no dependencies, so it can only import Node builtins'
+    ).toEqual([]);
   });
 
   it('cursor project template should include operational memory workflow (3.0.0 playbook)', () => {
