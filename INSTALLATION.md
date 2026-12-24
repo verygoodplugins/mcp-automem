@@ -286,8 +286,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<your-mcp-domain>/mcp \
 
 1. On claude.ai, open the [Connectors directory](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**.
 2. Enter `https://<your-mcp-domain>/mcp` as the server URL.
-3. For sign-in pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, add a request header named `authorization` with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends the value exactly as typed, so the `Bearer ` prefix is yours to include.
-4. Ask Claude to check the health of the AutoMem service.
+3. For sign-in pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth. OAuth keeps the `Authorization` header for itself.
+4. Ask Claude to recall something from AutoMem, for example "What do you remember about me?", and check that it called `recall_memory`. If [the `curl` check above](#send-the-token-in-a-header) answered `401`, a recall that works proves your token is arriving. A health check doesn't, because `check_database_health` never tests the token.
 
 Add the connector once and it follows your account into Claude Desktop and the mobile apps. Claude won't let you edit a connector's sign-in settings later. To change the token or the URL, remove the connector and add it again. The dialog comes in a few forms and its labels vary. Anthropic's own steps, Team and Enterprise included, are in [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
@@ -314,7 +314,7 @@ Same two values everywhere: the `/mcp` URL and the `Authorization` header. That 
 
 Not yet. Neither has a field for a request header. ChatGPT offers OAuth or no authentication for a custom MCP server, and Grok Bot signs in with OAuth. There is nowhere safe to put the token.
 
-OAuth sign-in for the sidecar is in review as [automem #315](https://github.com/verygoodplugins/automem/pull/315). As of 2026-12-24 it isn't merged or released. The plan is that both connect to the plain `/mcp` URL and you paste your token once on a sign-in page.
+OAuth sign-in for the sidecar merged as [automem #315](https://github.com/verygoodplugins/automem/pull/315) on 2026-12-24. No tagged release includes it yet, so the `:stable` image and the Railway template don't have it. Once a release does, OAuth stays off until you set a secret on the sidecar ([setup steps](https://github.com/verygoodplugins/automem/blob/develop/docs/MCP_SSE.md#oauth-sign-in)). With it on, both connect to the plain `/mcp` URL and you paste your token once on a sign-in page.
 
 Until then Grok Bot gets memory from the [AutoMem plugin](#grok-bot), which runs the stdio server on the Bot computer and needs no sidecar. ChatGPT has no supported path.
 
@@ -323,8 +323,9 @@ Until then Grok Bot gets memory from the [AutoMem plugin](#grok-bot), which runs
 Older versions of this guide had you connect with `https://<your-mcp-domain>/mcp?api_token=...`. Stop using that URL, even if it still connects.
 
 1. Remove the connector from the client.
-2. Add it again with the plain URL, `https://<your-mcp-domain>/mcp`, and [send the token in a header](#send-the-token-in-a-header).
-3. Rotate `AUTOMEM_API_TOKEN` on your AutoMem service if that URL was ever shared, pasted into a chat or caught in a screenshot. Every client that uses the token needs the new value afterwards.
+2. Rotate `AUTOMEM_API_TOKEN` on your AutoMem service. Moving the token to a header doesn't retire the old URL. An [older sidecar](#older-sidecars) still accepts it, and copies of it can sit in request logs. Don't put this off if the URL was ever shared, pasted into a chat or caught in a screenshot.
+3. Add the connector again with the plain URL, `https://<your-mcp-domain>/mcp`, and [send the new token in a header](#send-the-token-in-a-header).
+4. Give every other client that uses the token the new value.
 
 A ChatGPT connector can't be moved to a header. Remove it and wait for OAuth.
 
