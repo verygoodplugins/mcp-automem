@@ -314,7 +314,7 @@ Same two values everywhere: the `/mcp` URL and the `Authorization` header. That 
 
 Not yet. Neither has a field for a request header. ChatGPT offers OAuth or no authentication for a custom MCP server, and Grok Bot signs in with OAuth. There is nowhere safe to put the token.
 
-OAuth sign-in for the sidecar is in review as [automem #315](https://github.com/verygoodplugins/automem/pull/315). As of 2026-12-24 it isn't merged or released. The plan is that both connect to the plain `/mcp` URL and you paste your token once on a sign-in page.
+OAuth sign-in for the sidecar merged as [automem #315](https://github.com/verygoodplugins/automem/pull/315) on 2026-12-24. No tagged release includes it yet, so the `:stable` image and the Railway template don't have it. Once a release does, OAuth stays off until you set a secret on the sidecar ([setup steps](https://github.com/verygoodplugins/automem/blob/develop/docs/MCP_SSE.md#oauth-sign-in)). With it on, both connect to the plain `/mcp` URL and you paste your token once on a sign-in page.
 
 Until then Grok Bot gets memory from the [AutoMem plugin](#grok-bot), which runs the stdio server on the Bot computer and needs no sidecar. ChatGPT has no supported path.
 
