@@ -23,8 +23,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer token for authentication (optional if using URL-based auth with ?api_token=...)",
-          "isRequired": false,
+          "description": "Required. Value: \"Bearer <AUTOMEM_API_TOKEN>\" (your AutoMem API token). Send the token in this header, never in the URL.",
+          "isRequired": true,
           "isSecret": true
         }
       ]
@@ -41,8 +41,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer token for authentication (optional if using URL-based auth with ?api_token=...)",
-          "isRequired": false,
+          "description": "Required. Value: \"Bearer <AUTOMEM_API_TOKEN>\" (your AutoMem API token). Send the token in this header, never in the URL.",
+          "isRequired": true,
           "isSecret": true
         }
       ]
