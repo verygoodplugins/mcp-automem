@@ -77,7 +77,7 @@ case "$1" in
   compose)
     echo "docker $*" >> "$FAKE_LOG"
     if [ "$FAKE_CRASH" = 1 ] && [ "$2" = logs ]; then
-      printf '%s\\n' 'flask-api-1  | Traceback (most recent call last):' 'flask-api-1  | AUTOMEM_API_TOKEN=supersecret' 'flask-api-1  | RuntimeError: boom'
+      printf '%s\\n' 'flask-api-1  | Traceback (most recent call last):' 'flask-api-1  | AUTOMEM_API_TOKEN=supersecret' 'flask-api-1  | config {"api_key": "sk-live-jsonsecret"}' 'flask-api-1  | RuntimeError: boom'
       exit 0
     fi
     printf '%s %s %s %s %s\\n' "$FALKORDB_HOST_PORT" "$FALKORDB_BROWSER_HOST_PORT" "$QDRANT_HOST_PORT" "$QDRANT_GRPC_HOST_PORT" "$AUTOMEM_API_HOST_PORT" > "$FAKE_PORTS"
@@ -679,6 +679,8 @@ async function headlessCrash() {
     assert.match(out, /docker compose up -d flask-api/);
     assert.doesNotMatch(out, /did not come online/);
     assert.ok(!out.includes('supersecret'), 'container secret not displayed');
+    assert.ok(!out.includes('sk-live-jsonsecret'), 'JSON-form secret not displayed');
+    assert.ok(out.includes('config {"api_key": "***"}'), 'JSON-form secret masked in place');
     assert.equal(
       (fs.readFileSync(log, 'utf8').match(/docker compose --env-file \.env up/g) ?? []).length,
       1

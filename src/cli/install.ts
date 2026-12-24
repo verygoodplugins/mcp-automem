@@ -44,6 +44,7 @@ import {
   LOCAL_PORTS,
   apiContainerFailure,
   chooseLocalPorts,
+  cleanLogLines,
   composeProjectName,
   describeBootPhase,
   discoverPreferredLocalServer,
@@ -56,7 +57,7 @@ import {
   probeApiContainer,
   readLocalPorts,
   readServerEnv,
-  redactLogSnippet,
+  serverSecrets,
   waitForDocker,
   type ApiContainerProbe,
   type DockerStatus,
@@ -899,14 +900,18 @@ function waitedPhrase(ms: number): string {
   return `${seconds} second${seconds === 1 ? '' : 's'}`;
 }
 
-function recentApiLogLines(apiLogs: string): string[] {
-  return redactLogSnippet(apiLogs)
-    .split('\n')
+function recentApiLogLines(apiLogs: string, secrets: readonly string[]): string[] {
+  // One line per progress bar: its stale frames would crowd out the real lines.
+  return cleanLogLines(apiLogs, secrets, { lastFrameOnly: true })
     .slice(-8)
     .map((row) => `  ${row}`);
 }
 
-function localInspectLines(localDir: string, inspect: LocalHealthInspect): string[] {
+function localInspectLines(
+  localDir: string,
+  inspect: LocalHealthInspect,
+  secrets: readonly string[]
+): string[] {
   const lines: string[] = [];
   if (inspect.composePs) {
     lines.push('', 'Containers right now:');
@@ -915,7 +920,7 @@ function localInspectLines(localDir: string, inspect: LocalHealthInspect): strin
     }
   }
   if (inspect.apiLogs) {
-    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs));
+    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs, secrets));
   }
   const logFile = path.join(localDir, 'install.log');
   if (fs.existsSync(logFile)) {
@@ -930,11 +935,14 @@ export function localHealthRecoveryHint(params: {
   waitMessage: string;
   retryCommand: string;
   inspect?: LocalHealthInspect;
+  /** Environment Compose ran with; its credentials are masked too (default process.env). */
+  env?: NodeJS.ProcessEnv;
   waitedMs?: number;
   phase?: string;
 }): string {
   const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
+  const secrets = serverSecrets(params.localDir, params.env);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const apiPort = new URL(params.endpoint).port || '8001';
   if (
@@ -960,7 +968,7 @@ export function localHealthRecoveryHint(params: {
       `     curl ${healthUrl}`,
       '2. Once it answers, re-run the install. It reuses the running server and keeps its tokens:',
       `     ${params.retryCommand}`,
-      ...localInspectLines(params.localDir, inspect)
+      ...localInspectLines(params.localDir, inspect, secrets)
     );
     return lines.join('\n');
   }
@@ -994,7 +1002,7 @@ export function localHealthRecoveryHint(params: {
     );
   }
   lines.push('', 'Or skip Docker and pick Hosted Cloud on the next run.');
-  lines.push(...localInspectLines(params.localDir, inspect));
+  lines.push(...localInspectLines(params.localDir, inspect, secrets));
   return lines.join('\n');
 }
 
@@ -1004,6 +1012,8 @@ export function localHealthTimeoutError(params: {
   waitMessage: string;
   retryCommand: string;
   inspect?: LocalHealthInspect;
+  /** Environment Compose ran with; its credentials are masked too (default process.env). */
+  env?: NodeJS.ProcessEnv;
   waitedMs?: number;
   phase?: string;
 }): InstallError {
@@ -1028,15 +1038,18 @@ export function localApiExitedError(params: {
   reason: string;
   retryCommand: string;
   inspect?: LocalHealthInspect;
+  /** Environment Compose ran with; its credentials are masked too (default process.env). */
+  env?: NodeJS.ProcessEnv;
 }): InstallError {
   const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
+  const secrets = serverSecrets(params.localDir, params.env);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const lines = [
     "The API container's own log usually names the cause. The database containers are still running.",
   ];
   if (inspect.apiLogs) {
-    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs));
+    lines.push('', 'Recent flask-api logs:', ...recentApiLogLines(inspect.apiLogs, secrets));
   }
   lines.push(
     '',

@@ -1923,7 +1923,7 @@ describe('guided install helpers', () => {
     expect(hint).toContain('flask-api   Restarting');
     expect(hint).toContain('ValueError: boom');
     expect(hint).not.toContain('super-secret-token');
-    expect(hint).toContain('Bearer ***');
+    expect(hint).toContain('Authorization: ***');
   });
 
   it('localHealthRecoveryHint quotes localDir so a path with spaces pastes as one argument', () => {
@@ -3796,7 +3796,7 @@ describe('local server wait', () => {
         "The API container's own log usually names the cause. The database containers are still running.",
         '',
         'Recent flask-api logs:',
-        '  Authorization: Bearer ***',
+        '  Authorization: ***',
         '  RuntimeError: boom',
         '',
         'What to try:',
@@ -3811,6 +3811,91 @@ describe('local server wait', () => {
       ].join('\n')
     );
     expect(hint).not.toMatch(/stopped/i);
+  });
+
+  it('crash and timeout hints mask the server .env secrets and print clean log lines', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-secret-hint-'));
+    try {
+      fs.writeFileSync(
+        path.join(dir, '.env'),
+        'AUTOMEM_API_TOKEN=bare-token-value-42\nOPENAI_API_KEY=sk-openai-bare-99\n'
+      );
+      const apiLogs = [
+        'flask-api-1  | connecting with bare-token-value-42 to qdrant',
+        'flask-api-1  | upstream said sk-openai-bare-99 is invalid',
+        'flask-api-1  | \u001b[33mPress CTRL+C to quit\u001b[0m',
+        'flask-api-1  | \rFetching 5 files:   0%\rFetching 5 files: 100%',
+        'flask-api-1  | RuntimeError: boom',
+      ].join('\n');
+      const crash =
+        localApiExitedError({
+          endpoint: ENDPOINT,
+          localDir: dir,
+          reason: 'the flask-api container exited with code 1',
+          retryCommand: RETRY,
+          inspect: { apiLogs },
+        }).hint ?? '';
+      const timeouts = [300_000, undefined].map((waitedMs) =>
+        localHealthRecoveryHint({
+          endpoint: ENDPOINT,
+          localDir: dir,
+          waitMessage: FULL_WAIT_MESSAGE,
+          retryCommand: RETRY,
+          waitedMs,
+          inspect: { apiLogs },
+        })
+      );
+      for (const hint of [crash, ...timeouts]) {
+        expect(hint).toContain('RuntimeError: boom');
+        expect(hint).toContain('  flask-api-1  | connecting with *** to qdrant');
+        expect(hint).not.toContain('bare-token-value-42');
+        expect(hint).not.toContain('sk-openai-bare-99');
+        expect(hint).toContain('  flask-api-1  | Press CTRL+C to quit');
+        // One line per progress bar: its last frame, with the Compose prefix back.
+        expect(hint).toContain('  flask-api-1  | Fetching 5 files: 100%');
+        expect(hint).not.toContain('Fetching 5 files:   0%');
+        expect(hint.split('\n')).not.toContain('  flask-api-1  |');
+        expect(hint).not.toContain('\u001b');
+        expect(hint).not.toContain('\r');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('crash and timeout hints mask keys Compose took from the installer environment', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-env-secret-hint-'));
+    try {
+      // Not in .env: Compose passes VOYAGE_API_KEY through from the environment.
+      const env = { VOYAGE_API_KEY: 'pa-env-voyage-77' };
+      const apiLogs = 'flask-api-1  | voyage rejected pa-env-voyage-77\nRuntimeError: boom';
+      const crash =
+        localApiExitedError({
+          endpoint: ENDPOINT,
+          localDir: dir,
+          reason: 'the flask-api container exited with code 1',
+          retryCommand: RETRY,
+          inspect: { apiLogs },
+          env,
+        }).hint ?? '';
+      const timeouts = [300_000, undefined].map((waitedMs) =>
+        localHealthRecoveryHint({
+          endpoint: ENDPOINT,
+          localDir: dir,
+          waitMessage: FULL_WAIT_MESSAGE,
+          retryCommand: RETRY,
+          waitedMs,
+          inspect: { apiLogs },
+          env,
+        })
+      );
+      for (const hint of [crash, ...timeouts]) {
+        expect(hint).toContain('  flask-api-1  | voyage rejected ***');
+        expect(hint).not.toContain('pa-env-voyage-77');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('recovery commands cd into the real directory, never a symlink to it', () => {

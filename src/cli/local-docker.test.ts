@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   apiContainerFailure,
   chooseLocalPorts,
+  cleanLogLines,
   composeProjectName,
   describeBootPhase,
   discoverExistingLocalServer,
@@ -21,6 +22,8 @@ import {
   probeApiContainer,
   readLocalPorts,
   readServerEnv,
+  redactLogSnippet,
+  serverSecrets,
   waitForDocker,
   type ApiContainerProbe,
   type CapturedCommand,
@@ -493,7 +496,7 @@ describe('local server boot probes', () => {
       '2026-11-25 10:45:20,291 | INFO | automem.embedding.fastembed | ✓ BAAI/bge-large-en-v1.5 ready (dimension=1024)',
       '2026-11-25 10:45:20,294 | INFO | werkzeug | Press CTRL+C to quit',
       'AUTOMEM_API_TOKEN=***',
-      'Authorization: Bearer ***',
+      'Authorization: ***',
     ]);
     expect(lines.join('\n')).not.toContain('abc');
     expect(lines.join('\n')).not.toContain('\u001b');
@@ -632,6 +635,231 @@ describe('local server boot probes', () => {
     ).toBeUndefined();
     expect(apiContainerFailure(probe({ status: 'created' }), 0)).toBeUndefined();
     expect(apiContainerFailure(undefined, 0)).toBeUndefined();
+  });
+
+  it('masks secrets by shape and keeps their names', () => {
+    expect(redactLogSnippet('Bearer abc123')).toBe('Bearer ***');
+    expect(redactLogSnippet('Authorization: Basic dXNlcjpwYXNz')).toBe('Authorization: ***');
+    expect(redactLogSnippet('Authorization: Bearer abc123')).toBe('Authorization: ***');
+    expect(redactLogSnippet('AUTOMEM_API_TOKEN=abc')).toBe('AUTOMEM_API_TOKEN=***');
+    expect(redactLogSnippet('password=hunter2')).toBe('password=***');
+    expect(redactLogSnippet('GET /recall?token=abc123 HTTP/1.1')).toBe(
+      'GET /recall?token=*** HTTP/1.1'
+    );
+    expect(redactLogSnippet('/x?a=1&api_key=abc123&b=2')).toBe('/x?a=1&api_key=***&b=2');
+    expect(redactLogSnippet('AUTOMEM_API_TOKEN: abc')).toBe('AUTOMEM_API_TOKEN: ***');
+    expect(redactLogSnippet('X-API-Key: abc123')).toBe('X-API-Key: ***');
+    expect(redactLogSnippet('{"api_key": "sk-live-123"}')).toBe('{"api_key": "***"}');
+    expect(redactLogSnippet("{'api_key': 'sk-proj-xyz'}")).toBe("{'api_key': '***'}");
+    expect(redactLogSnippet('OPENAI_API_KEY="sk-abc def"')).toBe('OPENAI_API_KEY="***"');
+    expect(redactLogSnippet('db_passwd=letmein')).toBe('db_passwd=***');
+    expect(redactLogSnippet('CLIENT_SECRET=s3cr3t')).toBe('CLIENT_SECRET=***');
+    expect(redactLogSnippet('connecting to https://user:pa55@host/path')).toBe(
+      'connecting to https://***@host/path'
+    );
+  });
+
+  it('ends an unquoted value at whitespace, &, a backslash or |, so the next header survives', () => {
+    // Backslashes are literal characters, as in a Python http.client debug dump.
+    expect(redactLogSnippet(String.raw`X-API-Key: a1b2c3\r\nX-Other-Token: second`)).toBe(
+      String.raw`X-API-Key: ***\r\nX-Other-Token: ***`
+    );
+    expect(
+      redactLogSnippet(
+        String.raw`send: b'POST / HTTP/1.1\r\nAuthorization: Bearer pa-xxx\r\nX-Api-Key: zzzzzz\r\n'`
+      )
+    ).toBe(String.raw`send: b'POST / HTTP/1.1\r\nAuthorization: ***\r\nX-Api-Key: ***\r\n'`);
+    expect(redactLogSnippet('token=abc|password: hunter2')).toBe('token=***|password: ***');
+    // Quotes, commas and semicolons no longer end an unquoted value.
+    const secretStr = redactLogSnippet("{'token': SecretStr('abc123')}");
+    expect(secretStr).not.toContain('abc123');
+    expect(secretStr).toContain("'token': ");
+    const listed = redactLogSnippet('password=abc,def;ghi');
+    for (const part of ['abc', 'def', 'ghi']) expect(listed).not.toContain(part);
+    expect(listed).toContain('password=');
+  });
+
+  it('masks escaped JSON and keeps its quoting', () => {
+    expect(redactLogSnippet(String.raw`{\"api_key\": \"sk-live-ESCAPED\"}`)).toBe(
+      String.raw`{\"api_key\": \"***\"}`
+    );
+    expect(redactLogSnippet(String.raw`"{\"password\": \"esc-pass\"}"`)).toBe(
+      String.raw`"{\"password\": \"***\"}"`
+    );
+    expect(redactLogSnippet(String.raw`body='{\"OPENAI_API_KEY\":\"sk-proj-abc\"}'`)).toBe(
+      String.raw`body='{\"OPENAI_API_KEY\":\"***\"}'`
+    );
+  });
+
+  it('reads a quoted value past escaped quotes', () => {
+    expect(redactLogSnippet(String.raw`"api_key": "ab\"cd"`)).toBe('"api_key": "***"');
+    expect(redactLogSnippet(String.raw`'api_key': 'ab\'cd'`)).toBe("'api_key': '***'");
+  });
+
+  it('masks a JSON-encoded secret with a quote or backslash through its closing quote', () => {
+    const quoted = 'before"after-secret';
+    const twice = JSON.stringify(JSON.stringify({ password: quoted }));
+    for (const masked of [redactLogSnippet(twice, [quoted]), redactLogSnippet(twice)]) {
+      expect(masked).not.toContain('after-secret');
+      expect(masked).not.toContain('before');
+    }
+
+    const backslashed = 'pa\\ss-tail';
+    const twiceBackslashed = JSON.stringify(JSON.stringify({ password: backslashed }));
+    for (const masked of [
+      redactLogSnippet(twiceBackslashed, [backslashed]),
+      redactLogSnippet(twiceBackslashed),
+    ]) {
+      expect(masked).not.toContain('ss-tail');
+    }
+
+    const once = 'ab"cd-tail';
+    const onceEncoded = JSON.stringify({ api_key: once });
+    for (const masked of [redactLogSnippet(onceEncoded, [once]), redactLogSnippet(onceEncoded)]) {
+      expect(masked).not.toContain('cd-tail');
+    }
+  });
+
+  it('stops an escaped-quoted value at its closing quote, before the next field', () => {
+    const masked = redactLogSnippet(
+      JSON.stringify(JSON.stringify({ password: 'x"y', user: 'alice' }))
+    );
+    expect(masked).toContain('alice');
+    expect(masked).toContain('user');
+  });
+
+  it('masks Authorization after an underscore or an escape letter', () => {
+    expect(redactLogSnippet('HTTP_AUTHORIZATION: Basic dXNlcjpwYXNz')).toBe(
+      'HTTP_AUTHORIZATION: ***'
+    );
+    expect(redactLogSnippet(String.raw`\r\nAuthorization: Token abc`)).toBe(
+      String.raw`\r\nAuthorization: ***`
+    );
+  });
+
+  it('leaves ordinary log lines alone', () => {
+    for (const line of [
+      'Api key is used with an insecure connection.',
+      "KeyError: 'model'",
+      '2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001',
+      'GET /recall?[REDACTED] HTTP/1.1" 200 -',
+      'http://qdrant:6333/collections/memories',
+      'OpenAI API key not provided (used for memory type classification)',
+    ]) {
+      expect(redactLogSnippet(line)).toBe(line);
+    }
+  });
+
+  it('masks known secret values wherever they appear, without treating them as patterns', () => {
+    expect(
+      redactLogSnippet('loaded abcdef and abcdefgh, short abc', ['abc', 'abcdef', 'abcdefgh'])
+    ).toBe('loaded *** and ***, short abc');
+    // A secret full of regex syntax is matched literally.
+    expect(redactLogSnippet('value a.*b(c)+ seen; aXXb not', ['a.*b(c)+'])).toBe(
+      'value *** seen; aXXb not'
+    );
+  });
+
+  it('masks in linear time', () => {
+    const line = 'a='.repeat(100_000);
+    const started = performance.now();
+    redactLogSnippet(line);
+    redactLogSnippet(`token${' '.repeat(200_000)}`);
+    redactLogSnippet(`//${'a:'.repeat(100_000)}`);
+    redactLogSnippet(`Authorization: ${'a'.repeat(200_000)}`);
+    redactLogSnippet('\\'.repeat(200_000));
+    redactLogSnippet('"a\\'.repeat(100_000));
+    // The same inputs where a secret value starts.
+    redactLogSnippet(`token=${'\\'.repeat(200_000)}`);
+    redactLogSnippet(`token: ${'"a\\'.repeat(100_000)}`);
+    redactLogSnippet(`Authorization: ${'"a\\'.repeat(100_000)}`);
+    // An unterminated escaped-quoted value full of escaped backslashes.
+    redactLogSnippet(`password: \\"${'\\\\a'.repeat(100_000)}`);
+    redactLogSnippet(`password: \\"${'\\\\\\\\'.repeat(100_000)}`);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('removes OSC, 8-bit CSI, ESC with intermediates and C1 control characters', () => {
+    expect(cleanLogLines('\u001b]0;title\u0007text')).toEqual(['text']);
+    expect(cleanLogLines('\u001b(Btext')).toEqual(['text']);
+    const cleaned = cleanLogLines('a\u009b31mb \u009d0;title\u009cc d\u007fe').join('\n');
+    expect(cleaned).toBe('ab c de');
+    expect(cleaned).not.toMatch(/[\u007f\u009b\u009d]/);
+  });
+
+  it('keeps only the last progress frame of each line in an excerpt, with its Compose prefix', () => {
+    const progress = 'flask-api-1  | \rFetching 5 files:   0%|…\rFetching 5 files: 100%|…';
+    expect(cleanLogLines(progress, [], { lastFrameOnly: true })).toEqual([
+      'flask-api-1  | Fetching 5 files: 100%|…',
+    ]);
+    // A trailing carriage return, or a line without a prefix, keeps its last real frame.
+    expect(
+      cleanLogLines('flask-api-1  | ready\r\nplain 0%\rplain 100%\r', [], { lastFrameOnly: true })
+    ).toEqual(['flask-api-1  | ready', 'plain 100%']);
+    // Phase detection still reads every frame.
+    expect(cleanLogLines(progress)).toEqual([
+      'flask-api-1  |',
+      'Fetching 5 files:   0%|…',
+      'Fetching 5 files: 100%|…',
+    ]);
+  });
+
+  it('cleans log excerpts: control bytes and progress redraws never reach the terminal', () => {
+    const lines = cleanLogLines(
+      [
+        'flask-api-1  | \u001b[33mPress CTRL+C to quit\u001b[0m',
+        'flask-api-1  | \rFetching 5 files:   0%\rFetching 5 files: 100%',
+        'bell\u0007 and\tTab',
+        '   ',
+        'flask-api-1  | token=abc123 sekrit-value-1',
+        '',
+      ].join('\n'),
+      ['sekrit-value-1']
+    );
+    expect(lines).toEqual([
+      'flask-api-1  | Press CTRL+C to quit',
+      'flask-api-1  |',
+      'Fetching 5 files:   0%',
+      'Fetching 5 files: 100%',
+      'bell and\tTab',
+      'flask-api-1  | token=*** ***',
+    ]);
+    // eslint-disable-next-line no-control-regex
+    expect(lines.join('\n')).not.toMatch(/[\u0000-\u0008\u000b-\u001f]/);
+  });
+
+  it('collects the server .env secrets worth masking', () => {
+    const dir = tempDir();
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      [
+        'AUTOMEM_API_TOKEN=token-value-123',
+        'ADMIN_API_TOKEN=short',
+        'OPENAI_API_KEY=sk-openai-456',
+        'DB_PASSWORD=hunter22',
+        'AUTOMEM_API_HOST_PORT=8001',
+        'COMPOSE_PROJECT_NAME=automem-server',
+      ].join('\n')
+    );
+    expect(serverSecrets(dir, {}).sort()).toEqual(
+      ['hunter22', 'sk-openai-456', 'token-value-123'].sort()
+    );
+    expect(serverSecrets(path.join(dir, 'absent'), {})).toEqual([]);
+  });
+
+  it('also masks credentials Compose passes through from the installer environment', () => {
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, '.env'), 'AUTOMEM_API_TOKEN=token-value-123\n');
+    const env = {
+      VOYAGE_API_KEY: 'pa-voyage-key-1',
+      OPENAI_API_KEY: 'sk-12345',
+      SHORT_TOKEN: 'seven77',
+      AUTOMEM_API_TOKEN: 'token-value-123',
+      HOME: '/Users/somebody-long',
+    };
+    expect(serverSecrets(dir, env).sort()).toEqual(
+      ['pa-voyage-key-1', 'sk-12345', 'token-value-123'].sort()
+    );
   });
 
   it('formats elapsed time as minutes and zero-padded seconds', () => {
