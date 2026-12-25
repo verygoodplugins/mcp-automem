@@ -1,3 +1,4 @@
+import { format } from 'node:util';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AutoMemClient, isUuidAcceptedByApi } from './automem-client.js';
 
@@ -12,12 +13,19 @@ const MEMORY_ID = '67c0f41f-3818-48fd-8dac-af659cbb2a4f';
 describe('AutoMemClient', () => {
   let client: AutoMemClient;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubGlobal('fetch', mockFetch);
     client = new AutoMemClient({
       endpoint: 'http://localhost:8001',
       apiKey: 'test-key',
     });
+    // A keyed client checks once that the host is the REST API before its first
+    // call (see endpoint-classifier.test.ts). Do that here, so each test sees only
+    // the requests of the call it makes.
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'healthy', falkordb: 'connected' }))
+    );
+    await client.checkHealth();
     vi.clearAllMocks();
   });
 
@@ -1290,7 +1298,7 @@ describe('AutoMemClient', () => {
   });
 
   describe('checkHealth', () => {
-    it('reports the remote MCP sidecar as an error instead of a false green', async () => {
+    it('reports an older MCP bridge as an error instead of a false green', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -1305,7 +1313,7 @@ describe('AutoMemClient', () => {
       const result = await client.checkHealth();
 
       expect(result.status).toBe('error');
-      expect(result.error).toContain('MCP sidecar');
+      expect(result.error).toContain('MCP bridge');
       expect(result.error).toContain('AutoMem API base URL');
     });
 
@@ -1406,11 +1414,23 @@ describe('AutoMemClient', () => {
   });
 
   describe('URL handling', () => {
+    it('uses one base for /health and every other route', async () => {
+      const client = new AutoMemClient({ endpoint: 'http://localhost:8001/pre//', apiKey: 'fake' });
+      mockFetch.mockImplementation(
+        async () => new Response(JSON.stringify({ falkordb: 'connected', results: [], count: 0 }))
+      );
+      await client.recallMemory({ query: 'x' });
+      expect(mockFetch.mock.calls.map((call) => call[0])).toEqual([
+        'http://localhost:8001/pre/health',
+        'http://localhost:8001/pre/recall?query=x',
+      ]);
+    });
+
     it('should handle endpoint with trailing slash', async () => {
       const clientWithSlash = new AutoMemClient({ endpoint: 'http://localhost:8001/' });
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ status: 'healthy' }),
+        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
       } as any);
 
       await clientWithSlash.checkHealth();
@@ -1419,12 +1439,100 @@ describe('AutoMemClient', () => {
     });
   });
 
+  describe('a URL or key that cannot be used', () => {
+    const SECRET = 'fake-url-secret';
+    const fixed = 'The AutoMem API URL must not contain credentials, a query or a fragment.';
+    let stderr: string;
+
+    beforeEach(() => {
+      stderr = '';
+      vi.spyOn(console, 'error').mockImplementation((...args) => {
+        stderr += `${format(...args)}\n`;
+      });
+    });
+
+    it.each([
+      `https://user:${SECRET}@host.example`,
+      `https://host.example/?api_key=${SECRET}`,
+      `https://host.example/#${SECRET}`,
+      `https://bridge.example/mcp?api_key=${SECRET}`,
+    ])('refuses %s at once, with or without a key', async (endpoint) => {
+      for (const apiKey of [undefined, 'fake-key']) {
+        const broken = new AutoMemClient({ endpoint, apiKey });
+        const errors = [
+          await broken.recallMemory({ query: 'x' }).catch((e: Error) => e.message),
+          await broken.storeMemory({ content: 'x' }).catch((e: Error) => e.message),
+          (await broken.checkHealth()).error,
+        ];
+        for (const error of errors) {
+          expect(error).toContain(fixed);
+          expect(error).not.toContain(SECRET);
+        }
+      }
+      // No request, and no "retrying" line.
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(stderr).toBe('');
+    });
+
+    it('logs a failed request without its query', async () => {
+      mockFetch.mockRejectedValue(new Error('Connection refused'));
+      const keyless = new AutoMemClient({ endpoint: 'http://localhost:8001', maxRetries: 0 });
+      await expect(keyless.recallMemory({ query: 'zz-search words' })).rejects.toThrow();
+      mockFetch.mockImplementation(async () => new Response('{}', { status: 400 }));
+      await expect(keyless.deleteMemory({ tags: ['zz-search words'] })).rejects.toThrow();
+      expect(stderr).toContain('(GET http://localhost:8001/recall)');
+      expect(stderr).toContain('(DELETE http://localhost:8001/memory/by-tag)');
+      // Not any "?": the log also holds a stack trace with this checkout's path.
+      expect(stderr).not.toMatch(/zz-search|(recall|by-tag)[?]/);
+    });
+
+    it.each(['fake\nsplit-key', 'fake\r\nsplit-key', 'fake\tsplit-key', 'fake\u2028split-key'])(
+      'refuses the key %j before any request',
+      async (apiKey) => {
+        // The real Headers check, whose own error repeats the value.
+        mockFetch.mockImplementation(async (_url, init) => {
+          new Headers(init?.headers);
+          return new Response(JSON.stringify({ status: 'healthy', falkordb: 'connected' }));
+        });
+        const broken = new AutoMemClient({ endpoint: 'http://localhost:8001', apiKey });
+        const error = await broken.recallMemory({ query: 'x' }).catch((e: Error) => e);
+        expect((error as Error).message).toContain('AUTOMEM_API_KEY contains a line break');
+        expect(mockFetch).not.toHaveBeenCalled();
+
+        // A server that hides /health would otherwise be asked again with the key.
+        mockFetch.mockImplementation(async (_url, init) => {
+          new Headers(init?.headers);
+          return new Response('{}', { status: 403 });
+        });
+        const health = await broken.checkHealth();
+        // Not healthy either while every call would be refused.
+        mockFetch.mockImplementation(
+          async () => new Response(JSON.stringify({ status: 'healthy', falkordb: 'connected' }))
+        );
+        for (const { status, error: reason } of [health, await broken.checkHealth()]) {
+          expect(status).toBe('error');
+          expect(reason).toContain('AUTOMEM_API_KEY contains a line break');
+        }
+        expect(`${format(error)}${health.error}${stderr}`).not.toContain('split-key');
+      }
+    );
+  });
+
   describe('Authentication', () => {
+    it('still accepts a key with a line break at the end', async () => {
+      const padded = new AutoMemClient({ endpoint: 'http://localhost:8001', apiKey: 'fake-key\n' });
+      mockFetch.mockImplementation(
+        async () => new Response(JSON.stringify({ falkordb: 'connected', results: [], count: 0 }))
+      );
+      await padded.recallMemory({ query: 'x' });
+      expect(mockFetch.mock.calls.at(-1)?.[1]?.headers.Authorization).toBe('Bearer fake-key');
+    });
+
     it('should not include auth header when no apiKey', async () => {
       const clientNoKey = new AutoMemClient({ endpoint: 'http://localhost:8001' });
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ status: 'healthy' }),
+        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
       } as any);
 
       await clientNoKey.checkHealth();
@@ -1489,6 +1597,17 @@ describe('AutoMemClient', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('retries a truncated /health body in a health check', async () => {
+      const health = JSON.stringify({ status: 'healthy', falkordb: 'connected' });
+      mockFetch
+        .mockResolvedValueOnce(new Response(health.slice(0, -5)))
+        .mockResolvedValueOnce(new Response(health));
+
+      const pending = client.checkHealth();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).status).toBe('healthy');
+    });
+
     it('does not retry invalid JSON on 400', async () => {
       mockFetch.mockResolvedValue({
         ok: false,
@@ -1519,8 +1638,8 @@ describe('AutoMemClient', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
-    // The sidecar answers unknown REST routes with Express's HTML 404.
-    it('adds the MCP sidecar hint to a non-JSON 404', async () => {
+    // The bridge answers unknown REST routes with Express's HTML 404.
+    it('adds the MCP bridge hint to a non-JSON 404', async () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 404,
@@ -1529,17 +1648,22 @@ describe('AutoMemClient', () => {
         },
       } as any);
 
-      const error = await client.recallMemory({ query: 'sweep' }).catch((e: Error) => e);
+      const keyless = new AutoMemClient({ endpoint: 'http://localhost:8001' });
+      const error = await keyless.recallMemory({ query: 'sweep' }).catch((e: Error) => e);
 
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain('Invalid JSON response (404)');
-      expect((error as Error).message).toContain('MCP sidecar');
+      expect((error as Error).message).toContain('MCP bridge');
       expect((error as Error).message).toContain('AutoMem API base URL');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
+      // The recall, then one credential-free /health to name the service.
+      expect(mockFetch.mock.calls.map((call) => call[0])).toEqual([
+        'http://localhost:8001/recall?query=sweep',
+        'http://localhost:8001/health',
+      ]);
     });
 
-    it('fails health with the sidecar hint when AUTOMEM_API_URL ends in /mcp', async () => {
-      const sidecarClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp' });
+    it('fails health with the bridge hint when AUTOMEM_API_URL ends in /mcp', async () => {
+      const bridgeClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp' });
       mockFetch.mockResolvedValue({
         ok: false,
         status: 404,
@@ -1548,49 +1672,49 @@ describe('AutoMemClient', () => {
         },
       } as any);
 
-      const result = await sidecarClient.checkHealth();
+      const result = await bridgeClient.checkHealth();
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(result.status).toBe('error');
-      expect(result.error).toContain('MCP sidecar');
+      expect(result.error).toContain('MCP bridge');
       expect(result.error).toContain('AutoMem API base URL');
     });
 
-    // `?api_key=` was a sidecar auth mode (sidecars up to automem v0.16.3 still
+    // `?api_key=` was a bridge auth mode (bridges up to automem v0.16.3 still
     // accept it), so a URL a user copied can carry it. `${endpoint}/health` then
-    // lands on the sidecar's /mcp handler, which answers with JSON rather than an
+    // lands on the bridge's /mcp handler, which answers with JSON rather than an
     // HTML 404.
-    it('fails health for an /mcp URL whatever the sidecar answers', async () => {
-      const sidecarClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp?api_key=k' });
+    it('fails health for an /mcp URL whatever the bridge answers', async () => {
+      const bridgeClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp?api_key=k' });
       mockFetch.mockResolvedValue({
         ok: false,
         status: 401,
         json: async () => ({ error: 'Missing API token' }),
       } as any);
 
-      const result = await sidecarClient.checkHealth();
+      const result = await bridgeClient.checkHealth();
 
       expect(result.status).toBe('error');
-      expect(result.error).toContain('MCP sidecar');
+      expect(result.error).toContain('MCP bridge');
       expect(result.error).toContain('AutoMem API base URL');
       expect(result.error).not.toContain('api_key');
     });
 
-    it('adds the sidecar hint to JSON errors when AUTOMEM_API_URL ends in /mcp', async () => {
-      const sidecarClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp' });
+    it('adds the bridge hint to JSON errors when AUTOMEM_API_URL ends in /mcp', async () => {
+      const bridgeClient = new AutoMemClient({ endpoint: 'https://mcp.example/mcp' });
       mockFetch.mockResolvedValue({
         ok: false,
         status: 406,
         json: async () => ({ message: 'Not Acceptable' }),
       } as any);
 
-      const error = await sidecarClient.recallMemory({ query: 'sweep' }).catch((e: Error) => e);
+      const error = await bridgeClient.recallMemory({ query: 'sweep' }).catch((e: Error) => e);
 
       expect((error as Error).message).toContain('Not Acceptable');
-      expect((error as Error).message).toContain('MCP sidecar');
+      expect((error as Error).message).toContain('MCP bridge');
     });
 
-    it('does not add the sidecar hint to other non-JSON statuses', async () => {
+    it('does not add the bridge hint to other non-JSON statuses', async () => {
       mockFetch.mockResolvedValue({
         ok: false,
         status: 400,

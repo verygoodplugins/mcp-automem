@@ -105,7 +105,11 @@ describe('Grok Bot plugin contract', () => {
       }
       expect(api.requests.length).toBeGreaterThanOrEqual(5);
       expect(
-        api.requests.every((request) => request.authorization === 'Bearer grok-bot-test-key')
+        api.requests.every(
+          (request) =>
+            request.authorization ===
+            (request.path === '/health' ? undefined : 'Bearer grok-bot-test-key')
+        )
       ).toBe(true);
       expect(client.invalidStdoutLines).toEqual([]);
     } finally {

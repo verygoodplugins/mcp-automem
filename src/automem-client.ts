@@ -16,7 +16,16 @@ import type {
   DeleteMemoryResult,
   SupersedeRelationType,
 } from './types.js';
-import { MCP_SIDECAR_FIX, hasMcpSidecarPath, isMcpSidecarHealth } from './env.js';
+import { MCP_SIDECAR_FIX, hasMcpSidecarPath } from './env.js';
+import {
+  bearerAuthorization,
+  classifyAutoMemEndpoint,
+  describeInvalidApiKey,
+  describeInvalidApiUrl,
+  isHealthRefused,
+  toBaseUrl,
+  type AutoMemEndpointClassification,
+} from './endpoint-classifier.js';
 
 const BATCH_DISALLOWED_FIELDS = ['id', 'embedding', 't_valid', 't_invalid'] as const;
 const BATCH_TOP_LEVEL_SINGLE_FIELDS = [
@@ -237,18 +246,209 @@ export interface RequestOverrides {
   maxRetries?: number;
 }
 
+const RETRY_BASE_DELAY_MS = 500;
+/** Limit for a look at /health on behalf of a call, which has its own timeout and retries. */
+const HOST_LOOK_TIMEOUT_MS = 5_000;
+
+async function waitBeforeRetry(reason: string, attempt: number, maxRetries: number): Promise<void> {
+  const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
+  console.error(
+    `[AutoMem] ${reason}, retrying after ${delay}ms (attempt ${attempt + 1}/${maxRetries})...`
+  );
+  await new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+type NonRestClassification = Exclude<AutoMemEndpointClassification, { kind: 'rest-api' }>;
+type UnverifiedClassification = Extract<AutoMemEndpointClassification, { kind: 'unknown' }>;
+
+const IF_BRIDGE = `If it is the MCP bridge, ${MCP_SIDECAR_FIX}`;
+
+function isServerError(httpStatus: number): boolean {
+  return httpStatus >= 500 && httpStatus < 600;
+}
+
+/** Why a classification may change on its own (the server is down or booting). */
+function transientReason(result: AutoMemEndpointClassification): string | undefined {
+  if (result.kind === 'unreachable') return 'Network error';
+  if (result.kind !== 'unknown' || !isServerError(result.httpStatus)) return undefined;
+  if (result.reason === 'invalid-json') return `Invalid JSON response (${result.httpStatus})`;
+  return result.reason === 'http-error' ? `HTTP ${result.httpStatus}` : undefined;
+}
+
+/**
+ * The host answered /health, but not in a way that says what it is: a gateway, a
+ * proxy or a load balancer can do that in front of a working REST API. That
+ * includes a redirect to another origin, as a gateway may send only requests
+ * without a key to its sign-in page.
+ */
+function isUnverified(result: AutoMemEndpointClassification): result is UnverifiedClassification {
+  return result.kind === 'unknown' && !transientReason(result);
+}
+
+/** What /health answered on an unverified host. */
+function describeUnverified(result: UnverifiedClassification): string {
+  const detail = result.detail ? ` (${result.detail})` : '';
+  switch (result.reason) {
+    case 'http-error':
+      return `/health ${isHealthRefused(result.httpStatus) ? 'was refused with' : 'answered'} HTTP ${result.httpStatus}${detail}`;
+    case 'invalid-json':
+      return `/health answered HTTP ${result.httpStatus} without JSON`;
+    case 'redirected':
+      return `/health at AUTOMEM_API_URL redirects to ${result.redirectOrigin}`;
+    default:
+      return 'AUTOMEM_API_URL answers, but not like the AutoMem API (its /health does not report the databases)';
+  }
+}
+
+/** Error suffix for a failed call when the look at /health was redirected. */
+function redirectHint(result?: AutoMemEndpointClassification | { kind: 'rest-api' }): string {
+  return result?.kind === 'unknown' && result.reason === 'redirected'
+    ? `. ${describeUnverified(result)}. If AutoMem is there, set AUTOMEM_API_URL to that final address`
+    : '';
+}
+
 export class AutoMemClient {
   private config: AutoMemConfig;
+  /**
+   * What /health showed about the host, once that settled that calls may go
+   * there: it is the REST API, or nothing says it is not (isUnverified). Unset
+   * while /health fails. A call that the host answers settles that it is the REST
+   * API.
+   */
+  private host?: { kind: 'rest-api' } | UnverifiedClassification;
+  private pendingHostCheck?: Promise<void>;
 
   constructor(config: AutoMemConfig) {
     this.config = config;
   }
 
-  /** Error suffix for an AUTOMEM_API_URL that ends in a sidecar /mcp path. */
-  private sidecarPathHint(): string {
+  /** Error suffix for an AUTOMEM_API_URL that ends in a bridge /mcp path. */
+  private bridgePathHint(): string {
     return hasMcpSidecarPath(this.config.endpoint)
-      ? `. AUTOMEM_API_URL ends in /mcp, which is the remote MCP sidecar: ${MCP_SIDECAR_FIX}`
+      ? `. AUTOMEM_API_URL ends in /mcp, which is the MCP bridge: ${MCP_SIDECAR_FIX}`
       : '';
+  }
+
+  /**
+   * Classify the endpoint without credentials, retrying while the server is down.
+   * A health check also retries a 2xx that is not JSON, in case the body was cut.
+   */
+  private async classifyEndpoint(
+    overrides?: RequestOverrides,
+    retryCutBody = false
+  ): Promise<AutoMemEndpointClassification> {
+    const maxRetries = overrides?.maxRetries ?? this.config.maxRetries ?? 3;
+    for (let attempt = 0; ; attempt += 1) {
+      const result = await classifyAutoMemEndpoint(this.config.endpoint, {
+        timeoutMs: overrides?.timeoutMs ?? this.config.timeoutMs ?? 25_000,
+      });
+      const reason = transientReason(result);
+      const cutBody =
+        retryCutBody &&
+        result.kind === 'unknown' &&
+        result.reason === 'invalid-json' &&
+        result.httpStatus < 300;
+      const retryReason = reason ?? (cutBody ? 'Invalid JSON response' : undefined);
+      if (retryReason && attempt < maxRetries) {
+        await waitBeforeRetry(retryReason, attempt, maxRetries);
+        continue;
+      }
+      // A host once proved to be REST stays so through an odd /health answer, but
+      // a finding that the URL is wrong always replaces what was known.
+      if (result.kind === 'rest-api') this.host = { kind: 'rest-api' };
+      else if (isUnverified(result)) this.host ??= result;
+      else if (!reason) this.host = undefined;
+      return result;
+    }
+  }
+
+  /** One short look at the host for a call, which must not wait for it long. */
+  private lookAtHost(overrides?: RequestOverrides): Promise<AutoMemEndpointClassification> {
+    const timeoutMs = overrides?.timeoutMs ?? this.config.timeoutMs ?? HOST_LOOK_TIMEOUT_MS;
+    return this.classifyEndpoint({
+      timeoutMs: Math.min(timeoutMs, HOST_LOOK_TIMEOUT_MS),
+      maxRetries: 0,
+    });
+  }
+
+  /** Why an endpoint is not a usable, or not a verified, REST API. */
+  private describeNonRest(result: NonRestClassification): string {
+    switch (result.kind) {
+      case 'invalid-url':
+        return result.message;
+      case 'mcp-bridge':
+        return `AUTOMEM_API_URL is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}`;
+      case 'rest-api-no-token':
+        return 'The AutoMem server has no API token configured. Set AUTOMEM_API_TOKEN on the AutoMem server and restart it, then use the same value as the API key here';
+      case 'unreachable':
+        return result.error instanceof Error ? result.error.message : 'Unknown error';
+    }
+    if (result.reason === 'redirected') {
+      return `AUTOMEM_API_URL redirects to ${result.redirectOrigin}; set AUTOMEM_API_URL to the final address`;
+    }
+    const serverFailure = transientReason(result);
+    if (serverFailure) return result.detail ?? serverFailure;
+    const found = `${describeUnverified(result)}, so the databases cannot be checked. Other calls may still work.`;
+    return isHealthRefused(result.httpStatus)
+      ? `${found} Check that AUTOMEM_API_KEY is right, or let /health through the proxy in front of AutoMem`
+      : `${found} Check the URL. ${IF_BRIDGE}`;
+  }
+
+  /**
+   * One look at the host before the first keyed call, to turn a wrong URL into an
+   * error that names it. It is a diagnostic, not a security boundary: the call is
+   * refused only when the URL is known to be wrong (the MCP bridge, or a server
+   * with no token). A host that does not say what it is, or whose /health cannot be
+   * reached, times out or answers 5xx, gets the call, key included, so that no
+   * working setup depends on /health. So does one that redirects the look to another
+   * origin: a gateway may do that only to requests without a key. If the call is
+   * redirected too, fetch drops the key on the way, and wrongHostHint names the
+   * redirect in the error.
+   * Costs one check per client; concurrent first calls share it. A /health that
+   * failed settles nothing: until a call succeeds, the next call looks again. The
+   * look is a single short attempt, so a host that is down fails about as fast as
+   * the call alone would. The price: a wrong host whose /health takes longer than
+   * HOST_LOOK_TIMEOUT_MS is not caught, and gets the call as well.
+   */
+  private async ensureNotWrongHost(overrides?: RequestOverrides): Promise<void> {
+    if (this.host) return;
+    this.pendingHostCheck ??= (async () => {
+      const result: AutoMemEndpointClassification = hasMcpSidecarPath(this.config.endpoint)
+        ? { kind: 'mcp-bridge', oauth: false, mcpUrl: '' }
+        : await this.lookAtHost(overrides);
+      if (result.kind === 'rest-api' || isUnverified(result) || transientReason(result)) return;
+      throw new Error(this.describeNonRest(result));
+    })().finally(() => {
+      this.pendingHostCheck = undefined;
+    });
+    await this.pendingHostCheck;
+  }
+
+  /**
+   * Error suffix for a failed call that suggests the URL is not the REST API: a
+   * route it always has is missing, or the body is not JSON. A redirected look at
+   * /health is named for every failure, as the call was probably redirected too.
+   */
+  private async wrongHostHint(
+    httpStatus: number,
+    isJson: boolean,
+    overrides?: RequestOverrides
+  ): Promise<string> {
+    const pathHint = this.bridgePathHint();
+    if (pathHint) return pathHint;
+    const redirected = redirectHint(this.host);
+    if (redirected) return redirected;
+    if (this.host?.kind === 'unknown' && (httpStatus === 404 || !isJson)) {
+      return `. ${describeUnverified(this.host)}, so AUTOMEM_API_URL may be the MCP bridge, or not AutoMem at all. ${IF_BRIDGE}`;
+    }
+    // The bridge answers REST routes it lacks with an HTML 404. The host is still
+    // unknown for a keyless call, and for a keyed one whose look at /health failed.
+    if (this.host || isJson || httpStatus !== 404) return '';
+    const found = await this.lookAtHost(overrides);
+    if (found.kind === 'rest-api') return '';
+    return found.kind === 'mcp-bridge'
+      ? `. ${this.describeNonRest(found)}`
+      : redirectHint(found) || `. AUTOMEM_API_URL may be wrong. ${IF_BRIDGE}`;
   }
 
   private async makeRequest(
@@ -258,14 +458,22 @@ export class AutoMemClient {
     retryCount = 0,
     overrides?: RequestOverrides
   ): Promise<any> {
-    const url = `${this.config.endpoint.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+    // Before any request or log line: the URL can hold a key.
+    const invalidUrl = describeInvalidApiUrl(this.config.endpoint);
+    if (invalidUrl) throw new Error(invalidUrl);
+
+    const url = `${toBaseUrl(this.config.endpoint)}/${path.replace(/^\//, '')}`;
+    // The query can hold what the user searched for.
+    const loggedUrl = toBaseUrl(url);
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
 
     if (this.config.apiKey) {
-      headers.Authorization = `Bearer ${this.config.apiKey}`;
+      headers.Authorization = bearerAuthorization(this.config.apiKey);
+      // Not again for a retry of the same call: the host is down as it is.
+      if (retryCount === 0) await this.ensureNotWrongHost(overrides);
     }
 
     const controller = new AbortController();
@@ -283,14 +491,9 @@ export class AutoMemClient {
     }
 
     const maxRetries = overrides?.maxRetries ?? this.config.maxRetries ?? 3;
-    const baseDelay = 500; // 500ms base delay
 
     const retryAfter = async (reason: string): Promise<any> => {
-      const delay = baseDelay * Math.pow(2, retryCount);
-      console.error(
-        `[AutoMem] ${reason}, retrying after ${delay}ms (attempt ${retryCount + 1}/${maxRetries})...`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await waitBeforeRetry(reason, retryCount, maxRetries);
       return this.makeRequest(method, path, body, retryCount + 1, overrides);
     };
 
@@ -304,7 +507,7 @@ export class AutoMemClient {
           return retryAfter('Network error');
         }
 
-        console.error(`AutoMem API error (${method} ${url}):`, error);
+        console.error(`AutoMem API error (${method} ${loggedUrl}):`, error);
         throw error;
       }
 
@@ -322,13 +525,8 @@ export class AutoMemClient {
         if (isRetryableParse && retryCount < maxRetries) {
           return retryAfter(`Invalid JSON response (${response.status})`);
         }
-        // The remote MCP sidecar answers REST routes it lacks with an HTML 404.
-        const sidecarHint =
-          this.sidecarPathHint() ||
-          (response.status === 404
-            ? `. If AUTOMEM_API_URL is the remote MCP sidecar, ${MCP_SIDECAR_FIX}`
-            : '');
-        throw new Error(`Invalid JSON response (${response.status})${sidecarHint}`);
+        const hostHint = await this.wrongHostHint(response.status, false, overrides);
+        throw new Error(`Invalid JSON response (${response.status})${hostHint}`);
       }
 
       if (!response.ok) {
@@ -347,14 +545,18 @@ export class AutoMemClient {
             ? ' (check AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is set for the MCP server process)'
             : '';
 
-        const error = new Error(`${baseMessage}${hint}${this.sidecarPathHint()}`) as Error & {
+        const hostHint = await this.wrongHostHint(response.status, true, overrides);
+        const error = new Error(`${baseMessage}${hint}${hostHint}`) as Error & {
           status?: number;
         };
         error.status = response.status;
-        console.error(`AutoMem API error (${method} ${url}):`, error);
+        console.error(`AutoMem API error (${method} ${loggedUrl}):`, error);
         throw error;
       }
 
+      // The URL works, so a later "Memory not found" must not cast doubt on it.
+      // A /health answer is judged by its body instead (keyedHealth).
+      if (path !== 'health') this.host = { kind: 'rest-api' };
       return data;
     } finally {
       clearTimeout(timeoutId);
@@ -926,47 +1128,75 @@ export class AutoMemClient {
     };
   }
 
+  /** /health with the key, for a host that refused it without one and is not the bridge. */
+  private async keyedHealth(
+    overrides?: RequestOverrides
+  ): Promise<Record<string, any> | undefined> {
+    try {
+      const body = await this.makeRequest('GET', 'health', undefined, 0, overrides);
+      if (!body || !('falkordb' in body || 'qdrant' in body)) return undefined;
+      this.host = { kind: 'rest-api' };
+      return body;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Healthy or degraded only from a real /health body. A host that does not show
+   * one is an error here even when other calls to it work.
+   */
   async checkHealth(overrides?: RequestOverrides): Promise<HealthStatus> {
-    const sidecarError = {
-      status: 'error' as const,
+    const failed = (error: string): HealthStatus => ({
+      status: 'error',
       backend: 'automem',
       statistics: {},
-      error: `AUTOMEM_API_URL is the remote MCP sidecar, not the AutoMem API: ${MCP_SIDECAR_FIX}`,
-    };
-    // No probe for an /mcp URL: `${endpoint}/health` lands on the sidecar's
-    // /mcp handler (an `?api_key=` query swallows the path), which answers
-    // with JSON or a stream rather than anything that names the mistake.
-    if (hasMcpSidecarPath(this.config.endpoint)) return sidecarError;
-    try {
-      const response = await this.makeRequest('GET', 'health', undefined, 0, overrides);
-      if (isMcpSidecarHealth(response)) return sidecarError;
-      const serviceStatus =
-        response.status === 'healthy' || response.status === 'degraded' ? response.status : 'error';
-
-      return {
-        status: serviceStatus,
-        backend: 'automem',
-        statistics: {
-          falkordb: response.falkordb,
-          qdrant: response.qdrant,
-          graph: response.graph,
-          timestamp: response.timestamp,
-          memory_count: response.memory_count,
-          vector_count: response.vector_count,
-          sync_status: response.sync_status,
-          vector_dimensions: response.vector_dimensions,
-          enrichment: response.enrichment,
-        },
-        error: serviceStatus === 'error' ? 'Service unhealthy' : undefined,
-      };
-    } catch (error) {
-      return {
-        status: 'error',
-        backend: 'automem',
-        statistics: {},
-        error: error instanceof Error ? error.message : 'Unknown error',
-      };
+      error,
+    });
+    const invalidUrl = describeInvalidApiUrl(this.config.endpoint);
+    if (invalidUrl) return failed(invalidUrl);
+    // No probe for an /mcp URL: the path already names the mistake.
+    if (hasMcpSidecarPath(this.config.endpoint)) {
+      return failed(this.describeNonRest({ kind: 'mcp-bridge', oauth: false, mcpUrl: '' }));
     }
+    // Every call would be refused, so a green answer would mislead.
+    const invalidKey = this.config.apiKey ? describeInvalidApiKey(this.config.apiKey) : undefined;
+    if (invalidKey) return failed(invalidKey);
+    const result = await this.classifyEndpoint(overrides, true);
+    let response: Record<string, any>;
+    if (result.kind === 'rest-api') {
+      response = result.health;
+    } else {
+      // A gateway may want the key on /health too. A refusal after a redirect came
+      // from another origin.
+      const mayWantKey =
+        isUnverified(result) &&
+        result.reason !== 'redirected' &&
+        isHealthRefused(result.httpStatus);
+      const keyed =
+        mayWantKey && this.config.apiKey ? await this.keyedHealth(overrides) : undefined;
+      if (!keyed) return failed(this.describeNonRest(result));
+      response = keyed;
+    }
+    const serviceStatus =
+      response.status === 'healthy' || response.status === 'degraded' ? response.status : 'error';
+
+    return {
+      status: serviceStatus,
+      backend: 'automem',
+      statistics: {
+        falkordb: response.falkordb,
+        qdrant: response.qdrant,
+        graph: response.graph,
+        timestamp: response.timestamp,
+        memory_count: response.memory_count,
+        vector_count: response.vector_count,
+        sync_status: response.sync_status,
+        vector_dimensions: response.vector_dimensions,
+        enrichment: response.enrichment,
+      },
+      error: serviceStatus === 'error' ? 'Service unhealthy' : undefined,
+    };
   }
 
   async updateMemory(args: UpdateMemoryArgs): Promise<{ memory_id: string; message: string }> {
