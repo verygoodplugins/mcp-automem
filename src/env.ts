@@ -180,14 +180,18 @@ export function isMcpSidecarHealth(body: unknown): boolean {
   return 'endpoints' in body || 'transports' in body;
 }
 
+/**
+ * Whether a URL ends in the bridge's /mcp or /mcp/sse. Reads the path as requests
+ * are built on it (toBaseUrl): trimmed, and without any trailing slash.
+ */
 export function hasMcpSidecarPath(url: string): boolean {
   let pathname: string;
   try {
-    pathname = new URL(url).pathname;
+    pathname = new URL(url.trim()).pathname;
   } catch {
     return false;
   }
-  return /\/mcp(\/sse)?\/?$/i.test(pathname);
+  return /\/mcp(\/sse)?\/*$/i.test(pathname);
 }
 /** Local plugin connection stored separately from the MCP manifest and process env. */
 export function readAutoMemConnectionFile(
