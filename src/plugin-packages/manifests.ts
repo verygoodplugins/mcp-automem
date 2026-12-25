@@ -346,3 +346,22 @@ export function renderGrokMarketplace(): JsonObject {
     ],
   };
 }
+
+/**
+ * The Claude Desktop extension's links and icon. The rest of `manifest.json` (tools, form,
+ * marketing text, version) is written by hand or by Release Please, and passes through.
+ */
+export function applyDesktopMetadata(manifest: JsonObject): JsonObject {
+  // Taken out and put back, so the privacy link always sits right after `support`.
+  const { privacy_policies: _placed, ...rest } = manifest;
+  const links: JsonObject = {
+    homepage: PACKAGE_LINKS.homepage,
+    documentation: PACKAGE_LINKS.docs,
+    support: PACKAGE_LINKS.support,
+    icon: 'assets/icon.png',
+  };
+  const entries = Object.entries({ ...rest, ...links }).flatMap((entry): [string, unknown][] =>
+    entry[0] === 'support' ? [entry, ['privacy_policies', [PACKAGE_LINKS.privacy]]] : [entry]
+  );
+  return Object.fromEntries(entries);
+}

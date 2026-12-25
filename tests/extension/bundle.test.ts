@@ -24,6 +24,7 @@ describe('Claude Desktop release bundle', () => {
     expect(manifest.compatibility.runtimes.node).toBe(expected.engines.node);
     expect(files[manifest.server.entry_point]).toBeDefined();
     expect(files[manifest.icon]).toBeDefined();
+    expect(manifest.privacy_policies).toEqual(['https://automem.ai/privacy/']);
     const digest = createHash('sha256').update(bytes).digest('hex');
     expect(fs.readFileSync(path.join(root, 'artifacts/mcp-automem.mcpb.sha256'), 'utf8')).toBe(
       `${digest}  mcp-automem.mcpb\n`
