@@ -14,25 +14,27 @@ import fs from 'node:fs';
 // still read so the Railway template / SSE sidecar / existing deploys (which set
 // AUTOMEM_API_TOKEN) keep working.
 
-// A host that does not expand .mcp.json would hand the server the literal
-// `${user_config.api_key}`. A value that is exactly one such placeholder is
-// treated as blank; a real value that merely contains `${` is kept.
-const UNEXPANDED_PLACEHOLDER = /^\$\{[^}]*\}$/;
+// A host that does not fill in a plugin variable hands the server the literal
+// template text, e.g. `${user_config.api_key}`, `${AUTOMEM_API_URL}` or
+// `${AUTOMEM_API_KEY:-}`. A value that is exactly one such template (which may
+// hold another as its default) is treated as blank under every name; a real
+// value that merely contains `${` is kept.
+const UNEXPANDED_PLACEHOLDER = /^\$\{(?:[^{}]|\$\{[^{}]*\})*\}$/;
+
+function isUnexpandedPlaceholder(value: string | undefined): boolean {
+  return UNEXPANDED_PLACEHOLDER.test(String(value ?? '').trim());
+}
 
 // The first of the upper-case then lower-case spelling that is non-blank after
 // the placeholder rule, so a blank upper-case value never hides a real one.
 function readPluginOption(env: NodeJS.ProcessEnv, upper: string, lower: string): string {
-  for (const name of [upper, lower]) {
-    const value = String(env[name] ?? '').trim();
-    if (value && !UNEXPANDED_PLACEHOLDER.test(value)) return value;
-  }
-  return '';
+  return firstNonBlank([env[upper], env[lower]]) ?? '';
 }
 
 function firstNonBlank(candidates: Array<string | undefined>): string | undefined {
   for (const candidate of candidates) {
     const value = String(candidate ?? '').trim();
-    if (value) return value;
+    if (value && !isUnexpandedPlaceholder(value)) return value;
   }
   return undefined;
 }
@@ -67,8 +69,8 @@ export type AutoMemApiUrlSource =
 // Precedence: the documented env var beats the plugin option (a user who
 // exports AUTOMEM_API_URL, or sets it in the project .env, has configured
 // explicitly); the plugin option beats the deprecated AUTOMEM_ENDPOINT; the
-// localhost default comes last. Blank values fall through so an unset option
-// never overrides a working legacy setup.
+// localhost default comes last. Blank values and unexpanded `${...}` templates
+// fall through so an unset option never overrides a working legacy setup.
 export function resolveAutoMemApiUrl(env: NodeJS.ProcessEnv = process.env): {
   url: string;
   source: AutoMemApiUrlSource;
@@ -82,10 +84,147 @@ export function resolveAutoMemApiUrl(env: NodeJS.ProcessEnv = process.env): {
     ['AUTOMEM_ENDPOINT', env.AUTOMEM_ENDPOINT],
   ];
   for (const [source, candidate] of candidates) {
-    const value = String(candidate ?? '').trim();
+    const value = firstNonBlank([candidate]);
     if (value) return { url: value, source };
   }
   return { url: DEFAULT_AUTOMEM_API_URL, source: 'default' };
+}
+
+/**
+ * The environment variable that would have named the server, had the host not
+ * passed it as literal `${...}` text. Whatever URL is used instead is not the one
+ * the host meant, so a key from the same environment is not sent to it.
+ */
+function lostUrlVariable(
+  env: NodeJS.ProcessEnv
+): 'AUTOMEM_API_URL' | 'AUTOMEM_ENDPOINT' | undefined {
+  if (isUnexpandedPlaceholder(env.AUTOMEM_API_URL)) return 'AUTOMEM_API_URL';
+  return isUnexpandedPlaceholder(env.AUTOMEM_ENDPOINT) &&
+    resolveAutoMemApiUrl(env).source === 'default'
+    ? 'AUTOMEM_ENDPOINT'
+    : undefined;
+}
+
+function describeReplacedUrl(lost: string, usedFrom: string, keyWithheld: boolean): string {
+  return `The host passed ${lost} as literal placeholder text instead of your value, so the URL in ${usedFrom} is in use.${
+    keyWithheld ? ' The API key the host passed is not sent there.' : ''
+  } Set the AutoMem API URL and API key together in the plugin settings, then fully restart the host.`;
+}
+
+/**
+ * Let the project .env supply settings the host passed as literal `${...}` text.
+ * dotenv skips every name that is already set, so the template would otherwise
+ * hide a real value. An explicit blank still hides it: host configs write blanks
+ * to shadow .env.
+ *
+ * When the host passed a key variable as a template, a .env key under either name
+ * is used only if the .env names no server, or names the one in use. Otherwise it
+ * is removed from `env` again, as dotenv has already copied it there. A real key
+ * from the host is kept, and comes before one from the .env. When the .env URL
+ * replaces a template, only the .env key goes with it; that returns a note, since
+ * the template is gone afterwards.
+ *
+ * Not covered: a host that passes no key variable as a template. dotenv's own rule
+ * holds there, so the .env key is used for whatever server is in use.
+ *
+ * `hostEnv` is a copy of the environment from before the .env was read. It tells
+ * where a value came from; both sides can hold the same one.
+ */
+export function fillUnexpandedSettings(
+  env: NodeJS.ProcessEnv,
+  projectEnv: Record<string, string> = {},
+  hostEnv: NodeJS.ProcessEnv
+): UnexpandedSettingNotes {
+  const lost = lostUrlVariable(env);
+  const fill = (names: string[]) => {
+    for (const name of names) {
+      if (projectEnv[name] && isUnexpandedPlaceholder(env[name])) env[name] = projectEnv[name];
+    }
+  };
+  fill(['AUTOMEM_API_URL', 'AUTOMEM_ENDPOINT']);
+  const projectUrl = resolveAutoMemApiUrl(projectEnv);
+  const url = resolveAutoMemApiUrl(env);
+  const usesProjectUrl =
+    projectUrl.source !== 'default' && sameAutoMemEndpoint(projectUrl.url, url.url);
+  const keyNames = ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN'];
+  if (projectUrl.source === 'default' || usesProjectUrl) {
+    if (!readEnvironmentApiKey(hostEnv)) fill(keyNames);
+  } else if (keyNames.some((name) => isUnexpandedPlaceholder(hostEnv[name]))) {
+    for (const name of keyNames) {
+      if (hostEnv[name] === undefined) delete env[name];
+    }
+  }
+  if (!lost || !usesProjectUrl) return {};
+
+  env[lost] = url.url;
+  const projectKey = readEnvironmentApiKey(projectEnv);
+  const hostKey = readEnvironmentApiKey(env);
+  const keyWithheld = hostKey !== undefined && hostKey !== projectKey;
+  if (keyWithheld) {
+    env.AUTOMEM_API_KEY = projectKey ?? '';
+    env.AUTOMEM_API_TOKEN = '';
+  }
+  return { endpoint: describeReplacedUrl(lost, 'the project .env', keyWithheld) };
+}
+
+/** Plain-word notes on settings that arrived as literal `${...}` text. No values. */
+export interface UnexpandedSettingNotes {
+  /** Set when that is why the URL in use is not the one the host meant. */
+  endpoint?: string;
+  /**
+   * Set when only the built-in default is left in place of AUTOMEM_API_URL or
+   * AUTOMEM_ENDPOINT. Some other AutoMem may answer there, so nothing is read
+   * from or written to it. An unfilled plugin option alone does not count: it has
+   * always meant the local default.
+   */
+  refuseCalls?: true;
+  /** Set when that is why there is no API key for the URL in use. */
+  apiKey?: string;
+}
+
+export function describeUnexpandedSettings(
+  env: NodeJS.ProcessEnv = process.env
+): UnexpandedSettingNotes {
+  const anyUnexpanded = (names: string[]) =>
+    names.some((name) => isUnexpandedPlaceholder(env[name]));
+  const url = resolveAutoMemApiUrl(env);
+  const lost = lostUrlVariable(env);
+  if (url.source === 'default' && lost) {
+    return {
+      endpoint: `The host passed ${lost} as literal placeholder text instead of your value. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Set the AutoMem API URL (and API key) in the plugin settings, then fully restart the host.`,
+      refuseCalls: true,
+    };
+  }
+  if (
+    url.source === 'default' &&
+    anyUnexpanded(['CLAUDE_PLUGIN_OPTION_API_URL', 'CLAUDE_PLUGIN_OPTION_api_url'])
+  ) {
+    return {
+      endpoint: `The host passed the AutoMem API URL as literal placeholder text instead of your value, so the built-in default ${DEFAULT_AUTOMEM_API_URL} is in use. Set the AutoMem API URL (and API key) in the plugin settings, then fully restart the host.`,
+    };
+  }
+  const keyWithheld = Boolean(lost && readEnvironmentApiKey(env));
+  const usedFrom =
+    url.source === 'CLAUDE_PLUGIN_OPTION_API_URL' ? 'the plugin settings' : url.source;
+  const keyIsTemplate =
+    !resolveAutoMemApiKey(env, url) &&
+    anyUnexpanded([
+      'AUTOMEM_API_KEY',
+      'AUTOMEM_API_TOKEN',
+      'CLAUDE_PLUGIN_OPTION_API_KEY',
+      'CLAUDE_PLUGIN_OPTION_api_key',
+      'CLAUDE_PLUGIN_OPTION_API_TOKEN',
+      'CLAUDE_PLUGIN_OPTION_api_token',
+    ]);
+  return {
+    ...(lost ? { endpoint: describeReplacedUrl(lost, usedFrom, keyWithheld) } : {}),
+    ...(keyIsTemplate
+      ? {
+          apiKey:
+            'The host passed the AutoMem API key as literal placeholder text instead of your value, so no key is sent. Set the API key in the plugin settings, then fully restart the host.',
+        }
+      : {}),
+  };
 }
 
 /** An endpoint spelling with surrounding whitespace and trailing slashes removed. */
@@ -106,8 +245,10 @@ export function sameAutoMemEndpoint(a: string, b: string): boolean {
 /**
  * The key the server should send to the URL in use.
  *
- * An environment key (AUTOMEM_API_KEY, then AUTOMEM_API_TOKEN) always wins: a
- * user who exports one has chosen it. Otherwise the plugin key is used unless
+ * An environment key (AUTOMEM_API_KEY, then AUTOMEM_API_TOKEN) wins: a user who
+ * exports one has chosen it. The exception is a URL variable that arrived as a
+ * template (lostUrlVariable): the key was meant for that URL, not for the one
+ * used instead. Otherwise the plugin key is used unless
  * the plugin also has a URL and the URL in use is a different endpoint (for
  * example AUTOMEM_API_URL names a hosted server while the plugin was set up for
  * a local one). That keeps a key saved for one server from being sent to
@@ -118,7 +259,7 @@ export function resolveAutoMemApiKey(
   url: { url: string; source: AutoMemApiUrlSource } = resolveAutoMemApiUrl(env)
 ): string | undefined {
   const environmentKey = readEnvironmentApiKey(env);
-  if (environmentKey) return environmentKey;
+  if (environmentKey && !lostUrlVariable(env)) return environmentKey;
   const pluginKey = readPluginApiKey(env);
   if (!pluginKey) return undefined;
   const pluginUrl = readPluginOption(
@@ -158,7 +299,7 @@ export function isLegacyEndpointShadowedByPlugin(
   url: { url: string; source: AutoMemApiUrlSource } = resolveAutoMemApiUrl(env)
 ): boolean {
   if (url.source !== 'CLAUDE_PLUGIN_OPTION_API_URL') return false;
-  const legacy = String(env.AUTOMEM_ENDPOINT ?? '').trim();
+  const legacy = firstNonBlank([env.AUTOMEM_ENDPOINT]) ?? '';
   return Boolean(legacy) && !sameAutoMemEndpoint(legacy, url.url);
 }
 

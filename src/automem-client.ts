@@ -329,6 +329,11 @@ export class AutoMemClient {
       : '';
   }
 
+  /** Error suffix when the URL in use is not the one the user set. */
+  private endpointNote(): string {
+    return this.config.settingNotes?.endpoint ? `. ${this.config.settingNotes.endpoint}` : '';
+  }
+
   /**
    * Classify the endpoint without credentials, retrying while the server is down.
    * A health check also retries a 2xx that is not JSON, in case the body was cut.
@@ -417,7 +422,7 @@ export class AutoMemClient {
         ? { kind: 'mcp-bridge', oauth: false, mcpUrl: '' }
         : await this.lookAtHost(overrides);
       if (result.kind === 'rest-api' || isUnverified(result) || transientReason(result)) return;
-      throw new Error(this.describeNonRest(result));
+      throw new Error(`${this.describeNonRest(result)}${this.endpointNote()}`);
     })().finally(() => {
       this.pendingHostCheck = undefined;
     });
@@ -458,9 +463,12 @@ export class AutoMemClient {
     retryCount = 0,
     overrides?: RequestOverrides
   ): Promise<any> {
+    if (this.config.settingNotes?.refuseCalls) {
+      throw new Error(`Nothing was sent${this.endpointNote()}`);
+    }
     // Before any request or log line: the URL can hold a key.
     const invalidUrl = describeInvalidApiUrl(this.config.endpoint);
-    if (invalidUrl) throw new Error(invalidUrl);
+    if (invalidUrl) throw new Error(`${invalidUrl}${this.endpointNote()}`);
 
     const url = `${toBaseUrl(this.config.endpoint)}/${path.replace(/^\//, '')}`;
     // The query can hold what the user searched for.
@@ -508,6 +516,10 @@ export class AutoMemClient {
         }
 
         console.error(`AutoMem API error (${method} ${loggedUrl}):`, error);
+        const note = this.endpointNote();
+        if (note && error instanceof Error) {
+          throw new Error(`${error.message}${note}`, { cause: error });
+        }
         throw error;
       }
 
@@ -526,7 +538,9 @@ export class AutoMemClient {
           return retryAfter(`Invalid JSON response (${response.status})`);
         }
         const hostHint = await this.wrongHostHint(response.status, false, overrides);
-        throw new Error(`Invalid JSON response (${response.status})${hostHint}`);
+        throw new Error(
+          `Invalid JSON response (${response.status})${hostHint}${this.endpointNote()}`
+        );
       }
 
       if (!response.ok) {
@@ -540,9 +554,11 @@ export class AutoMemClient {
         const baseMessage =
           (data as any)?.message || (data as any)?.detail || `HTTP ${response.status}`;
 
+        const { endpoint: endpointNote, apiKey: apiKeyNote } = this.config.settingNotes ?? {};
+        const note = [endpointNote, apiKeyNote].filter(Boolean).join(' ');
         const hint =
           response.status === 401 || response.status === 403
-            ? ' (check AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is set for the MCP server process)'
+            ? ` (check AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is set for the MCP server process)${note ? `. ${note}` : ''}`
             : '';
 
         const hostHint = await this.wrongHostHint(response.status, true, overrides);
@@ -1151,7 +1167,7 @@ export class AutoMemClient {
       status: 'error',
       backend: 'automem',
       statistics: {},
-      error,
+      error: `${error}${this.endpointNote()}`,
     });
     const invalidUrl = describeInvalidApiUrl(this.config.endpoint);
     if (invalidUrl) return failed(invalidUrl);
@@ -1196,6 +1212,8 @@ export class AutoMemClient {
         enrichment: response.enrichment,
       },
       error: serviceStatus === 'error' ? 'Service unhealthy' : undefined,
+      // Some other AutoMem can be answering on the default URL.
+      ...(this.config.settingNotes?.endpoint ? { warning: this.config.settingNotes.endpoint } : {}),
     };
   }
 

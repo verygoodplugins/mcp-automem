@@ -1413,6 +1413,65 @@ describe('AutoMemClient', () => {
     });
   });
 
+  describe('settings the host passed as literal placeholder text', () => {
+    const note = 'NOTE: literal placeholder text';
+    const withNotes = (settingNotes: { endpoint?: string; apiKey?: string }, apiKey?: string) =>
+      new AutoMemClient({ endpoint: 'http://localhost:8001', apiKey, maxRetries: 0, settingNotes });
+
+    it('says so when nothing answers on the default URL', async () => {
+      mockFetch.mockRejectedValue(new Error('Connection refused'));
+
+      for (const apiKey of [undefined, 'fake-secret-key']) {
+        const noted = withNotes({ endpoint: note }, apiKey);
+        const error = await noted.recallMemory({ query: 'x' }).catch((e: Error) => e);
+        expect((error as Error).message).toBe(`Connection refused. ${note}`);
+        expect((await noted.checkHealth()).error).toBe(`Connection refused. ${note}`);
+      }
+    });
+
+    it('warns when another AutoMem answers on the default URL', async () => {
+      mockFetch.mockImplementation(
+        async () => new Response(JSON.stringify({ status: 'healthy', falkordb: 'connected' }))
+      );
+      expect(await withNotes({ endpoint: note }).checkHealth()).toMatchObject({
+        status: 'healthy',
+        warning: note,
+      });
+      expect(await withNotes({ apiKey: note }).checkHealth()).not.toHaveProperty('warning');
+    });
+
+    it('sends no memory call to the default URL when that is not what the user set', async () => {
+      const refusing = new AutoMemClient({
+        endpoint: 'http://localhost:8001',
+        settingNotes: { endpoint: note, refuseCalls: true },
+      });
+      const id = '00000000-0000-4000-8000-000000000001';
+      const calls = [
+        () => refusing.storeMemory({ content: 'x' }),
+        () => refusing.storeMemory({ memories: [{ content: 'x' }] }),
+        () => refusing.recallMemory({ query: 'x' }),
+        () => refusing.updateMemory({ memory_id: id, content: 'x' }),
+        () => refusing.deleteMemory({ memory_id: id }),
+        () =>
+          refusing.associateMemories({
+            memory1_id: id,
+            memory2_id: id,
+            type: 'RELATES_TO',
+            strength: 1,
+          }),
+      ];
+      for (const call of calls) await expect(call()).rejects.toThrow(note);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('explains a missing key when the server asks for one', async () => {
+      mockFetch.mockImplementation(
+        async () => new Response(JSON.stringify({ message: 'Unauthorized' }), { status: 401 })
+      );
+      await expect(withNotes({ apiKey: note }).recallMemory({ query: 'x' })).rejects.toThrow(note);
+    });
+  });
+
   describe('URL handling', () => {
     it('uses one base for /health and every other route', async () => {
       const client = new AutoMemClient({ endpoint: 'http://localhost:8001/pre//', apiKey: 'fake' });

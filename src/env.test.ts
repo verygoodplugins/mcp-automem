@@ -22,6 +22,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_AUTOMEM_API_URL,
+  describeUnexpandedSettings,
+  fillUnexpandedSettings,
   hasMcpSidecarPath,
   isMcpSidecarHealth,
   isLegacyEndpointShadowedByPlugin,
@@ -125,6 +127,254 @@ describe('resolveAutoMemApiUrl', () => {
     expect(resolveAutoMemApiUrl({})).toEqual({
       url: 'http://127.0.0.1:8001',
       source: 'default',
+    });
+  });
+});
+
+describe('unexpanded ${...} templates', () => {
+  const templates = [
+    '${AUTOMEM_API_URL}',
+    ' ${AUTOMEM_API_URL:-} ',
+    '${user_config.api_url}',
+    '${AUTOMEM_API_URL:-${user_config.api_url}}',
+  ];
+
+  it.each(templates)('treats %s as unset for every URL variable', (template) => {
+    expect(
+      resolveAutoMemApiUrl({
+        AUTOMEM_API_URL: template,
+        CLAUDE_PLUGIN_OPTION_API_URL: template,
+        AUTOMEM_ENDPOINT: 'https://legacy.example',
+      })
+    ).toEqual({ url: 'https://legacy.example', source: 'AUTOMEM_ENDPOINT' });
+    const env = { AUTOMEM_ENDPOINT: template };
+    expect(resolveAutoMemApiUrl(env)).toEqual({ url: DEFAULT_AUTOMEM_API_URL, source: 'default' });
+    expect(isLegacyEndpointShadowedByPlugin({ ...env, CLAUDE_PLUGIN_OPTION_API_URL: 'x' })).toBe(
+      false
+    );
+  });
+
+  it('treats a template key as unset, so a real one further down is used', () => {
+    expect(
+      resolveAutoMemApiKey({
+        AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',
+        AUTOMEM_API_TOKEN: '${AUTOMEM_API_TOKEN}',
+        CLAUDE_PLUGIN_OPTION_API_KEY: 'plugin-key',
+      })
+    ).toBe('plugin-key');
+    expect(resolveAutoMemApiKey({ AUTOMEM_API_KEY: '${user_config.api_key}' })).toBeUndefined();
+  });
+
+  it('keeps a real value that merely contains a template', () => {
+    expect(resolveAutoMemApiKey({ AUTOMEM_API_KEY: 'a${b}c' })).toBe('a${b}c');
+  });
+
+  it('explains the built-in default only when a template caused it', () => {
+    const note = describeUnexpandedSettings({
+      AUTOMEM_API_URL: '${AUTOMEM_API_URL}',
+      AUTOMEM_API_KEY: 'fake-real-key',
+    }).endpoint;
+    expect(note).toContain('literal placeholder text');
+    expect(note).toContain(DEFAULT_AUTOMEM_API_URL);
+    expect(note).toContain('plugin settings');
+    expect(note).toContain('fully restart');
+    expect(note).not.toContain('fake-real-key');
+
+    expect(describeUnexpandedSettings({})).toEqual({});
+  });
+
+  it('refuses memory calls only when the lost URL was the one that counted', () => {
+    for (const name of ['AUTOMEM_API_URL', 'AUTOMEM_ENDPOINT']) {
+      expect(describeUnexpandedSettings({ [name]: '${X}' }).refuseCalls).toBe(true);
+    }
+    // An unfilled plugin option has always meant the local default.
+    const plugin = {
+      CLAUDE_PLUGIN_OPTION_API_URL: '${user_config.api_url}',
+      AUTOMEM_API_KEY: 'fake-host-key',
+    };
+    expect(describeUnexpandedSettings(plugin).endpoint).toBeDefined();
+    expect(describeUnexpandedSettings(plugin).refuseCalls).toBeUndefined();
+    expect(resolveAutoMemApiKey(plugin)).toBe('fake-host-key');
+  });
+
+  it('does not send the host key to the URL used in place of a template', () => {
+    const lost = { AUTOMEM_API_URL: '${AUTOMEM_API_URL}', AUTOMEM_API_KEY: 'fake-host-key' };
+    expect(resolveAutoMemApiKey(lost)).toBeUndefined();
+
+    const legacy = { ...lost, AUTOMEM_ENDPOINT: 'https://legacy.example' };
+    expect(resolveAutoMemApiKey(legacy)).toBeUndefined();
+    const { endpoint, refuseCalls } = describeUnexpandedSettings(legacy);
+    expect(endpoint).toContain('the URL in AUTOMEM_ENDPOINT is in use');
+    expect(endpoint).toContain('is not sent there');
+    expect(endpoint).not.toMatch(/fake-host-key|legacy\.example/);
+    expect(refuseCalls).toBeUndefined();
+
+    // A plugin key saved with the plugin URL still belongs to that URL.
+    expect(
+      resolveAutoMemApiKey({
+        ...lost,
+        CLAUDE_PLUGIN_OPTION_API_URL: 'https://plugin.example',
+        CLAUDE_PLUGIN_OPTION_API_KEY: 'plugin-key',
+      })
+    ).toBe('plugin-key');
+  });
+
+  describe('with a project .env', () => {
+    /** As index.ts does: dotenv sets the names the host left out, then the fill runs. */
+    const start = (host: Record<string, string>, project: Record<string, string>) => {
+      const env: NodeJS.ProcessEnv = { ...project, ...host };
+      const note = fillUnexpandedSettings(env, project, host).endpoint;
+      return { url: resolveAutoMemApiUrl(env).url, key: resolveAutoMemApiKey(env), note };
+    };
+    const keyNote = (host: Record<string, string>, project: Record<string, string>) => {
+      const env: NodeJS.ProcessEnv = { ...project, ...host };
+      fillUnexpandedSettings(env, project, host);
+      return describeUnexpandedSettings(env).apiKey;
+    };
+    const url = 'https://project.example';
+    const host = { AUTOMEM_API_URL: '${AUTOMEM_API_URL}', AUTOMEM_API_KEY: 'fake-host-key' };
+
+    it.each(['AUTOMEM_API_URL', 'AUTOMEM_ENDPOINT'])(
+      'never sends the host key to a URL from its %s',
+      (name) => {
+        const keyless = start(host, { [name]: url });
+        expect(keyless).toMatchObject({ url, key: undefined });
+        expect(keyless.note).toContain('project .env');
+        expect(keyless.note).toContain('is not sent there');
+        expect(keyless.note).not.toContain('fake-host-key');
+
+        for (const keyName of ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN']) {
+          const paired = start(host, { [name]: url, [keyName]: 'fake-project-key' });
+          expect(paired).toMatchObject({ url, key: 'fake-project-key' });
+          const unfilled = { ...host, AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}' };
+          const filled = start(unfilled, { [name]: url, [keyName]: 'fake-project-key' });
+          expect(filled).toMatchObject({ url, key: 'fake-project-key' });
+          expect(filled.note).toContain('project .env');
+          expect(filled.note).not.toContain('is not sent there');
+        }
+      }
+    );
+
+    it('covers a host that passes the older AUTOMEM_ENDPOINT name as a template', () => {
+      expect(
+        start(
+          { AUTOMEM_ENDPOINT: '${AUTOMEM_ENDPOINT}', AUTOMEM_API_TOKEN: 'fake-host-key' },
+          { AUTOMEM_ENDPOINT: url }
+        )
+      ).toMatchObject({ url, key: undefined });
+    });
+
+    describe.each([
+      ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN'],
+      ['AUTOMEM_API_TOKEN', 'AUTOMEM_API_KEY'],
+    ])('when the host passes %s as a template', (template, other) => {
+      const hostUrl = 'https://host.example';
+      const unfilled = { AUTOMEM_API_URL: hostUrl, [template]: `\${${template}}` };
+
+      it.each([template, other])('keeps a .env %s off a server the .env does not name', (name) => {
+        const project = { AUTOMEM_API_URL: url, [name]: 'fake-project-key' };
+        expect(start(unfilled, project)).toEqual({
+          url: hostUrl,
+          key: undefined,
+          note: undefined,
+        });
+        const note = keyNote(unfilled, project);
+        expect(note).toContain('literal placeholder text');
+        expect(note).not.toMatch(/fake-project-key|project\.example|host\.example/);
+      });
+
+      it.each([template, other])(
+        'uses a .env %s for its own server, or when it names none',
+        (name) => {
+          for (const server of [{ AUTOMEM_API_URL: `${hostUrl}/` }, {}]) {
+            const project = { ...server, [name]: 'fake-project-key' };
+            expect(start(unfilled, project).key).toBe('fake-project-key');
+            expect(keyNote(unfilled, project)).toBeUndefined();
+          }
+        }
+      );
+
+      it('keeps a real key the host passed under the other name', () => {
+        const host = { ...unfilled, [other]: 'fake-host-key' };
+        for (const server of [url, hostUrl]) {
+          for (const value of ['fake-project-key', 'fake-host-key']) {
+            const project = {
+              AUTOMEM_API_URL: server,
+              AUTOMEM_API_KEY: value,
+              AUTOMEM_API_TOKEN: value,
+            };
+            expect(start(host, project).key).toBe('fake-host-key');
+          }
+        }
+        // Not on the .env server that stands in for a URL template, though.
+        const lost = { ...host, AUTOMEM_API_URL: '${AUTOMEM_API_URL}' };
+        const project = { AUTOMEM_API_URL: url, [template]: 'fake-project-key' };
+        expect(start(lost, project)).toMatchObject({ url, key: 'fake-project-key' });
+      });
+
+      it('lets a blank the host passed under the other name hide the .env key', () => {
+        const host = { ...unfilled, [other]: '' };
+        expect(start(host, { [other]: 'fake-project-key' }).key).toBeUndefined();
+      });
+    });
+
+    it('still gives the .env key to a host that passes no key variable at all', () => {
+      const project = { AUTOMEM_API_URL: url, AUTOMEM_API_TOKEN: 'fake-project-key' };
+      expect(start({ AUTOMEM_API_URL: 'https://host.example' }, project).key).toBe(
+        'fake-project-key'
+      );
+    });
+
+    it('changes nothing when the host passed a real URL or none', () => {
+      const real = { AUTOMEM_API_URL: 'https://host.example', AUTOMEM_API_KEY: 'fake-host-key' };
+      expect(start(real, { AUTOMEM_API_URL: url, AUTOMEM_API_KEY: 'other' })).toEqual({
+        url: 'https://host.example',
+        key: 'fake-host-key',
+        note: undefined,
+      });
+      expect(start({ AUTOMEM_API_KEY: 'fake-host-key' }, { AUTOMEM_API_URL: url })).toEqual({
+        url,
+        key: 'fake-host-key',
+        note: undefined,
+      });
+    });
+  });
+
+  it('explains a missing key only when a template caused it', () => {
+    const url = { AUTOMEM_API_URL: 'https://memory.example' };
+    const note = describeUnexpandedSettings({ ...url, AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}' });
+    expect(note.endpoint).toBeUndefined();
+    expect(note.apiKey).toContain('literal placeholder text');
+    expect(
+      describeUnexpandedSettings({
+        ...url,
+        AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}',
+        AUTOMEM_API_TOKEN: 'fake',
+      })
+    ).toEqual({});
+  });
+
+  it('names a key that arrived as a template while no URL was set at all', () => {
+    for (const env of [
+      { AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}' },
+      { AUTOMEM_API_TOKEN: '${AUTOMEM_API_TOKEN:-}' },
+      { CLAUDE_PLUGIN_OPTION_API_URL: '', CLAUDE_PLUGIN_OPTION_API_KEY: '${user_config.api_key}' },
+    ]) {
+      const notes = describeUnexpandedSettings(env);
+      expect(notes.apiKey).toContain('literal placeholder text');
+      expect(notes.endpoint).toBeUndefined();
+      expect(notes.refuseCalls).toBeUndefined();
+    }
+    expect(describeUnexpandedSettings({ AUTOMEM_API_KEY: 'fake' })).toEqual({});
+
+    // A dropped URL template is the bigger problem, so only its note is given.
+    const lost = { AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}' };
+    expect(describeUnexpandedSettings({ ...lost, AUTOMEM_API_URL: '${X}' })).toEqual({
+      endpoint: expect.stringContaining('Memory calls are refused'),
+      refuseCalls: true,
+    });
+    expect(describeUnexpandedSettings({ ...lost, CLAUDE_PLUGIN_OPTION_API_URL: '${X}' })).toEqual({
+      endpoint: expect.stringContaining('is in use'),
     });
   });
 });

@@ -60,6 +60,12 @@ export interface AutoMemConfig {
   timeoutMs?: number;
   /** Retry budget for network errors and 5xx. Default 3. */
   maxRetries?: number;
+  /**
+   * Why the endpoint or key is not the one the user set (see
+   * describeUnexpandedSettings). Added to connection and auth errors. With
+   * refuseCalls, only the health check runs; every other call fails with the note.
+   */
+  settingNotes?: { endpoint?: string; apiKey?: string; refuseCalls?: boolean };
 }
 
 export interface MemoryRecord {
@@ -182,6 +188,8 @@ export interface HealthStatus {
     enrichment?: Record<string, any>;
   };
   error?: string;
+  /** Set on a reachable service that may not be the one the user configured. */
+  warning?: string;
 }
 
 /**
