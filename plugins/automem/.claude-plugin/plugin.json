@@ -18,6 +18,11 @@
     "persistence",
     "knowledge-graph"
   ],
+  "displayName": "AutoMem",
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://automem.ai/docs/",
+  "supportUrl": "https://github.com/verygoodplugins/mcp-automem/issues",
+  "privacyPolicyUrl": "https://automem.ai/privacy/",
   "mcpServers": "./.mcp.json",
   "userConfig": {
     "api_url": {
