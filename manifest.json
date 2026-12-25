@@ -77,7 +77,7 @@
     "automem_api_key": {
       "type": "string",
       "title": "API Key",
-      "description": "Your AutoMem API key (required for Railway deployments, optional for local)",
+      "description": "The AUTOMEM_API_TOKEN set on your AutoMem server. Local servers need it too (Docker Compose uses test-token unless you changed it)",
       "sensitive": true,
       "required": false
     }
