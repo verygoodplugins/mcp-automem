@@ -554,8 +554,8 @@ export class AutoMemClient {
         const baseMessage =
           (data as any)?.message || (data as any)?.detail || `HTTP ${response.status}`;
 
-        const { endpoint: endpointNote, apiKey: apiKeyNote } = this.config.settingNotes ?? {};
-        const note = [endpointNote, apiKeyNote].filter(Boolean).join(' ');
+        const { endpoint: endpointNote, key: keyNote } = this.config.settingNotes ?? {};
+        const note = [endpointNote, keyNote].filter(Boolean).join(' ');
         const hint =
           response.status === 401 || response.status === 403
             ? ` (check AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is set for the MCP server process)${note ? `. ${note}` : ''}`
