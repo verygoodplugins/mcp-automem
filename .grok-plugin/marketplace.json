@@ -1,0 +1,29 @@
+{
+  "name": "verygoodplugins-mcp-automem",
+  "description": "AutoMem for Grok Build: persistent memory for AI assistants.",
+  "owner": {
+    "name": "Very Good Plugins",
+    "email": "info@verygoodplugins.com",
+    "url": "https://github.com/verygoodplugins"
+  },
+  "plugins": [
+    {
+      "name": "automem",
+      "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
+      "category": "productivity",
+      "source": {
+        "type": "local",
+        "path": "./plugins/automem"
+      },
+      "homepage": "https://automem.ai",
+      "keywords": [
+        "memory",
+        "context",
+        "automem",
+        "mcp",
+        "persistence",
+        "knowledge-graph"
+      ]
+    }
+  ]
+}

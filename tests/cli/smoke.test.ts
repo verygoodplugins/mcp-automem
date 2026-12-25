@@ -706,6 +706,14 @@ describe('Template Generation', () => {
     expect(agents).toContain(`${stringify} JSON files`);
   });
 
+  it('ships both plugins and the Claude catalog in the npm package, not the git-only catalogs', () => {
+    const { files } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    expect(files).toEqual(expect.arrayContaining(['plugins', '.claude-plugin']));
+    for (const folder of ['.cursor-plugin', '.agents', '.grok-plugin']) {
+      expect(files).not.toContain(folder);
+    }
+  });
+
   it('keeps the two modules the MCP bridge imports reachable', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     expect(pkg.exports, 'an exports map would block the bridge deep imports').toBeUndefined();

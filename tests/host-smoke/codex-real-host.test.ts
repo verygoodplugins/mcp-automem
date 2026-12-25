@@ -62,7 +62,8 @@ describe('Codex host contract', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
-    fs.rmSync(root, { recursive: true, force: true });
+    // Codex can exit while its background git plugin sync still writes here, so retry the delete.
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it('runs the configured MCP server against the isolated AutoMem API', async () => {
@@ -369,4 +370,106 @@ describe('Codex host contract', () => {
     },
     30_000
   );
+
+  // The package shares a folder with the Claude plugin, whose .mcp.json and hooks/hooks.json
+  // sit at the paths Codex reads by default.
+  describe.skipIf(!hasCodex)('installed Codex plugin package', () => {
+    const PLUGIN_ID = 'automem@verygoodplugins-mcp-automem';
+    const MANIFEST = 'plugins/automem/.codex-plugin/plugin.json';
+    let marketplace: string;
+    let env: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+      marketplace = path.join(root, 'marketplace');
+      for (const entry of ['.agents', '.claude-plugin', 'plugins']) {
+        fs.cpSync(path.join(REPO_ROOT, entry), path.join(marketplace, entry), { recursive: true });
+      }
+      const bin = path.join(root, 'bin');
+      fs.mkdirSync(bin);
+      fs.mkdirSync(codexHome);
+      // A package that does start a server must never reach the npm registry from here.
+      fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      env = {
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        HOME: root,
+        CODEX_HOME: codexHome,
+        TMPDIR: os.tmpdir(),
+      };
+    });
+
+    function codex(...args: string[]): string {
+      const result = spawnSync('codex', args, {
+        cwd: project,
+        env,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(result.status, `codex ${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(0);
+      return result.stdout;
+    }
+
+    /** What Codex loads after adding the marketplace and installing the plugin. */
+    async function installAndInspect() {
+      codex('plugin', 'marketplace', 'add', marketplace);
+      const offered = JSON.parse(codex('plugin', 'list', '--available', '--json')) as {
+        available: Array<{ pluginId: string }>;
+      };
+      codex('plugin', 'add', PLUGIN_ID, '--json');
+      const client = new StdioMcpClient('codex', ['app-server'], env, project);
+      try {
+        await client.request('initialize', {
+          clientInfo: { name: 'automem-host-smoke', version: '0.0.0' },
+        });
+        client.notify('initialized');
+        const servers = (await client.request('mcpServerStatus/list')) as {
+          data: Array<{ name: string }>;
+        };
+        const hooks = (await client.request('hooks/list', { cwds: [project] })) as {
+          data: Array<{ hooks: Array<{ pluginId: string | null; eventName: string }> }>;
+        };
+        const skills = (await client.request('skills/list', { cwds: [project] })) as {
+          data: Array<{ skills: Array<{ name: string }> }>;
+        };
+        return {
+          offered: offered.available
+            .map((plugin) => plugin.pluginId)
+            .filter((id) => id.endsWith('@verygoodplugins-mcp-automem')),
+          servers: servers.data.map((server) => server.name),
+          hooks: hooks.data
+            .flatMap((entry) => entry.hooks)
+            .filter((hook) => hook.pluginId === PLUGIN_ID)
+            .map((hook) => hook.eventName)
+            .sort(),
+          skills: skills.data.flatMap((entry) => entry.skills.map((skill) => skill.name)),
+        };
+      } finally {
+        await client.close();
+      }
+    }
+
+    it('offers automem only and adds the skill without a server or hooks', async () => {
+      const loaded = await installAndInspect();
+      expect(loaded.offered).toEqual([PLUGIN_ID]);
+      expect(loaded.skills).toContain('automem:memory-management');
+      expect(loaded.servers).not.toContain('memory');
+      expect(loaded.hooks).toEqual([]);
+    }, 60_000);
+
+    // Without this control, the empty lists above would prove nothing.
+    it('control: shows a server and hooks when the manifest names them', async () => {
+      const file = path.join(marketplace, MANIFEST);
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(
+        path.join(marketplace, 'plugins/automem/stub.json'),
+        JSON.stringify({ mcpServers: { memory: { command: 'npx', args: ['stub'] } } })
+      );
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ ...manifest, mcpServers: './stub.json', hooks: './hooks/hooks.json' })
+      );
+      const loaded = await installAndInspect();
+      expect(loaded.servers).toContain('memory');
+      expect(loaded.hooks).toEqual(['postToolUse', 'sessionStart']);
+    }, 60_000);
+  });
 });
