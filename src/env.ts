@@ -179,7 +179,7 @@ export interface UnexpandedSettingNotes {
    */
   refuseCalls?: true;
   /** Set when that is why there is no API key for the URL in use. */
-  apiKey?: string;
+  key?: string;
 }
 
 export function describeUnexpandedSettings(
@@ -220,8 +220,7 @@ export function describeUnexpandedSettings(
     ...(lost ? { endpoint: describeReplacedUrl(lost, usedFrom, keyWithheld) } : {}),
     ...(keyIsTemplate
       ? {
-          apiKey:
-            'The host passed the AutoMem API key as literal placeholder text instead of your value, so no key is sent. Set the API key in the plugin settings, then fully restart the host.',
+          key: 'The host passed the AutoMem API key as literal placeholder text instead of your value, so no key is sent. Set the API key in the plugin settings, then fully restart the host.',
         }
       : {}),
   };
