@@ -4,10 +4,12 @@ import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
   AUTOMEM_POLICY_ASSOCIATION_MAPPINGS,
   AUTOMEM_POLICY_DEFAULTS,
   AUTOMEM_POLICY_PROFILES,
   AUTOMEM_PROVIDER_EXPLICIT_RECALL_LIMIT,
+  AUTOMEM_READ_ONLY_GUIDANCE,
   AUTOMEM_RECALL_FAILURE_GUIDANCE,
   AUTOMEM_STOP_NUDGE_MIN_HUMAN_TURNS,
   looksLikeExplicitRecallPrompt,
@@ -167,6 +169,7 @@ describe('shared AutoMem memory policy', () => {
       Project slug: $PROJECT
 
       During work - store durable memories when triggers fire:
+      - ${AUTOMEM_READ_ONLY_GUIDANCE}
       - Do not wait for a Stop hook or session end. When a durable correction, stabilized decision, articulated pattern, or root-cause insight appears, run recall -> store -> verify -> associate in that same turn.
       - Use type, importance, confidence, and bare tags on every store; verify by recalling a distinctive phrase; associate when a plausible related memory exists.
       - Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.
@@ -183,6 +186,24 @@ describe('shared AutoMem memory policy', () => {
       - ${AUTOMEM_RECALL_FAILURE_GUIDANCE}
       </automem_session_context>"
     `);
+  });
+
+  it('tells every host to skip storage on a read-only connection', () => {
+    const templateVersion = readPackageVersion();
+    const rules = { projectName: 'p', templateVersion };
+    const claudeMdRules = renderClaudeMdMemoryRules({ templateVersion });
+    for (const text of [
+      renderClaudeCodeSessionStartPrompt('p'),
+      renderCodexMemoryRules(rules),
+      renderGrokMemoryRules(rules),
+      renderCursorProjectRule({ ...rules, mcpServerName: 'memory', mcpToolPrefix: 'mcp_memory_' }),
+      renderClaudeDesktopInstructions({ templateVersion }),
+      claudeMdRules,
+      renderHermesMemoryRules({ ...rules, modeRules: renderHermesModeRules('mcp') }),
+    ]) {
+      expect(text).toContain(AUTOMEM_READ_ONLY_GUIDANCE);
+    }
+    expect(claudeMdRules).toContain(AUTOMEM_BRIDGE_COMPAT_GUIDANCE);
   });
 
   it('nudges Claude Code to store, verify, and associate during normal work', () => {
@@ -339,7 +360,7 @@ describe('shared AutoMem memory policy', () => {
       renderCursorProjectRule({
         projectName: '<workspace-folder-slug>',
         mcpServerName: 'memory',
-        mcpToolPrefix: 'mcp_memory_',
+        mcpToolPrefix: '',
         templateVersion,
         scope: 'plugin',
       })
@@ -348,7 +369,7 @@ describe('shared AutoMem memory policy', () => {
       'plugins/automem/cursor/session-start.mjs',
       renderCursorPluginSessionStartScript({
         mcpServerName: 'memory',
-        mcpToolPrefix: 'mcp_memory_',
+        mcpToolPrefix: '',
       })
     );
     expectFileEquals(
@@ -442,8 +463,9 @@ describe('shared AutoMem memory policy', () => {
       projectName: '{{PROJECT_NAME}}',
       templateVersion: readPackageVersion(),
     });
-    expect(codex).toContain('mcp__memory__recall_memory({');
-    expect(codex).toContain('const related = await mcp__memory__recall_memory(');
+    expect(codex).toContain('\nrecall_memory({');
+    expect(codex).toContain('const related = await recall_memory(');
+    expect(codex).not.toContain('mcp__memory__');
     expect(codex).not.toContain('use_tool(');
   });
 

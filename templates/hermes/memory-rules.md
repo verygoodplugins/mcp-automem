@@ -8,6 +8,7 @@ AutoMem is installed for Hermes in this project (`{{PROJECT_NAME}}`). Use it pro
 
 ## Storage Discipline
 
+- If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
 - Store corrections immediately when the user corrects a durable preference, naming, approach, or factual claim.
 - Store decisions when the user settles a direction that affects future work.
 - Store articulated patterns when the user says they always do something or wants a recurring behavior preserved.

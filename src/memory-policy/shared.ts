@@ -4,7 +4,16 @@ export const AUTOMEM_BARE_TAG_GUIDANCE =
   'Use bare tags only. No namespace prefixes (`project/*`, `lang/*`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid.';
 
 export const AUTOMEM_RECALL_FAILURE_GUIDANCE =
-  'Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the API key, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected key, suggest checking AUTOMEM_API_KEY.';
+  'Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the credential, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected credential, tell the user to sign in again, or check the saved key.';
+
+export const AUTOMEM_TOOL_NAME_GUIDANCE =
+  'Tool names here are short names. Call the AutoMem tool your host lists with that ending, whatever prefix the host adds.';
+
+export const AUTOMEM_READ_ONLY_GUIDANCE =
+  'If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.';
+
+export const AUTOMEM_BRIDGE_COMPAT_GUIDANCE =
+  'Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.';
 
 export const AUTOMEM_IMPORTANCE_GUIDANCE =
   'Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.';
@@ -227,6 +236,7 @@ export function renderClaudeCodeSessionStartPrompt(projectExpression: string): s
     `Project slug: ${projectExpression}`,
     '',
     'During work - store durable memories when triggers fire:',
+    `- ${AUTOMEM_READ_ONLY_GUIDANCE}`,
     '- Do not wait for a Stop hook or session end. When a durable correction, stabilized decision, articulated pattern, or root-cause insight appears, run recall -> store -> verify -> associate in that same turn.',
     '- Use type, importance, confidence, and bare tags on every store; verify by recalling a distinctive phrase; associate when a plausible related memory exists.',
     `- ${AUTOMEM_IMPORTANCE_GUIDANCE}`,
@@ -457,7 +467,10 @@ function quote(value: string): string {
  * How a host spells an AutoMem tool call in its rules.
  *
  * `direct` hosts (Codex, Cursor, Claude Code/Desktop, Hermes) expose the tools as
- * callable names and take arguments directly: `mcp__memory__recall_memory({ … })`.
+ * callable names and take arguments directly: `recall_memory({ … })`. The prefix a host
+ * adds depends on how AutoMem was connected (server name, plugin, remote plugin), so an
+ * empty `toolPrefix` plus AUTOMEM_TOOL_NAME_GUIDANCE is the default; only the Cursor
+ * file-mode template bakes one in, because its installer knows the server name.
  *
  * `wrapped` hosts route every MCP call through one generic dispatcher, so the tool
  * name becomes an argument: Grok's `use_tool({ tool_name: "memory__recall_memory",
@@ -677,6 +690,8 @@ function renderStorageRulesSection(style: ToolCallStyle, projectName: string): s
   return [
     '## Storage Discipline',
     '',
+    AUTOMEM_READ_ONLY_GUIDANCE,
+    '',
     AUTOMEM_IMPORTANCE_GUIDANCE,
     '',
     'Store only durable decisions, corrections, explicit preferences, bug-fix root causes, and articulated reusable patterns. Never store secrets, credentials, tokens, PII, session summaries, progress reports, confirmations, speculative context, or attentiveness notes.',
@@ -734,14 +749,17 @@ function renderMemoryVsCurrentState(): string {
 }
 
 export function renderCodexMemoryRules(params: ToolRuleRenderOptions): string {
-  const style = directStyle(params.toolPrefix ?? 'mcp__memory__');
+  const style = directStyle(params.toolPrefix ?? '');
+  const naming = style.toolPrefix
+    ? `Tools are \`${style.toolPrefix}*\`.`
+    : AUTOMEM_TOOL_NAME_GUIDANCE;
   return [
     '<!-- BEGIN AUTOMEM CODEX RULES -->',
     renderTemplateVersionMarker(params.templateVersion),
     '',
     `## Memory - AutoMem (persistent context for ${params.projectName})`,
     '',
-    'AutoMem is wired as the `memory` MCP server (see `~/.codex/config.toml`). Tools are `mcp__memory__*`. Use this layer proactively for continuity across turns.',
+    `AutoMem is wired as the \`memory\` MCP server (see \`~/.codex/config.toml\`). ${naming} Use this layer proactively for continuity across turns.`,
     '',
     renderToolBehaviorSection(style),
     '',
@@ -822,12 +840,15 @@ export type CursorProjectRuleOptions = ToolRuleRenderOptions & {
 export function renderCursorSessionStartContext(
   params: CursorProjectRuleOptions & { includeVersionMarker?: boolean }
 ): string {
+  const naming = params.mcpToolPrefix
+    ? 'Use the tool names actually exposed by Cursor for the configured AutoMem server.'
+    : AUTOMEM_TOOL_NAME_GUIDANCE;
   return [
     ...(params.includeVersionMarker === false
       ? []
       : [renderTemplateVersionMarker(params.templateVersion), '']),
     `AutoMem session context for ${params.projectName}.`,
-    'Perform the initial preference and task-context recalls once per conversation, when the first user request is available. If the project rule already prompted these recalls, do not repeat them. Use the tool names actually exposed by Cursor for the configured AutoMem server.',
+    `Perform the initial preference and task-context recalls once per conversation, when the first user request is available. If the project rule already prompted these recalls, do not repeat them. ${naming}`,
     `The always-on AutoMem project rule supplies storage and association guidance. Hooks never store memories. ${AUTOMEM_RECALL_FAILURE_GUIDANCE}`,
     '',
     renderRecallRulesSection({
@@ -915,6 +936,9 @@ export function renderCursorProjectRule(params: CursorProjectRuleOptions): strin
     params.scope === 'plugin'
       ? `Use AutoMem proactively to maintain persistent context across sessions for the current workspace. Preserve host/platform instructions; this rule ships with the AutoMem plugin and applies to every workspace. The project slug is the workspace folder name, lowercased with hyphens (written as \`${params.projectName}\` below); the plugin's session-start hook derives it for you.`
       : `Use AutoMem proactively to maintain persistent context across sessions for ${params.projectName}. Preserve host/platform instructions; this rule adds project-level memory behavior.`;
+  const naming = params.mcpToolPrefix
+    ? `The examples below use the direct spelling \`${params.mcpToolPrefix}*\` (e.g. \`${params.mcpToolPrefix}recall_memory\`); when a dispatcher is available, target this server and the corresponding unprefixed tool name instead.`
+    : `${AUTOMEM_TOOL_NAME_GUIDANCE} When a dispatcher is available, target this server and the short name.`;
   return [
     '---',
     'description: AutoMem persistent memory - validated two-phase recall, curated storage, mandatory associations',
@@ -927,7 +951,7 @@ export function renderCursorProjectRule(params: CursorProjectRuleOptions): strin
     '',
     intro,
     '',
-    `Cursor MCP server: \`${params.mcpServerName}\`. Discover its tools before the first call and use the live tool inventory. Cursor may expose server-local tool names through its MCP dispatcher or direct callable names. The examples below use the direct spelling \`${params.mcpToolPrefix}*\` (e.g. \`${params.mcpToolPrefix}recall_memory\`); when a dispatcher is available, target this server and the corresponding unprefixed tool name instead.`,
+    `Cursor MCP server: \`${params.mcpServerName}\`. Discover its tools before the first call and use the live tool inventory. Cursor may expose server-local tool names through its MCP dispatcher or direct callable names. ${naming}`,
     '',
     renderToolBehaviorSection(style),
     '',
@@ -954,7 +978,7 @@ export function renderCursorProjectRule(params: CursorProjectRuleOptions): strin
     '',
     '- Recall stays empty after retries: continue without historical context.',
     '- Store fails: complete the task normally. Memory is enhancement, not requirement.',
-    '- Service unreachable or API key rejected: report it once as described above, then focus on the immediate problem.',
+    '- Service unreachable or credential rejected: report it once as described above, then focus on the immediate problem.',
     '',
     'Memory is your persistent brain across sessions. Use it strategically - 200 sharp memories beat 2000 fuzzy ones.',
     '',
@@ -962,7 +986,7 @@ export function renderCursorProjectRule(params: CursorProjectRuleOptions): strin
 }
 
 export function renderClaudeDesktopInstructions(params: PolicyTemplateOptions): string {
-  const style = directStyle('mcp__memory__');
+  const style = directStyle('');
   return [
     '# Claude Desktop Personal Preferences Template',
     '',
@@ -970,13 +994,11 @@ export function renderClaudeDesktopInstructions(params: PolicyTemplateOptions): 
     '',
     'Copy everything below the divider into **Claude Desktop -> Settings -> Profile -> Personal Preferences**.',
     '',
-    "If your MCP server key is not `memory`, replace `mcp__memory__*` with Claude Desktop's tool prefix for your server.",
-    '',
     '---',
     '',
     'You have access to **AutoMem** - a persistent memory system with graph relationships and semantic search - via MCP. Use it strategically to provide continuity across conversations.',
     '',
-    '> Tool names are client-specific. Examples below assume your MCP server key is `memory`, so they use `mcp__memory__*`. Adapt to your prefix.',
+    `> ${AUTOMEM_TOOL_NAME_GUIDANCE}`,
     '',
     '## Memory - Desktop is semantic-first',
     '',
@@ -1072,6 +1094,7 @@ export function renderHermesMemoryRules(
     '',
     '## Storage Discipline',
     '',
+    `- ${AUTOMEM_READ_ONLY_GUIDANCE}`,
     '- Store corrections immediately when the user corrects a durable preference, naming, approach, or factual claim.',
     '- Store decisions when the user settles a direction that affects future work.',
     '- Store articulated patterns when the user says they always do something or wants a recurring behavior preserved.',
@@ -1231,9 +1254,8 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '# AutoMem Memory Rules',
     '',
     'TOOL NAMING:',
-    '- Claude Code exposes MCP tools as `mcp__<server>__<tool>` (e.g. `mcp__memory__recall_memory`).',
-    '- These examples assume your server name is `memory`.',
-    '- Claude Desktop uses the same tool-name shape, but its setup instructions live in `templates/CLAUDE_DESKTOP_INSTRUCTIONS.md` because Desktop preferences are semantic-first and not project-session-first.',
+    `- ${AUTOMEM_TOOL_NAME_GUIDANCE}`,
+    '- Claude Desktop setup instructions live in `templates/CLAUDE_DESKTOP_INSTRUCTIONS.md` because Desktop preferences are semantic-first and not project-session-first.',
     '',
     '---',
     '',
@@ -1274,7 +1296,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '**Phase 1 — Preferences** (tag-only, no time filter, no query):',
     '```',
-    'mcp__memory__recall_memory({',
+    'recall_memory({',
     '  tags: ["preference"],',
     `  limit: ${rules.preferenceRecallLimit},`,
     '  sort: "updated_desc"',
@@ -1285,7 +1307,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '**Phase 2 — Task context** (single semantic query built from content nouns + project-slug gate + 90-day window):',
     '```',
-    'mcp__memory__recall_memory({',
+    'recall_memory({',
     '  query: "<proper nouns, specific tools, exact topics from the user\'s message>",',
     '  tags: [<project-slug>],',
     `  time_query: "last ${rules.contextRecallWindowDays} days",`,
@@ -1304,7 +1326,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '**On-demand debugging** (only when actively investigating a specific error symptom):',
     '```',
-    'mcp__memory__recall_memory({',
+    'recall_memory({',
     '  query: "<error message or symptom>",',
     `  limit: ${rules.debugRecallLimit}`,
     '})',
@@ -1333,6 +1355,8 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '- `delete_memory` — remove by ID, or **bulk-by-tag** with `tags: [...]` (exact, case-insensitive, no dry-run)',
     '- `check_database_health` — FalkorDB + Qdrant status, including degraded state, sync counts, vector dimensions, and enrichment diagnostics when provided',
     '',
+    AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
+    '',
     '### Memory schema',
     '',
     '- `importance`: 0.9–1.0 (critical), 0.7–0.8 (important), 0.5–0.6 (standard), <0.5 (minor)',
@@ -1351,6 +1375,8 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '---',
     '',
     '## Storage Discipline',
+    '',
+    AUTOMEM_READ_ONLY_GUIDANCE,
     '',
     'Every `store_memory` call MUST set `type` and use bare conventional tags.',
     '',

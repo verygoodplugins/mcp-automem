@@ -490,7 +490,7 @@ As of April 2026, Claude Desktop's UI labels this area **Personal Preferences**:
 4. Paste the starter template from [`templates/CLAUDE_DESKTOP_INSTRUCTIONS.md`](templates/CLAUDE_DESKTOP_INSTRUCTIONS.md).
 5. Click **Save**, then restart Claude Desktop.
 
-The template assumes your MCP server key is `memory`, so tool names look like `mcp__memory__recall_memory`. If you configured a different key in `claude_desktop_config.json`, update the tool prefix in the pasted template.
+The template uses short tool names such as `recall_memory`, so it works whatever your MCP server key is in `claude_desktop_config.json`.
 
 On macOS, from this repository, you can copy just the paste-ready part of the template with:
 

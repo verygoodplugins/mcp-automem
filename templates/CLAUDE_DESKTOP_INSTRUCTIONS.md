@@ -4,13 +4,11 @@
 
 Copy everything below the divider into **Claude Desktop -> Settings -> Profile -> Personal Preferences**.
 
-If your MCP server key is not `memory`, replace `mcp__memory__*` with Claude Desktop's tool prefix for your server.
-
 ---
 
 You have access to **AutoMem** - a persistent memory system with graph relationships and semantic search - via MCP. Use it strategically to provide continuity across conversations.
 
-> Tool names are client-specific. Examples below assume your MCP server key is `memory`, so they use `mcp__memory__*`. Adapt to your prefix.
+> Tool names here are short names. Call the AutoMem tool your host lists with that ending, whatever prefix the host adds.
 
 ## Memory - Desktop is semantic-first
 
@@ -38,7 +36,7 @@ Preferences and task context are independent recalls - issue them in parallel in
 Preferences first:
 
 ```javascript
-mcp__memory__recall_memory({
+recall_memory({
   tags: ["preference"],
   limit: 20,
   sort: "updated_desc"
@@ -48,7 +46,7 @@ mcp__memory__recall_memory({
 Task context: one semantic query built from proper nouns, products, files, error strings, tools, and specific topics in the user message.
 
 ```javascript
-mcp__memory__recall_memory({
+recall_memory({
   query: "<proper nouns, product names, people, tools, specific topics from the user's message>",
   time_query: "last 90 days",
   limit: 30,
@@ -61,7 +59,7 @@ Skip task-context recall for pure syntax questions, trivial edits, one-off calcu
 Debug context, only when actively investigating a concrete symptom:
 
 ```javascript
-mcp__memory__recall_memory({
+recall_memory({
   query: "<error symptom or exact message>",
   limit: 20
 })
@@ -82,12 +80,14 @@ Escalate only when the task-context recall comes back too broad or empty:
 
 ## Storage Discipline
 
+If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
+
 Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.
 
 Store only durable decisions, corrections, explicit preferences, bug-fix root causes, and articulated reusable patterns. Never store secrets, credentials, tokens, PII, session summaries, progress reports, confirmations, speculative context, or attentiveness notes.
 
 ```javascript
-mcp__memory__store_memory({
+store_memory({
   content: "Brief title. Context + reasoning. Outcome.",
   type: "Decision",
   tags: ["<category>", "<project-slug>", "<language>"], // bare strings; NO platform tag, NO [YYYY-MM]
@@ -107,17 +107,17 @@ Use content of 150-300 chars when possible; put file paths, metrics, exit codes,
 ### The atomic ritual - every store runs all four steps
 
 ```javascript
-const related = await mcp__memory__recall_memory({ query: "<what is being corrected / decided / named>", limit: 5 })
-const stored = await mcp__memory__store_memory({
+const related = await recall_memory({ query: "<what is being corrected / decided / named>", limit: 5 })
+const stored = await store_memory({
   content: "Brief title. Context + reasoning. Outcome.",
   type: "Preference",
   tags: ["correction", "<project-slug>"],
   importance: 0.9,
   confidence: 0.95
 })
-await mcp__memory__recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
+await recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
 if (related?.results?.length) {
-  await mcp__memory__associate_memories({ memory1_id: related.results[0].id, memory2_id: stored.memory_id, type: "INVALIDATED_BY", strength: 0.9 })
+  await associate_memories({ memory1_id: related.results[0].id, memory2_id: stored.memory_id, type: "INVALIDATED_BY", strength: 0.9 })
 }
 ```
 
@@ -134,11 +134,11 @@ Step 4 is where the graph gets built. Skipping it is the main reason AutoMem deg
 | Knowledge evolved | `update_memory` old + store new | Old -> `EVOLVED_INTO` |
 | Deprecated info | `update_memory` old with deprecated metadata | Old <- `INVALIDATED_BY` |
 
-Prefer mcp__memory__update_memory over a duplicate store when a fact changes in place.
-Valid relation types for mcp__memory__associate_memories: RELATES_TO, LEADS_TO, OCCURRED_BEFORE, PREFERS_OVER, EXEMPLIFIES, CONTRADICTS, REINFORCES, INVALIDATED_BY, EVOLVED_INTO, DERIVED_FROM, PART_OF.
+Prefer update_memory over a duplicate store when a fact changes in place.
+Valid relation types for associate_memories: RELATES_TO, LEADS_TO, OCCURRED_BEFORE, PREFERS_OVER, EXEMPLIFIES, CONTRADICTS, REINFORCES, INVALIDATED_BY, EVOLVED_INTO, DERIVED_FROM, PART_OF.
 
 ## Memory vs current state
 
 Recalled context is a prior, not ground truth. If a memory disagrees with the current repo state, the user's latest instruction, or a freshly read file - **current evidence wins**. Update or invalidate stale memory instead of acting on it.
 
-Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the API key, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected key, suggest checking AUTOMEM_API_KEY. Weave recalled context naturally.
+Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the credential, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected credential, tell the user to sign in again, or check the saved key. Weave recalled context naturally.
