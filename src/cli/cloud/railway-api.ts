@@ -3,6 +3,7 @@
 // The template lookup is public; the deploy mutation uses the Railway CLI session
 // token. fetchFn is injectable so tests do not hit Railway.
 
+import { bearerAuthorization } from '../../endpoint-classifier.js';
 import type { FetchLike } from './types.js';
 
 export const RAILWAY_GRAPHQL_ENDPOINT = 'https://backboard.railway.com/graphql/v2';
@@ -40,7 +41,8 @@ async function post<T>(
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init));
   const endpoint = opts.endpoint ?? RAILWAY_GRAPHQL_ENDPOINT;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.token)
+    headers.Authorization = bearerAuthorization(opts.token, 'The Railway sign-in token');
 
   const res = await fetchFn(endpoint, {
     method: 'POST',

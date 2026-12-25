@@ -121,7 +121,7 @@ const HINT_KEY_NOT_SAVED =
 const HINT_PLUGIN_OUTDATED =
   'Claude Code plugin: could not confirm that the installed plugin passes the saved endpoint and API key to the memory server, and updating the plugin did not help. Export AUTOMEM_API_URL and AUTOMEM_API_KEY before using Claude Code, then re-run the installer after updating Claude Code or after the next AutoMem plugin release.';
 const NOTE_STALE_KEY =
-  'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. If this server needs no key, or a different one, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
+  'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. AutoMem 0.17.0 and later always needs a key, including local Docker installs. If this server uses a different key, or is 0.16.3 or older and has none, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The summary card may wrap a long hint and draws a border: compare words only.

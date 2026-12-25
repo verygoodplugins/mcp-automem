@@ -9,6 +9,7 @@
 //     their URL+token, then paste it. No API we drive (InstaPods has no app-deploy
 //     API); the create-page is the real, working flow.
 
+import { describeInvalidApiKey, describeInvalidApiUrl } from '../../endpoint-classifier.js';
 import { noteBox } from '../ui/messages.js';
 import { makeTheme } from '../ui/theme.js';
 import {
@@ -54,6 +55,24 @@ export interface ProvisionResult {
   apiKey?: string;
 }
 
+/** Shared by every place that asks for the key of a server the user already has. */
+export const API_KEY_PROMPT = 'AutoMem API key (leave blank only for AutoMem 0.16.3 or older)';
+/** `~/.automem/server` is the installer's default --local-dir (defaultLocalDir in install.ts). */
+export const API_KEY_LOCATION =
+  'The key is the AUTOMEM_API_TOKEN set on the server. If this installer set the server up, it is in ~/.automem/server/.env (or your --local-dir). It is test-token only when Docker Compose was started with no token set.';
+export const API_KEY_PROMPT_CAPTION = `Required for AutoMem 0.17.0 and later. ${API_KEY_LOCATION}`;
+
+/** Prompt validators: true, or the reason to show. Neither repeats what was typed. */
+export function validateEndpointAnswer(value: string): true | string {
+  if (!/^https?:\/\/\S+$/.test(value.trim())) {
+    return "That doesn't look like a URL — try something like https://your-automem.example";
+  }
+  return describeInvalidApiUrl(value) ?? true;
+}
+export function validateApiKeyAnswer(value: string): true | string {
+  return describeInvalidApiKey(value) ?? true;
+}
+
 // Shared paste step: collect an AutoMem endpoint + optional token. Used by the
 // InstaPods link flow and as the universal fallback.
 export async function promptManualCredentials(): Promise<ProvisionResult> {
@@ -62,17 +81,16 @@ export async function promptManualCredentials(): Promise<ProvisionResult> {
     await cancelable(
       promptText({
         message: 'AutoMem API URL',
-        validate: (value) =>
-          /^https?:\/\/\S+$/.test(value.trim()) ||
-          "That doesn't look like a URL — try something like https://your-automem.example",
+        validate: validateEndpointAnswer,
       })
     )
   ).trim();
-  promptCaption("Its password, if it has one. Many setups don't.");
+  promptCaption(API_KEY_PROMPT_CAPTION);
   const apiKey = (
     await cancelable(
       promptPassword({
-        message: "AutoMem API key (leave blank if you don't have one)",
+        message: API_KEY_PROMPT,
+        validate: validateApiKeyAnswer,
       })
     )
   ).trim();

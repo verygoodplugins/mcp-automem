@@ -4,6 +4,8 @@ import {
   parsePodChoice,
   provisionViaInstaPodsLink,
   provisionViaRailway,
+  validateApiKeyAnswer,
+  validateEndpointAnswer,
 } from './installer-bridge.js';
 import type { CloudDeployment, CloudProvider } from './types.js';
 
@@ -33,6 +35,31 @@ const deployments: CloudDeployment[] = [
   { name: 'automem-prod', endpoint: 'https://automem-prod.example' },
   { name: 'automem-stg', endpoint: 'https://automem-stg.example' },
 ];
+
+describe('answers typed at a prompt', () => {
+  it.each([
+    'https://user:fake-secret@host.example',
+    'https://host.example/?api_key=fake-secret',
+    'https://host.example/mcp?api_key=fake-secret',
+    'https://host.example/#fake-secret',
+  ])('asks again for %s without repeating it', (url) => {
+    const answer = validateEndpointAnswer(url);
+    expect(answer).toContain('must not contain credentials, a query or a fragment');
+    expect(answer).not.toContain('fake-secret');
+  });
+
+  it('asks again for a key that cannot be sent, without repeating it', () => {
+    const answer = validateApiKeyAnswer('fake-secret\nrest');
+    expect(answer).toContain('contains a line break');
+    expect(answer).not.toContain('fake-secret');
+  });
+
+  it('accepts usable answers, and a blank key', () => {
+    expect(validateEndpointAnswer(' https://host.example/ ')).toBe(true);
+    expect(validateApiKeyAnswer('fake-key')).toBe(true);
+    expect(validateApiKeyAnswer('')).toBe(true);
+  });
+});
 
 describe('parsePodChoice', () => {
   it('maps the deploy sentinel to a fresh-deploy intent', () => {
