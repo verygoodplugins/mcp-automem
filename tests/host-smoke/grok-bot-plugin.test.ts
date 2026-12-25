@@ -146,9 +146,13 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor/Grok Bot plugin parser
   it.each([undefined, 'host-test-key'])(
     'discovers the form and expands the MCP config (key=%s)',
     async (key) => {
-      vi.stubEnv('AUTOMEM_API_URL', 'https://automem.example');
-      vi.stubEnv('AUTOMEM_API_KEY', key);
-      const loaded = await loadCursorPlugins(home);
+      // Grok Bot has no shell to export variables from: the saved form is all it gets.
+      const loaded = await loadCursorPlugins(home, {
+        automem: {
+          AUTOMEM_API_URL: 'https://automem.example',
+          ...(key === undefined ? {} : { AUTOMEM_API_KEY: key }),
+        },
+      });
       expect(loaded.failures).toEqual([]);
       expect(loaded.plugins).toHaveLength(1);
       const plugin = loaded.plugins[0];
@@ -168,8 +172,8 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor/Grok Bot plugin parser
         AUTOMEM_API_URL: 'https://automem.example',
         AUTOMEM_API_KEY: key ?? '',
         AUTOMEM_REQUIRE_API_URL: '1',
-        AUTOMEM_FORM_API_URL: '',
-        AUTOMEM_FORM_API_KEY: '',
+        AUTOMEM_FORM_API_URL: 'https://automem.example',
+        AUTOMEM_FORM_API_KEY: key ?? '',
       });
     }
   );

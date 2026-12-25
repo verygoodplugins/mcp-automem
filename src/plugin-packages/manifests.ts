@@ -88,7 +88,8 @@ function cursorManifest(
 /**
  * The `automem` plugin for Cursor and Grok Bot. In the `switching` shape one entry holds
  * both transports: a filled `url` wins, and a blank one runs `command`. That rule is
- * Cursor's own and undocumented.
+ * Cursor's own and undocumented, so tests/host-smoke/cursor-transport-switch.test.ts pins
+ * it against the installed app.
  */
 export function renderCursorManifest(
   version: string,
