@@ -260,7 +260,7 @@ HERMES SETUP:
     --dir <path>          Hermes home directory (default: $HERMES_HOME or ~/.hermes)
     --name <name>         Project name (auto-detected if not provided)
     --endpoint <url>      AutoMem endpoint (default: $AUTOMEM_API_URL or http://127.0.0.1:8001)
-    --api-key <key>       AutoMem API key (optional)
+    --api-key <key>       Your server's AUTOMEM_API_TOKEN (local or hosted)
     --mode <mode>         Install mode: mcp, provider, or both (default: mcp)
     --rules <path>        Target rules file (default: <hermes-home>/AGENTS.md)
     --dry-run             Show what would be changed
@@ -276,7 +276,7 @@ GROK SETUP:
     --dir <path>          Grok home directory (default: $GROK_HOME or ~/.grok)
     --name <name>         Project name (auto-detected if not provided)
     --endpoint <url>      AutoMem endpoint (default: $AUTOMEM_API_URL or http://127.0.0.1:8001)
-    --api-key <key>       AutoMem API key (optional)
+    --api-key <key>       Your server's AUTOMEM_API_TOKEN (local or hosted)
     --rules <path>        Target rules file (default: <grok-home>/AGENTS.md)
     --dry-run             Show what would be changed
     --quiet               Suppress output
@@ -292,7 +292,7 @@ OPENCLAW SETUP:
     --scope <workspace|shared>  Install scope for mcp/skill modes (default: workspace)
     --workspace <path>          OpenClaw workspace directory (auto-detected)
     --endpoint <url>            AutoMem endpoint (default: http://127.0.0.1:8001)
-    --api-key <key>             AutoMem API key (optional)
+    --api-key <key>             Your server's AUTOMEM_API_TOKEN (local or hosted)
     --plugin-source <spec>      npm spec or path for plugin installs
     --name <name>               Project name used to seed default memory tags
     --replace-memory            Disable OpenClaw's built-in memory layer and use AutoMem as the only memory system
@@ -313,7 +313,7 @@ GUIDED INSTALL:
     --target <local|cloud|existing>  Where AutoMem runs
     --clients <list>                 Comma-separated agents: codex,claude-code,cursor,openclaw,hermes,grok
     --endpoint <url>                 Existing or hosted AutoMem endpoint
-    --api-key <key>                  API key for authenticated endpoints
+    --api-key <key>                  Your server's AUTOMEM_API_TOKEN (local or hosted)
     --local-dir <path>               Local server directory (default: ~/.automem/server)
     --claude-code-mode <plugin|settings>  Claude Code: plugin (default) or settings-level files
     --cursor-mode <plugin|files>     Cursor: local plugin (default) or mcp.json + project files

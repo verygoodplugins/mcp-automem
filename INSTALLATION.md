@@ -191,7 +191,7 @@ cd automem
 make dev
 ```
 
-Service runs at `http://localhost:8001` with no authentication required.
+Service runs at `http://localhost:8001`. It needs an API key, like a hosted one: use the `AUTOMEM_API_TOKEN` from the server's `.env` file, or `test-token` if you haven't set one (the Docker Compose fallback).
 
 👉 **[Full Local Setup Guide](https://github.com/verygoodplugins/automem/blob/main/INSTALLATION.md#local-development)**
 
@@ -285,7 +285,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<your-mcp-domain>/mcp \
 
 ### Sign in with OAuth
 
-ChatGPT and Grok have nowhere to put a header, so they sign in with OAuth. Claude can use either. OAuth needs a sidecar on AutoMem v0.17.0 or later, and it stays off until you give the sidecar a secret.
+ChatGPT and grok.com have nowhere to put a header, so they sign in with OAuth. Claude and Grok Bot can use either. OAuth needs a sidecar on AutoMem v0.17.0 or later, and it stays off until you give the sidecar a secret.
 
 1. Generate a secret, 32 characters or more:
 
@@ -338,7 +338,7 @@ Same two values everywhere: the `/mcp` URL and the `Authorization` header. That 
 
 #### ChatGPT and Grok
 
-Neither has a field for a request header. Both need [OAuth turned on](#sign-in-with-oauth) first.
+ChatGPT and grok.com have no field for a request header, so both need [OAuth turned on](#sign-in-with-oauth) first. Grok Bot can use OAuth or a static header.
 
 ChatGPT, on the web:
 
@@ -356,7 +356,7 @@ If ChatGPT connects without sending you to a sign-in page, stop. The sidecar is 
 Grok:
 
 - On grok.com, open **Connectors**, select **New Connector**, then **Custom**. Enter `https://<your-mcp-domain>/mcp` and sign in on the page that opens.
-- In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in.
+- In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in. To skip OAuth, give the connector an `Authorization` header with the value `Bearer <AUTOMEM_API_TOKEN>` instead. Don't paste the token into chat.
 
 Grok Bot has a second route that needs no sidecar. The [AutoMem plugin](#grok-bot) runs the stdio server on the Bot computer, and it leaves `delete_memory` out on purpose. The sidecar has no setting in between. **Read and write** includes `delete_memory`, and **Read only** can't store.
 
@@ -407,7 +407,7 @@ Run the `curl` check above after any change. You want `401`.
 
 #### Desktop Extension (Recommended)
 
-Download the [latest AutoMem Claude Desktop extension (`.mcpb`)](https://github.com/verygoodplugins/mcp-automem/releases/latest/download/mcp-automem.mcpb). In Claude Desktop, open **Settings → Extensions → Advanced settings → Install Extension**, select the downloaded file, and follow the prompts. Set **AutoMem API URL** to your running AutoMem backend and enter its **API Key** when authentication is enabled. Claude Desktop supplies the Node.js runtime.
+Download the [latest AutoMem Claude Desktop extension (`.mcpb`)](https://github.com/verygoodplugins/mcp-automem/releases/latest/download/mcp-automem.mcpb). In Claude Desktop, open **Settings → Extensions → Advanced settings → Install Extension**, select the downloaded file, and follow the prompts. Set **AutoMem API URL** to your running AutoMem backend and enter its **API Key**: the `AUTOMEM_API_TOKEN` set on that server, local or hosted. Docker Compose falls back to `test-token`. Leave it blank only if an AutoMem v0.16.3 or older server has no token. Claude Desktop supplies the Node.js runtime.
 
 The extension connects to an existing AutoMem backend, either local or hosted. It does not install or update that backend.
 
@@ -429,7 +429,7 @@ Use this alternative for multiple endpoints or a custom server command. Add Auto
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -445,7 +445,8 @@ Use this alternative for multiple endpoints or a custom server command. Add Auto
       "command": "npx",
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
-        "AUTOMEM_API_URL": "http://127.0.0.1:8001"
+        "AUTOMEM_API_URL": "http://127.0.0.1:8001",
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -548,7 +549,7 @@ To configure Cursor directly against an existing service:
 npx @verygoodplugins/mcp-automem@latest cursor --endpoint https://your-automem.example
 ```
 
-Use `--api-key` for an authenticated service, or let the installer resolve credentials. Endpoint changes do not reuse credentials belonging to a different endpoint. An existing verified AutoMem server registration is reused; conflicting names, ambiguous registrations, malformed configuration, and project overrides are reported before setup writes files.
+Pass the server's `AUTOMEM_API_TOKEN` with `--api-key`, or let the installer resolve credentials. Endpoint changes do not reuse credentials belonging to a different endpoint. An existing verified AutoMem server registration is reused; conflicting names, ambiguous registrations, malformed configuration, and project overrides are reported before setup writes files.
 
 ```bash
 # Specify the project name used in memory guidance
@@ -568,7 +569,7 @@ The one-click button adds only the global MCP server, using `npx` with a separat
 
 [![Install MCP Server](https://cursor.com/deeplink/mcp-install-light.svg)](cursor://anysphere.cursor-deeplink/mcp/install?name=memory&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB2ZXJ5Z29vZHBsdWdpbnMvbWNwLWF1dG9tZW0iXSwiZW52Ijp7IkFVVE9NRU1fQVBJX1VSTCI6Imh0dHA6Ly8xMjcuMC4wLjE6ODAwMSIsIkFVVE9NRU1fQVBJX0tFWSI6IiIsIkFVVE9NRU1fQVBJX1RPS0VOIjoiIn19)
 
-The button targets `http://127.0.0.1:8001` with blank `AUTOMEM_API_KEY` and legacy `AUTOMEM_API_TOKEN` values. For a hosted or authenticated service, update the endpoint and key in Cursor's MCP settings or `~/.cursor/mcp.json`. Then run the `cursor` command to install project rules and the session-start hook. See [Cursor's MCP documentation](https://cursor.com/docs/mcp) and [hook contract](https://cursor.com/docs/hooks) for host behavior.
+The button targets `http://127.0.0.1:8001` with blank `AUTOMEM_API_KEY` and legacy `AUTOMEM_API_TOKEN` values. Set `AUTOMEM_API_KEY` to your server's token in Cursor's MCP settings or `~/.cursor/mcp.json` (Docker Compose falls back to `test-token`), and change the endpoint for a hosted service. Then run the `cursor` command to install project rules and the session-start hook. See [Cursor's MCP documentation](https://cursor.com/docs/mcp) and [hook contract](https://cursor.com/docs/hooks) for host behavior.
 
 ### 3. How Cursor Loads Instructions
 
@@ -619,7 +620,7 @@ The recommended install is the **AutoMem plugin** — Claude Code handles instal
 When you enable the plugin, Claude Code prompts for:
 
 - **AutoMem API URL** — e.g. `http://127.0.0.1:8001` or your Railway URL. Leave empty to use `AUTOMEM_API_URL` from your environment; falls back to `http://127.0.0.1:8001`.
-- **AutoMem API key** — only if your deployment requires auth. Claude Code keeps the key in its own credential store (the system keychain where there is one, otherwise ~/.claude/.credentials.json).
+- **AutoMem API key** — the `AUTOMEM_API_TOKEN` set on your server, local or hosted. Docker Compose falls back to `test-token`. Leave empty only if an AutoMem v0.16.3 or older server has no token. Claude Code keeps the key in its own credential store (the system keychain where there is one, otherwise ~/.claude/.credentials.json).
 
 The guided installer does this step for you when `claude` is on your PATH: it saves the endpoint and key in Claude Code, then checks through Claude Code that the key was saved and, when a key or a non-default endpoint has to reach the server, that the installed plugin passes both to its memory server. If a check fails, the installer prints a follow-up instead of reporting success.
 
@@ -665,7 +666,7 @@ Add AutoMem to `~/.claude.json`:
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -764,9 +765,9 @@ References:
 
 ### 1. Create a Copilot environment secret (recommended)
 
-For API keys, use the repository's `copilot` environment secrets (instead of pasting secrets into JSON). GitHub Copilot MCP configuration supports passing secrets to a local MCP server via environment variables.
+For API keys, use the repository's Agents secrets (instead of pasting secrets into JSON). GitHub Copilot MCP configuration supports passing secrets to a local MCP server via environment variables.
 
-Create an environment secret named `COPILOT_MCP_AUTOMEM_API_KEY` with your AutoMem API key.
+Create an Agents secret named `COPILOT_MCP_AUTOMEM_API_KEY` with your AutoMem API key.
 
 ### 2. Add the MCP configuration to your repository
 
@@ -782,7 +783,7 @@ In your GitHub repository: **Settings → Copilot → Coding agent → MCP confi
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "https://xxxx.up.railway.app",
-        "AUTOMEM_API_KEY": "COPILOT_MCP_AUTOMEM_API_KEY"
+        "AUTOMEM_API_KEY": "$COPILOT_MCP_AUTOMEM_API_KEY"
       }
     }
   }
@@ -819,7 +820,7 @@ Example (Streamable HTTP):
 }
 ```
 
-Create a `COPILOT_MCP_AUTOMEM_AUTH_HEADER` environment secret with the full header value (for example: `Bearer <AUTOMEM_API_TOKEN>`).
+Create a `COPILOT_MCP_AUTOMEM_AUTH_HEADER` Agents secret with the full header value (for example: `Bearer <AUTOMEM_API_TOKEN>`).
 
 ## GitHub Copilot CLI and VS Code
 
@@ -842,7 +843,7 @@ The MCP server config lives in different places for CLI vs VS Code:
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       },
       "tools": ["*"]
     }
@@ -867,7 +868,7 @@ The MCP server config lives in different places for CLI vs VS Code:
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -984,7 +985,7 @@ args = ["-y", "@verygoodplugins/mcp-automem@latest"]
 
 [mcp_servers.memory.env]
 AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
-AUTOMEM_API_KEY = "your-api-key-if-required"
+AUTOMEM_API_KEY = "your-automem-api-token"
 ```
 
 **For local development:**
@@ -996,6 +997,7 @@ args = ["-y", "@verygoodplugins/mcp-automem@latest"]
 
 [mcp_servers.memory.env]
 AUTOMEM_API_URL = "http://127.0.0.1:8001"
+AUTOMEM_API_KEY = "your-automem-api-token"
 ```
 
 **Using local build (for development):**
@@ -1007,7 +1009,7 @@ args = ["/path/to/mcp-automem/dist/index.js"]
 
 [mcp_servers.memory.env]
 AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
-AUTOMEM_API_KEY = "your-api-key"
+AUTOMEM_API_KEY = "your-automem-api-token"
 ```
 
 ### 4. Start a Codex session
@@ -1229,14 +1231,14 @@ The AutoMem plugin ships a Grok Bot/Cursor manifest at `plugins/automem/.cursor-
 ### Install and configure
 
 1. Open **Settings → Plugins** on desktop or mobile (the Marketplace opens on the Plugins tab), search for **AutoMem**, and choose **Add**. The plugin is installed account-wide.
-2. In its configuration form enter **AutoMem API URL** and, if your service requires one, **AutoMem API key**. The URL is your AutoMem REST API base URL (for example `https://your-app.railway.app`), not the remote MCP `/mcp` URL.
+2. In its configuration form enter **AutoMem API URL** and **AutoMem API key**. The key is the `AUTOMEM_API_TOKEN` set on your server; leave it empty only if an AutoMem v0.16.3 or older server has no token. The URL is your AutoMem REST API base URL (for example `https://your-app.railway.app`), not the remote MCP `/mcp` URL.
 3. In a new conversation, ask the Bot to check AutoMem database health and recall a memory. An installed badge alone does not prove that the endpoint and key work.
 
 If AutoMem is absent from your catalog, ask the Bot to add it as a custom MCP server:
 
 > Add AutoMem as a command-based MCP server on your Bot computer using `npx -y @verygoodplugins/mcp-automem@latest`. Ask me for the service URL and API key using the secure configuration/secret form, pass them to the process as `AUTOMEM_API_URL` and `AUTOMEM_API_KEY`, and check database health. Do not ask me to paste the key into chat.
 
-This connects the memory tools; installing the plugin additionally supplies its memory-management skill, rule, and session-start hook. The Bot computer needs Node.js for the command-based server. Grok Bot can also connect to the remote MCP sidecar. A remote server there signs in with OAuth and has no field for a request header, so the sidecar needs OAuth turned on. See [ChatGPT and Grok](#chatgpt-and-grok). The REST API URL is not a remote MCP endpoint, and the `/mcp` URL is not a REST API base URL, so don't put the sidecar's URL in the plugin's **AutoMem API URL** field.
+This connects the memory tools; installing the plugin additionally supplies its memory-management skill, rule, and session-start hook. The Bot computer needs Node.js for the command-based server. Grok Bot can also connect to the remote MCP sidecar. A custom connector there can sign in with OAuth or send a static `Authorization` header, and a plugin can fill header values from `${VAR}` variables. The sidecar needs OAuth turned on only for the sign-in route. See [ChatGPT and Grok](#chatgpt-and-grok). The REST API URL is not a remote MCP endpoint, and the `/mcp` URL is not a REST API base URL, so don't put the sidecar's URL in the plugin's **AutoMem API URL** field.
 
 ### Older imported plugins and updates
 
@@ -1339,7 +1341,7 @@ You can also copy it directly from [templates/antigravity/mcp_config.json](templ
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -1355,7 +1357,8 @@ You can also copy it directly from [templates/antigravity/mcp_config.json](templ
       "command": "npx",
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
-        "AUTOMEM_API_URL": "http://127.0.0.1:8001"
+        "AUTOMEM_API_URL": "http://127.0.0.1:8001",
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }
@@ -1528,7 +1531,8 @@ Create `.env` file or set in your shell:
 # Required: AutoMem service URL
 AUTOMEM_API_URL=https://your-automem-instance.railway.app
 
-# Optional: API key for authenticated instances
+# Required: the AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted
+# (Docker Compose falls back to test-token; omit only for AutoMem 0.16.3 or older with no token)
 AUTOMEM_API_KEY=your_api_key_here
 ```
 
@@ -1862,8 +1866,8 @@ Claude on the web or on your phone.
 
 #### Authentication errors
 
-- Check if `AUTOMEM_API_KEY` is required and properly set
-- Verify API key has appropriate permissions
+- `401`: `AUTOMEM_API_KEY` is missing or doesn't match the `AUTOMEM_API_TOKEN` set on the server. Local servers check it too; Docker Compose falls back to `test-token`
+- `503` on every route, `/health` included: the server has no `AUTOMEM_API_TOKEN`. AutoMem 0.17.0 and later refuses all requests until you set one
 
 ### Memory Issues
 

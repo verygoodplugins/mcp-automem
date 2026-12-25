@@ -18,10 +18,12 @@ enabled = true
 # Replace with your AutoMem instance URL
 AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
 
-# Optional: API key if your instance requires authentication
-AUTOMEM_API_KEY = "your-api-key-if-required"
+# The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted.
+# Docker Compose falls back to test-token. Remove this line only if an
+# AutoMem 0.16.3 or older server has no token.
+AUTOMEM_API_KEY = "your-automem-api-token"
 
 AUTOMEM_PROCESS_TAG = "grok:memory"
 
-# For local development:
+# For local development, keep AUTOMEM_API_KEY and use:
 # AUTOMEM_API_URL = "http://127.0.0.1:8001"
