@@ -77,7 +77,7 @@
     "automem_api_key": {
       "type": "string",
       "title": "API Key",
-      "description": "The AUTOMEM_API_TOKEN set on your AutoMem server. Local servers need it too (Docker Compose uses test-token unless you changed it)",
+      "description": "The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. For a local server, look in its .env file; Docker Compose falls back to test-token. Leave blank only if an AutoMem v0.16.3 or older server has no token.",
       "sensitive": true,
       "required": false
     }
