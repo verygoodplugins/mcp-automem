@@ -79,8 +79,9 @@ If a port becomes occupied while Docker is starting, the installer checks again
 for an existing AutoMem server or asks for a replacement port and retries. Your
 other port choices and server credentials are preserved.
 
-It then verifies the endpoint (`/health` + an authenticated
-recall probe when you supply a key), then offers to configure your agents
+It then verifies the endpoint: `/health`, then a recall, with your API key when
+you supply one. If either does not answer like AutoMem, the installer stops
+before it writes the project `.env` or any agent files. Next, it offers to configure your agents
 (Codex, Claude Code, Cursor, OpenClaw, Hermes). For Claude Code it installs the
 **plugin** (bundles the MCP server + hooks and auto-updates); pass
 `--claude-code-mode settings` for the **settings-level** install instead. When the `claude` CLI is on your PATH, the installer

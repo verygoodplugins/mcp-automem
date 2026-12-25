@@ -1,16 +1,18 @@
 import { execFile } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isPortAvailable } from '../../src/cli/local-docker.js';
 import { StdioMcpClient, startFakeAutoMemApi } from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = ['--import', import.meta.resolve('tsx'), path.join(REPO_ROOT, 'src/index.ts')];
 
-type Reply = { status: number; body: unknown };
+type Reply = { status: number; body: unknown; headers?: Record<string, string> };
 
 describe('install --yes against servers that need setup, and a host that fills in nothing', () => {
   let root: string;
@@ -27,8 +29,8 @@ describe('install --yes against servers that need setup, and a host that fills i
 
   async function install(reply: (pathname: string) => Reply, args: string[] = []) {
     server = http.createServer((req, res) => {
-      const { status, body } = reply(new URL(req.url ?? '/', 'http://x').pathname);
-      res.writeHead(status, { 'Content-Type': 'application/json' });
+      const { status, body, headers } = reply(new URL(req.url ?? '/', 'http://x').pathname);
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     });
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
@@ -81,6 +83,208 @@ describe('install --yes against servers that need setup, and a host that fills i
     expect(output).toContain('AUTOMEM_API_TOKEN');
     expect(wroteEnv()).toBe(false);
   }, 30_000);
+
+  // Fake docker and git; PATH leaves out every folder that could hold the real docker.
+  async function localInstall(reply: (pathname: string) => Reply, storedToken?: string) {
+    const bin = path.join(root, 'bin');
+    const started = path.join(root, 'compose-started');
+    const localDir = path.join(root, 'server');
+    fs.mkdirSync(bin);
+    const script = (name: string, body: string) =>
+      fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\nexit 0\n`, { mode: 0o755 });
+    script('docker', `[ "$1" = compose ] && : > "${started}"`);
+    script('git', '[ "$1" = clone ] && mkdir -p "$3/.git"');
+    if (storedToken) {
+      fs.mkdirSync(path.join(localDir, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(localDir, '.env'), `AUTOMEM_API_TOKEN=${storedToken}\n`);
+    }
+
+    // Another process can take a port before the installer checks it, so choose
+    // below the ranges that systems hand out, and try again if it still happens.
+    for (let attempt = 1; ; attempt += 1) {
+      const ports: number[] = [];
+      while (ports.length < 5) {
+        const port = randomInt(20_000, 32_000);
+        if (!ports.includes(port) && (await isPortAvailable(port))) ports.push(port);
+      }
+      const api = http.createServer((req, res) => {
+        const { status, body } = reply(new URL(req.url ?? '/', 'http://x').pathname);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+      // The API port has to be free until Compose starts the server.
+      const poll = setInterval(() => {
+        if (!fs.existsSync(started)) return;
+        clearInterval(poll);
+        server = api.listen(ports[4], '127.0.0.1');
+      }, 50);
+      try {
+        const { code, output } = await runInstaller(
+          ['--yes', '--target', 'local', '--local-dir', localDir],
+          {
+            PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+            FALKORDB_HOST_PORT: String(ports[0]),
+            FALKORDB_BROWSER_HOST_PORT: String(ports[1]),
+            QDRANT_HOST_PORT: String(ports[2]),
+            QDRANT_GRPC_HOST_PORT: String(ports[3]),
+            AUTOMEM_API_HOST_PORT: String(ports[4]),
+          }
+        );
+        if (attempt < 3 && /port \d+ is unavailable/.test(output)) continue;
+        const envFile = path.join(localDir, '.env');
+        expect(fs.existsSync(envFile), `installer exit ${code}:\n${output}`).toBe(true);
+        const token = /^AUTOMEM_API_TOKEN="?([^"\n]+)/m.exec(fs.readFileSync(envFile, 'utf8'))?.[1];
+        expect(token).toBeTruthy();
+        expect(output).not.toContain(token);
+        return { code, output, dir: fs.realpathSync(localDir) };
+      } finally {
+        clearInterval(poll);
+      }
+    }
+  }
+
+  const noToken: Reply = {
+    status: 503,
+    body: { status: 'error', message: 'API token not configured' },
+  };
+  const bridge = (pathname: string): Reply =>
+    pathname === '/health'
+      ? { status: 200, body: { status: 'ok' } }
+      : { status: 401, body: { error: 'Missing API token (use Authorization: Bearer)' } };
+
+  it
+    .skipIf(process.platform === 'win32')
+    .each<[string, (pathname: string) => Reply, string | undefined, string, string]>([
+      [
+        'has no token',
+        () => noToken,
+        undefined,
+        'Your AutoMem server has no API token configured.',
+        'docker compose down && docker compose up -d --build',
+      ],
+      [
+        'is the MCP bridge',
+        bridge,
+        undefined,
+        'That URL is the MCP bridge, not the AutoMem API.',
+        'docker compose down',
+      ],
+      [
+        'has a stored token that cannot be sent',
+        () => noToken,
+        'fake-t\u20acken-value',
+        'That AutoMem API key cannot be used.',
+        'docker compose up -d flask-api',
+      ],
+    ])(
+    'a local install gives local next steps when what answers %s',
+    async (_label, reply, storedToken, headline, command) => {
+      const { code, output, dir } = await localInstall(reply, storedToken);
+      expect(code).toBe(1);
+      expect(output).toContain(headline);
+      expect(output).toContain('No project .env or agent files were changed.');
+      expect(output).toContain(`cd ${dir} && ${command}`);
+      expect(output).toContain('--target local');
+      expect(output).not.toMatch(
+        /did not answer|did not come online|still be starting|server is running|base URL|on the server, restart it/
+      );
+      expect(wroteEnv()).toBe(false);
+    },
+    60_000
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'the final check of a local install gives the local next steps for a specific reason',
+    async () => {
+      let recalled = false;
+      const { code, output, dir } = await localInstall((pathname) => {
+        if (recalled) return noToken;
+        if (pathname === '/health') return healthy;
+        recalled = true;
+        return { status: 200, body: { results: [], count: 0 } };
+      });
+      expect(code).toBe(1);
+      expect(output).toContain('AutoMem is online');
+      expect(output).toContain('Your AutoMem server has no API token configured.');
+      expect(output).toContain('No project .env or agent files were changed.');
+      expect(output).toContain(`cd ${dir} && docker compose down && docker compose up -d --build`);
+      expect(output).not.toMatch(/still be starting|on the server, restart it/);
+      expect(wroteEnv()).toBe(false);
+    },
+    60_000
+  );
+
+  // A fake docker that reports one running AutoMem container, answered by `reply`.
+  async function runningLocalInstall(reply: (pathname: string) => Reply, token: string) {
+    server = http.createServer((req, res) => {
+      const { status, body } = reply(new URL(req.url ?? '/', 'http://x').pathname);
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const bin = path.join(root, 'bin');
+    const inspected = path.join(root, 'inspect.json');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      inspected,
+      JSON.stringify({
+        Config: {
+          Env: [`AUTOMEM_API_TOKEN=${token}`],
+          Labels: {
+            'com.docker.compose.service': 'flask-api',
+            'com.docker.compose.project.working_dir': path.join(root, 'running'),
+          },
+        },
+        NetworkSettings: {
+          Ports: { '8001/tcp': [{ HostIp: '127.0.0.1', HostPort: String(port) }] },
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(bin, 'docker'),
+      `#!/bin/sh\n[ "$1" = ps ] && echo abc\n[ "$1" = inspect ] && cat "${inspected}"\nexit 0\n`,
+      { mode: 0o755 }
+    );
+    return runInstaller(['--yes', '--target', 'local'], {
+      PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+      AUTOMEM_API_HOST_PORT: String(port),
+    });
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'names the token of a running local server, not AUTOMEM_API_KEY, when it cannot be sent',
+    async () => {
+      const { code, output } = await runningLocalInstall(() => healthy, 'fake-t\u20acken-value');
+      expect(code).toBe(1);
+      expect(output).toContain('Could not verify the running AutoMem server.');
+      expect(output).toContain('The API token of the running server contains');
+      expect(output).toContain('running/.env');
+      expect(output).not.toMatch(/AUTOMEM_API_KEY|Check the server and API key|fake-t|cken-value/);
+      expect(wroteEnv()).toBe(false);
+    },
+    30_000
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'the final check does not give Compose steps for a local server that was already running',
+    async () => {
+      let recalled = false;
+      const { code, output } = await runningLocalInstall((pathname) => {
+        if (recalled) return noToken;
+        if (pathname === '/health') return healthy;
+        recalled = true;
+        return { status: 200, body: { results: [], count: 0 } };
+      }, 'fake-running-token');
+      expect(code).toBe(1);
+      expect(output).toContain('Using the running AutoMem server');
+      expect(output).toContain('Your AutoMem server has no API token configured.');
+      expect(output).toContain('on the server, restart it');
+      expect(output).not.toMatch(/docker compose|fake-running-token/);
+      expect(wroteEnv()).toBe(false);
+    },
+    30_000
+  );
 
   it('fails on a current MCP bridge without sending it the key', async () => {
     const seen: string[] = [];
@@ -170,6 +374,31 @@ describe('install --yes against servers that need setup, and a host that fills i
     expect(seen).toEqual([]);
     expect(wroteEnv()).toBe(false);
   }, 30_000);
+
+  it('fails without writing anything when recall is sent to a sign-in page', async () => {
+    const marker = 'zz-page-text';
+    const login = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<html>${marker}</html>`);
+    });
+    await new Promise<void>((resolve) => login.listen(0, '127.0.0.1', resolve));
+    const loginUrl = `http://127.0.0.1:${(login.address() as { port: number }).port}`;
+    try {
+      const { code, output } = await install((pathname) =>
+        pathname === '/health'
+          ? healthy
+          : { status: 302, body: {}, headers: { Location: `${loginUrl}/start?state=${marker}` } }
+      );
+      expect(code).not.toBe(0);
+      expect(output).toContain(`redirects to ${loginUrl}`);
+      expect(output).toContain('may want a sign-in');
+      expect(output).not.toContain(marker);
+      expect(wroteEnv()).toBe(false);
+    } finally {
+      await new Promise((resolve) => login.close(resolve));
+    }
+    // The check retries for a while, as the server may still be starting.
+  }, 60_000);
 
   it('still accepts a keyless AutoMem 0.16.3 or older', async () => {
     const { code } = await install((pathname) =>

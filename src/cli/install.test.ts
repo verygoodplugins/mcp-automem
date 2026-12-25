@@ -23,6 +23,7 @@ import {
   detectInstallEnvironment,
   formatEnvValue,
   formatInstallError,
+  cloudNotReadyError,
   localHealthTimeoutError,
   localHealthRecoveryHint,
   installClaudeCodePlugin,
@@ -39,6 +40,7 @@ import {
   waitForAutoMemEndpoint,
   waitForLocalServer,
   localApiExitedError,
+  localSetupError,
   fitToColumns,
   LOCAL_SERVER_WAIT_MS,
   writeProjectEnv,
@@ -274,6 +276,36 @@ describe('guided install helpers', () => {
     expect(plan.actions.some((action) => action.kind === 'provision-cloud')).toBe(false);
     expect(plan.actions.some((action) => action.kind === 'verify-endpoint')).toBe(true);
     expect(plan.actions.some((action) => action.kind === 'write-env')).toBe(true);
+  });
+
+  it.each([undefined, 'fake-plan-key'])('plans the recall check with key %s', (apiKey) => {
+    const plan = buildInstallPlan({
+      options: {
+        target: 'existing',
+        clients: [],
+        endpoint: 'https://memory.example',
+        apiKey,
+        hermesMode: 'mcp',
+        claudeCodeMode: 'plugin',
+        dryRun: true,
+        yes: false,
+        noAgentInstall: true,
+      },
+      environment: detectInstallEnvironment({
+        homeDir: '/Users/tester',
+        cwd: '/repo/project',
+        env: {},
+        commandExists: () => true,
+        pathExists: () => true,
+      }),
+    });
+    const verify = plan.actions.find((action) => action.kind === 'verify-endpoint');
+    expect(verify?.detail).toBe(
+      `Check https://memory.example/health and a recall${apiKey ? ' with your API key' : ''}.`
+    );
+    expect(verify?.command).toContain('https://memory.example/recall?limit=1');
+    expect(renderInstallPlan(plan)).toContain(apiKey ? '+ recall with key' : '+ recall');
+    expect(JSON.stringify(plan.actions)).not.toContain('fake-plan-key');
   });
 
   it('treats an explicit cloud endpoint as already provisioned, regardless of provider flag', () => {
@@ -1293,7 +1325,8 @@ describe('guided install helpers', () => {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
+        json: async () =>
+          url.endsWith('/health') ? { status: 'healthy', falkordb: 'connected' } : { results: [] },
       };
     };
 
@@ -1386,7 +1419,11 @@ describe('guided install helpers', () => {
           paths.push(new URL(url).pathname);
           return url.endsWith('/health')
             ? { ok: true, status: 200, json: async () => ({ status: 'healthy', falkordb: 'ok' }) }
-            : { ok: recallStatus === 200, status: recallStatus, json: async () => ({}) };
+            : {
+                ok: recallStatus === 200,
+                status: recallStatus,
+                json: async () => ({ results: [] }),
+              };
         },
       };
     };
@@ -1432,6 +1469,86 @@ describe('guided install helpers', () => {
     await expect(
       verifyAutoMemEndpoint({ endpoint, apiKey: 'fake', fetchFn: refused.fetchFn })
     ).resolves.toMatchObject({ ok: false, reason: 'api-key-rejected' });
+  });
+
+  describe('accepts only an answer of AutoMem itself as a working recall', () => {
+    const endpoint = 'https://memory.example';
+    const PAGE = '<html>private sign-in page</html>';
+    /** /health is AutoMem's; /recall answers as given, from `url` after redirects. */
+    const verify = (
+      apiKey: string | undefined,
+      recall: { body: string; status?: number; url?: string }
+    ) =>
+      verifyAutoMemEndpoint({
+        endpoint,
+        apiKey,
+        verifyRecall: true,
+        fetchFn: async (url: string) => {
+          if (url.endsWith('/health')) {
+            return new Response(JSON.stringify({ status: 'healthy', falkordb: 'ok' }));
+          }
+          const response = new Response(recall.body, { status: recall.status ?? 200 });
+          Object.defineProperty(response, 'url', { value: recall.url ?? url });
+          return response;
+        },
+      });
+
+    it.each([
+      ['a sign-in page', PAGE],
+      ['a sign-in page on another path', PAGE, `${endpoint}/login?next=private`],
+      ['JSON without results', '{"message":"private sign-in page"}'],
+      ['results that are not a list', '{"results":"private sign-in page"}'],
+      ['a JSON null', 'null'],
+    ])('fails on %s', async (_name, body, url?: string) => {
+      for (const apiKey of [undefined, 'fake-key']) {
+        const result = await verify(apiKey, { body, url });
+        expect(result).toEqual({ ok: false, message: expect.any(String) });
+        const { message } = result as { message: string };
+        expect(message).toContain('did not answer like AutoMem');
+        expect(message).not.toContain('private');
+        if (apiKey) expect(message).not.toContain('sign-in');
+        else expect(message).toContain('may want a sign-in');
+      }
+    });
+
+    it.each([
+      [200, PAGE],
+      [200, '{"results":[]}'],
+      [401, '{}'],
+    ])('names the other origin that answered with HTTP %i %s', async (status, body) => {
+      for (const apiKey of [undefined, 'fake-key']) {
+        const url = 'https://login.example/start?state=private';
+        const result = await verify(apiKey, { status, body, url });
+        expect(result).toEqual({ ok: false, message: expect.any(String) });
+        const { message } = result as { message: string };
+        expect(message).toContain('redirects to https://login.example.');
+        expect(message).not.toContain('private');
+        if (!apiKey) expect(message).toContain('may want a sign-in');
+      }
+    });
+
+    it('passes on an empty recall', async () => {
+      for (const apiKey of [undefined, 'fake-key']) {
+        expect(await verify(apiKey, { body: '{"results":[],"count":0}' })).toEqual({ ok: true });
+      }
+    });
+
+    it('times out when the recall body never arrives', async () => {
+      const result = await verifyAutoMemEndpoint({
+        endpoint,
+        apiKey: 'fake-key',
+        timeoutMs: 20,
+        fetchFn: async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () =>
+            url.endsWith('/health')
+              ? Promise.resolve({ status: 'healthy', falkordb: 'ok' })
+              : new Promise<never>(() => {}),
+        }),
+      });
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining('timed out') });
+    });
   });
 
   it('stops waiting on a server that has no API token configured', async () => {
@@ -1621,7 +1738,7 @@ describe('guided install helpers', () => {
         }
         return new Promise((resolve, reject) => {
           const timer = setTimeout(
-            () => resolve({ ok: true, status: 200, json: async () => ({}) }),
+            () => resolve({ ok: true, status: 200, json: async () => ({ results: [] }) }),
             30
           );
           init?.signal?.addEventListener('abort', () => {
@@ -1818,7 +1935,7 @@ describe('guided install helpers', () => {
       // recall flickers: ok, FAIL(404), ok, ok — mirrors an early-boot blueprint flap.
       recallCalls += 1;
       const ok = recallCalls !== 2;
-      return { ok, status: ok ? 200 : 404, json: async () => ({}) };
+      return { ok, status: ok ? 200 : 404, json: async () => ({ results: [] }) };
     };
 
     await expect(
@@ -2108,6 +2225,32 @@ describe('guided install helpers', () => {
     expect(out).toContain('What to try:');
     expect(out).toContain('docker compose ps');
     expect(out).not.toMatch(/\n\s+at\s/);
+  });
+
+  it('localHealthRecoveryHint does not blame /health when recall gave the wrong answer', () => {
+    const waitMessage =
+      'AutoMem endpoint did not become healthy after 2 attempts: Recall returned HTTP 200 but did not answer like AutoMem: there is no list of results.';
+    const hint = localHealthRecoveryHint({
+      endpoint: 'http://127.0.0.1:8001',
+      localDir: '/tmp/automem-server',
+      waitMessage,
+      retryCommand: 'npx @verygoodplugins/mcp-automem@latest install --target local --yes',
+      inspect: {},
+    });
+    expect(hint).toContain(`The port answered, but the check failed: ${waitMessage}`);
+    expect(hint).not.toContain('/health failed');
+  });
+
+  it('cloudNotReadyError shows what the server answered and how to finish', () => {
+    const detail = 'Recall returned HTTP 200 but did not answer like AutoMem';
+    const error = (apiKey?: string) =>
+      cloudNotReadyError({ endpoint: 'https://fresh.example', apiKey, message: detail });
+    expect(error().message).toBe("AutoMem deployed, but https://fresh.example isn't ready yet.");
+    const out = formatInstallError(error('fake-cloud-key'), process.stderr);
+    expect(out).toContain(`Technical detail: ${detail}`);
+    expect(out).toContain('--endpoint https://fresh.example --api-key YOUR_KEY_HERE');
+    expect(out).not.toContain('fake-cloud-key');
+    expect(formatInstallError(error(), process.stderr)).not.toContain('--api-key');
   });
 
   it('localHealthRecoveryHint tells you to recreate the stack when stores are disconnected', () => {
@@ -3594,6 +3737,32 @@ describe('local server wait', () => {
     }
   });
 
+  it.each([
+    [
+      'token-not-configured',
+      {},
+      { status: 503, body: { message: 'API token not configured' } },
+      'no API token configured',
+    ],
+    ['mcp-bridge', {}, { status: 200, body: { status: 'ok', transports: [] } }, 'MCP bridge'],
+    ['mcp-bridge', { endpoint: `${ENDPOINT}/mcp` }, undefined, 'MCP bridge'],
+    ['invalid-url', { endpoint: `${ENDPOINT}/?x=1` }, undefined, 'must not contain'],
+    ['invalid-api-key', { apiKey: 'fake\nkey' }, undefined, 'line break'],
+  ])('waitForLocalServer stops at once and says why: %s', async (reason, given, health, text) => {
+    const result = await waitForLocalServer({
+      endpoint: ENDPOINT,
+      requireHealthy: true,
+      fetchFn: async () => {
+        if (!health) throw new Error('nothing should be sent');
+        return new Response(JSON.stringify(health.body), { status: health.status });
+      },
+      onProgress: () => {},
+      ...given,
+    });
+    expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(text) });
+    expect(result.waitedMs).toBeLessThan(2_000);
+  });
+
   it('waitForLocalServer succeeds when health turns good at about 90 s', async () => {
     vi.useFakeTimers();
     try {
@@ -4098,6 +4267,80 @@ describe('local server wait', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe('localSetupError', () => {
+    const hint = (reason: 'mcp-bridge' | 'token-not-configured' | 'invalid-api-key') =>
+      localSetupError({
+        reason,
+        message: 'text for a remote server',
+        endpoint: `${ENDPOINT}/`,
+        localDir: '/tmp/AutoMem Server',
+        retryCommand: RETRY,
+      }).hint;
+
+    it('says how to free the port or choose another when the MCP bridge answers', () => {
+      // --yes refuses ports in use, so the stack that holds them goes down first.
+      expect(hint('mcp-bridge')).toBe(
+        [
+          'No project .env or agent files were changed.',
+          'What answers at http://127.0.0.1:8001 is the MCP bridge or another MCP server, not the AutoMem API.',
+          '',
+          'What to do:',
+          '1. See what else holds port 8001:',
+          '     docker ps    # or: lsof -iTCP:8001 -sTCP:LISTEN',
+          '2. Stop that process, or choose another port: set AUTOMEM_API_HOST_PORT to a free port at the start of the command in step 4, in place of any value already there.',
+          '3. Stop the local AutoMem containers, so that their ports are free again (stored memories are kept):',
+          "     cd '/tmp/AutoMem Server' && docker compose down",
+          '4. Re-run the install:',
+          `     ${RETRY}`,
+        ].join('\n')
+      );
+    });
+
+    it.each([
+      [
+        'token-not-configured' as const,
+        'What answers at http://127.0.0.1:8001 has no API token, so it refuses every request.',
+        "1. Check that AUTOMEM_API_TOKEN has a value in the server's .env, and add one if it does not:",
+        [
+          // Recreated even when .env is unchanged: a new install already wrote a token.
+          '2. Recreate the containers, so that Compose reads that file again (stored memories are kept):',
+          "     cd '/tmp/AutoMem Server' && docker compose down && docker compose up -d --build",
+        ],
+        [
+          'If it still says that no token is configured, another AutoMem server may be answering on port 8001:',
+          '     docker ps    # or: lsof -iTCP:8001 -sTCP:LISTEN',
+        ],
+      ],
+      [
+        'invalid-api-key' as const,
+        'AUTOMEM_API_TOKEN of the local server contains a line break or another character that cannot be sent in a header.',
+        "1. Set AUTOMEM_API_TOKEN to a new single-line value in the server's .env:",
+        [
+          '2. Start the API again, so that Compose reads that file again:',
+          "     cd '/tmp/AutoMem Server' && docker compose up -d flask-api",
+        ],
+        [],
+      ],
+    ])('names the server .env and how to apply it: %s', (reason, problem, step, restart, after) => {
+      expect(hint(reason)).toBe(
+        [
+          'No project .env or agent files were changed.',
+          problem,
+          '',
+          'What to do:',
+          step,
+          "     '/tmp/AutoMem Server'/.env",
+          ...restart,
+          '3. When this reports "healthy", finish the install:',
+          '     curl http://127.0.0.1:8001/health',
+          `     ${RETRY}`,
+          '     The re-run reuses the running server and keeps its tokens.',
+          ...after,
+        ].join('\n')
+      );
+    });
   });
 
   it('localApiExitedError omits the log block without logs and names the compose log file', () => {
