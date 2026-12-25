@@ -1415,7 +1415,7 @@ describe('AutoMemClient', () => {
 
   describe('settings the host passed as literal placeholder text', () => {
     const note = 'NOTE: literal placeholder text';
-    const withNotes = (settingNotes: { endpoint?: string; apiKey?: string }, apiKey?: string) =>
+    const withNotes = (settingNotes: { endpoint?: string; key?: string }, apiKey?: string) =>
       new AutoMemClient({ endpoint: 'http://localhost:8001', apiKey, maxRetries: 0, settingNotes });
 
     it('says so when nothing answers on the default URL', async () => {
@@ -1437,7 +1437,7 @@ describe('AutoMemClient', () => {
         status: 'healthy',
         warning: note,
       });
-      expect(await withNotes({ apiKey: note }).checkHealth()).not.toHaveProperty('warning');
+      expect(await withNotes({ key: note }).checkHealth()).not.toHaveProperty('warning');
     });
 
     it('sends no memory call to the default URL when that is not what the user set', async () => {
@@ -1468,7 +1468,7 @@ describe('AutoMemClient', () => {
       mockFetch.mockImplementation(
         async () => new Response(JSON.stringify({ message: 'Unauthorized' }), { status: 401 })
       );
-      await expect(withNotes({ apiKey: note }).recallMemory({ query: 'x' })).rejects.toThrow(note);
+      await expect(withNotes({ key: note }).recallMemory({ query: 'x' })).rejects.toThrow(note);
     });
   });
 
