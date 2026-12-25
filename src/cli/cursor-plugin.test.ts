@@ -79,6 +79,11 @@ describe('Cursor local plugin install', () => {
     const server = manifest.mcpServers.memory;
     expect(server.command).toBe('npx');
     expect(server.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    // A saved Remote MCP URL must not flip an explicit Local install to remote.
+    expect(server).not.toHaveProperty('url');
+    expect(server).not.toHaveProperty('headers');
+    // The connection file is the only source here, so no form value may come along.
+    expect(Object.keys(server.env).filter((name) => name.includes('FORM'))).toEqual([]);
     expect(server.env).toMatchObject({
       AUTOMEM_CONNECTION_FILE: '${CURSOR_PLUGIN_ROOT}/cursor/connection.json',
       AUTOMEM_CURSOR_REVISION: expect.any(String),

@@ -18,6 +18,7 @@ export const PACKAGE_LINKS: Readonly<
 
 export const PACKAGE_METADATA = {
   name: 'automem',
+  remoteName: 'automem-remote',
   marketplaceName: 'verygoodplugins-mcp-automem',
   displayName: 'AutoMem',
   description:
@@ -27,6 +28,9 @@ export const PACKAGE_METADATA = {
     email: 'info@verygoodplugins.com',
     url: 'https://github.com/verygoodplugins',
   },
+  remoteDisplayName: 'AutoMem (remote)',
+  remoteDescription:
+    'Persistent memory across conversations through your remote AutoMem MCP bridge.',
   license: 'MIT',
   keywords: ['memory', 'context', 'automem', 'mcp', 'persistence', 'knowledge-graph'],
 } as const;
@@ -42,6 +46,17 @@ export const PLUGIN_ENABLED_TOOLS: readonly string[] = [
   'update_memory',
   'check_database_health',
 ];
+
+export type CursorPluginShape = 'switching' | 'two-plugin';
+export interface CursorRenderOptions {
+  /** One plugin that switches transport, or a local and a remote plugin side by side. */
+  shape: CursorPluginShape;
+  /** Whether the remote entry sends the Remote MCP token as `X-API-Key`. */
+  sendTokenHeader: boolean;
+}
+/** Change one constant to switch to a fallback, then run npm run build. */
+export const CURSOR_PLUGIN_SHAPE: CursorPluginShape = 'switching';
+export const CURSOR_SEND_TOKEN_HEADER: boolean = true;
 
 /** The published local MCP server. The dist-tag keeps npx working inside a clone of this repo. */
 export const STDIO_LAUNCHER = {
@@ -66,20 +81,67 @@ export const CLAUDE_LOCAL_USER_CONFIG = {
   },
 } as const;
 
-/** The Configure form Cursor and Grok Bot show. */
-export const CURSOR_VARIABLES = {
+/**
+ * An exported variable replaces only its own field. The server then keeps a saved key from an
+ * exported URL (misplacedFormKey in src/env.ts), but an exported key alone goes to the saved URL.
+ */
+const EXPORT_API_PAIR =
+  ' The saved key belongs to the saved URL: if you export AUTOMEM_API_URL or AUTOMEM_API_KEY, export both.';
+
+/**
+ * The Configure form Cursor and Grok Bot show. Use only `type`, `title` and `description`:
+ * one keyword the loader does not know drops the whole manifest without an error, and the
+ * loader never applies `default`.
+ *
+ * The two bridge fields do not take the exported variable of the same name; see cursorRemote in
+ * manifests.ts.
+ */
+export const CURSOR_LOCAL_VARIABLES = {
   AUTOMEM_API_URL: {
     type: 'string',
     title: 'AutoMem API URL',
     description:
-      'Base URL of your AutoMem REST API (for example https://your-app.railway.app), not the remote MCP /mcp URL. It must be reachable from the computer that runs the plugin; on Grok Bot that is the cloud Bot computer, so localhost will not work.',
-    minLength: 1,
+      'Fill this and the API key to run the local MCP server, or fill Remote MCP URL instead. Base URL of your AutoMem REST API (for example https://your-app.railway.app), not the remote MCP /mcp URL. It must be reachable from the computer that runs the plugin; on Grok Bot that is the cloud Bot computer, so localhost will not work.',
   },
   AUTOMEM_API_KEY: {
     type: 'string',
     title: 'AutoMem API key',
     description:
-      'The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token.',
-    default: '',
+      'Goes with the AutoMem API URL. The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token, or if you filled Remote MCP URL.' +
+      EXPORT_API_PAIR,
+  },
+} as const;
+
+/** The same two fields for the `two-plugin` shape, whose local form has no Remote MCP URL. */
+export const CURSOR_LOCAL_ONLY_VARIABLES = {
+  AUTOMEM_API_URL: {
+    ...CURSOR_LOCAL_VARIABLES.AUTOMEM_API_URL,
+    description:
+      'Base URL of your AutoMem REST API (for example https://your-app.railway.app), not the remote MCP /mcp URL. It must be reachable from the computer that runs the plugin; on Grok Bot that is the cloud Bot computer, so localhost will not work.',
+  },
+  AUTOMEM_API_KEY: {
+    ...CURSOR_LOCAL_VARIABLES.AUTOMEM_API_KEY,
+    description:
+      'Goes with the AutoMem API URL. The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token.' +
+      EXPORT_API_PAIR,
+  },
+} as const;
+
+/** The Remote MCP URL text for `automem-remote`, which has no local server to fall back to. */
+export const CURSOR_REMOTE_ONLY_URL_DESCRIPTION =
+  'Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL.';
+
+export const CURSOR_REMOTE_VARIABLES = {
+  AUTOMEM_MCP_URL: {
+    type: 'string',
+    title: 'Remote MCP URL',
+    description:
+      'Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL. When this is filled it wins, and the API URL and key are not used. Leave empty to run the local MCP server.',
+  },
+  AUTOMEM_MCP_TOKEN: {
+    type: 'string',
+    title: 'Remote MCP token',
+    description:
+      'Leave empty to sign in with OAuth. Fill it only when your bridge has no OAuth sign-in: the AUTOMEM_API_TOKEN set on your AutoMem server, sent to the Remote MCP URL in a header. Never put it in the URL.',
   },
 } as const;

@@ -8,6 +8,7 @@ import { applyCursorSetup } from '../../src/cli/cursor.js';
 import { cursorPluginConnectionPath, installCursorPlugin } from '../../src/cli/cursor-plugin.js';
 import { hasCursorPluginLoader, loadCursorPlugins } from '../helpers/cursor-plugin-loader.js';
 import { HOST_SMOKE_SPECS } from '../helpers/host-specs.js';
+import { CURSOR_PLUGIN_SHAPE } from '../../src/plugin-packages/metadata.js';
 import { fakeMemoryId, startFakeAutoMemApi, StdioMcpClient } from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -420,11 +421,17 @@ describe('Cursor MCP host boundary', () => {
         const servers = loaded.plugins[0].mcpConfig.mcpServers;
         expect(Object.keys(servers)).toEqual(['memory']);
         const server = servers.memory;
+        // Remote MCP URL left blank, so the entry stays on stdio. Only the switching shape has it.
+        expect(server.url).toBe(CURSOR_PLUGIN_SHAPE === 'switching' ? '' : undefined);
         expect(server.command).toBe('npx');
         expect(server.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
         expect(server.env).toEqual({
           AUTOMEM_API_URL: api.url,
           AUTOMEM_API_KEY: 'cursor-plugin-key',
+          AUTOMEM_REQUIRE_API_URL: '1',
+          // Nothing is saved in the form: the two values above are exported.
+          AUTOMEM_FORM_API_URL: '',
+          AUTOMEM_FORM_API_KEY: '',
         });
         // Substitute only the published launcher with this checkout's entry point.
         client = new StdioMcpClient(

@@ -114,6 +114,10 @@ function configureStagedPlugin(
     CLAUDE_PLUGIN_OPTION_api_token: '',
   };
   delete server.envFile;
+  // The bundled entry also carries the bridge transport, which Cursor fills from a saved
+  // form. This is an explicit Local install, so nothing may turn it remote.
+  delete server.url;
+  delete server.headers;
   delete manifest.variables;
   manifest.mcpServers = { ...manifest.mcpServers, memory: server };
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

@@ -27,30 +27,42 @@
       "AUTOMEM_API_URL": {
         "type": "string",
         "title": "AutoMem API URL",
-        "description": "Base URL of your AutoMem REST API (for example https://your-app.railway.app), not the remote MCP /mcp URL. It must be reachable from the computer that runs the plugin; on Grok Bot that is the cloud Bot computer, so localhost will not work.",
-        "minLength": 1
+        "description": "Fill this and the API key to run the local MCP server, or fill Remote MCP URL instead. Base URL of your AutoMem REST API (for example https://your-app.railway.app), not the remote MCP /mcp URL. It must be reachable from the computer that runs the plugin; on Grok Bot that is the cloud Bot computer, so localhost will not work."
       },
       "AUTOMEM_API_KEY": {
         "type": "string",
         "title": "AutoMem API key",
-        "description": "The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token.",
-        "default": ""
+        "description": "Goes with the AutoMem API URL. The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token, or if you filled Remote MCP URL. The saved key belongs to the saved URL: if you export AUTOMEM_API_URL or AUTOMEM_API_KEY, export both."
+      },
+      "AUTOMEM_MCP_URL": {
+        "type": "string",
+        "title": "Remote MCP URL",
+        "description": "Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL. When this is filled it wins, and the API URL and key are not used. Leave empty to run the local MCP server."
+      },
+      "AUTOMEM_MCP_TOKEN": {
+        "type": "string",
+        "title": "Remote MCP token",
+        "description": "Leave empty to sign in with OAuth. Fill it only when your bridge has no OAuth sign-in: the AUTOMEM_API_TOKEN set on your AutoMem server, sent to the Remote MCP URL in a header. Never put it in the URL."
       }
-    },
-    "required": [
-      "AUTOMEM_API_URL"
-    ]
+    }
   },
   "mcpServers": {
     "memory": {
+      "url": "${automem_mcp_url:-}",
+      "headers": {
+        "X-API-Key": "${automem_mcp_token:-}"
+      },
       "command": "npx",
       "args": [
         "-y",
         "@verygoodplugins/mcp-automem@latest"
       ],
       "env": {
-        "AUTOMEM_API_URL": "${AUTOMEM_API_URL}",
-        "AUTOMEM_API_KEY": "${AUTOMEM_API_KEY:-}"
+        "AUTOMEM_API_URL": "${AUTOMEM_API_URL:-}",
+        "AUTOMEM_API_KEY": "${AUTOMEM_API_KEY:-}",
+        "AUTOMEM_REQUIRE_API_URL": "1",
+        "AUTOMEM_FORM_API_URL": "${automem_api_url:-}",
+        "AUTOMEM_FORM_API_KEY": "${automem_api_key:-}"
       },
       "enabledTools": [
         "recall_memory",
