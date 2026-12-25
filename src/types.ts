@@ -65,7 +65,7 @@ export interface AutoMemConfig {
    * describeUnexpandedSettings). Added to connection and auth errors. With
    * refuseCalls, only the health check runs; every other call fails with the note.
    */
-  settingNotes?: { endpoint?: string; apiKey?: string; refuseCalls?: boolean };
+  settingNotes?: { endpoint?: string; key?: string; refuseCalls?: boolean };
 }
 
 export interface MemoryRecord {

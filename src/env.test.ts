@@ -229,7 +229,7 @@ describe('unexpanded ${...} templates', () => {
     const keyNote = (host: Record<string, string>, project: Record<string, string>) => {
       const env: NodeJS.ProcessEnv = { ...project, ...host };
       fillUnexpandedSettings(env, project, host);
-      return describeUnexpandedSettings(env).apiKey;
+      return describeUnexpandedSettings(env).key;
     };
     const url = 'https://project.example';
     const host = { AUTOMEM_API_URL: '${AUTOMEM_API_URL}', AUTOMEM_API_KEY: 'fake-host-key' };
@@ -344,7 +344,7 @@ describe('unexpanded ${...} templates', () => {
     const url = { AUTOMEM_API_URL: 'https://memory.example' };
     const note = describeUnexpandedSettings({ ...url, AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}' });
     expect(note.endpoint).toBeUndefined();
-    expect(note.apiKey).toContain('literal placeholder text');
+    expect(note.key).toContain('literal placeholder text');
     expect(
       describeUnexpandedSettings({
         ...url,
@@ -361,7 +361,7 @@ describe('unexpanded ${...} templates', () => {
       { CLAUDE_PLUGIN_OPTION_API_URL: '', CLAUDE_PLUGIN_OPTION_API_KEY: '${user_config.api_key}' },
     ]) {
       const notes = describeUnexpandedSettings(env);
-      expect(notes.apiKey).toContain('literal placeholder text');
+      expect(notes.key).toContain('literal placeholder text');
       expect(notes.endpoint).toBeUndefined();
       expect(notes.refuseCalls).toBeUndefined();
     }
