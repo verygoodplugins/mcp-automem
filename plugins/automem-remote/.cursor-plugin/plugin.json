@@ -1,0 +1,28 @@
+{
+  "name": "automem-remote",
+  "version": "0.19.3",
+  "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
+  "author": {
+    "name": "Very Good Plugins",
+    "email": "info@verygoodplugins.com",
+    "url": "https://github.com/verygoodplugins"
+  },
+  "homepage": "https://automem.ai",
+  "repository": "https://github.com/verygoodplugins/mcp-automem",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "context",
+    "automem",
+    "mcp",
+    "persistence",
+    "knowledge-graph"
+  ],
+  "displayName": "AutoMem (remote)",
+  "logo": "assets/icon.svg",
+  "mcpServers": {},
+  "hooks": {},
+  "rules": [],
+  "skills": [],
+  "commands": []
+}

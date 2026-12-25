@@ -33,6 +33,11 @@ re-run the installer. Re-running the installer without a key does not clear a
 saved key; `claude plugin uninstall automem@verygoodplugins-mcp-automem`
 removes it.
 
+This plugin runs a local MCP server. If you have a remote MCP bridge (a URL
+ending in `/mcp`) and want to sign in with OAuth, install
+[`automem-remote`](../automem-remote/README.md) instead. Enable only one of the
+two.
+
 ### Requirements
 
 - AutoMem service running (see [main README](../../README.md))
@@ -118,9 +123,11 @@ Cursor-native `sessionStart` hook (`cursor/hooks.json` and
 `cursor/session-start.mjs`) that derives the project slug from the workspace
 folder, and it hides `delete_memory` through `enabledTools`. Claude Code ignores
 those files; Cursor ignores `hooks/hooks.json` because the manifest declares its
-own hooks. The guided installer configures its local copy automatically. If you
-copy this directory by hand into `~/.cursor/plugins/local/automem`, configure
-the connection under Cursor → Customize → Automem → Configure.
+own hooks. Cursor also loads the plugins you enabled in Claude Code, but
+`automem-remote` adds nothing there. The guided installer configures its local
+copy automatically. If you copy this directory by hand into
+`~/.cursor/plugins/local/automem`, configure the connection under Cursor →
+Customize → Automem → Configure.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
 that copy, not of the one in `~/.cursor/plugins/local/automem`. It makes no

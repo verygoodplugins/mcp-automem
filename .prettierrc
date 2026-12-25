@@ -13,7 +13,9 @@
         ".cursor-plugin/marketplace.json",
         ".release-please-manifest.json",
         "plugins/automem/.claude-plugin/plugin.json",
-        "plugins/automem/.cursor-plugin/plugin.json"
+        "plugins/automem/.cursor-plugin/plugin.json",
+        "plugins/automem-remote/.claude-plugin/plugin.json",
+        "plugins/automem-remote/.cursor-plugin/plugin.json"
       ],
       "options": {
         "parser": "json-stringify"

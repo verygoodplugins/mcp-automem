@@ -82,6 +82,26 @@ export const CLAUDE_LOCAL_USER_CONFIG = {
 } as const;
 
 /**
+ * The form for `automem-remote`. Neither field is marked `required`: Claude Code drops the
+ * server without a message when a required one is empty.
+ */
+export const CLAUDE_REMOTE_USER_CONFIG = {
+  mcp_url: {
+    type: 'string',
+    title: 'Remote MCP URL',
+    description:
+      'Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL. After saving, open /mcp and sign in to memory.',
+  },
+  mcp_token: {
+    type: 'string',
+    title: 'Remote MCP token',
+    description:
+      'Leave empty to sign in with OAuth from /mcp. Fill it only for a bridge without OAuth sign-in or a headless install: the AUTOMEM_API_TOKEN set on your AutoMem server, sent in a header. To go back to OAuth, uninstall and reinstall this plugin.',
+    sensitive: true,
+  },
+} as const;
+
+/**
  * An exported variable replaces only its own field. The server then keeps a saved key from an
  * exported URL (misplacedFormKey in src/env.ts), but an exported key alone goes to the saved URL.
  */
