@@ -1252,14 +1252,16 @@ Grok Build (xAI CLI) loads MCP from `~/.grok/config.toml`, then Claude/Cursor co
 ### Install
 
 ```bash
-# Guided installer (detects ~/.grok and offers Grok in the agent list)
-npx @verygoodplugins/mcp-automem@latest install --clients grok \
+# Guided installer, for a service you already run
+npx @verygoodplugins/mcp-automem@latest install --target existing --clients grok \
   --endpoint https://your-automem.example --api-key "$AUTOMEM_API_KEY"
 
 # Or standalone
 npx @verygoodplugins/mcp-automem@latest grok \
   --endpoint https://your-automem.example --api-key "$AUTOMEM_API_KEY"
 ```
+
+`--target existing` tells the guided installer to use the service at `--endpoint`. Without it, a run in a terminal first asks where AutoMem should keep your memories. Without `--clients`, it offers each agent it finds, Grok included when `~/.grok` exists.
 
 This writes:
 

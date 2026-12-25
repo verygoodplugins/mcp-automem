@@ -168,3 +168,37 @@ describe('Remote MCP sidecar docs', () => {
     expect(installation).toContain('See [ChatGPT and Grok](#chatgpt-and-grok).');
   });
 });
+
+describe('guided installer examples', () => {
+  // Commands that run the guided installer, with backslash continuations joined.
+  const guidedInstalls = (markdown: string): string[] =>
+    markdown
+      .replace(/\\\n\s*/g, ' ')
+      .split('\n')
+      .filter((line) => /mcp-automem(?:@latest)? (?:install|setup)\b/.test(line));
+
+  // In a terminal the installer asks where AutoMem should run unless --target says so, and
+  // --endpoint does not answer that question for it: picking the local option there
+  // rejects the URL. An example that passes --endpoint has to name its target.
+  it('names a target whenever an example passes --endpoint', () => {
+    const commands = ['INSTALLATION.md', 'README.md']
+      .flatMap((file) => guidedInstalls(repoFile(file)))
+      .filter((command) => command.includes('--endpoint'));
+
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      expect(command).toMatch(/--target (?:existing|cloud)\b/);
+    }
+  });
+
+  it('points the Grok Build example at an existing service', () => {
+    const guide = repoFile('INSTALLATION.md');
+    const start = guide.indexOf('\n## Grok Build\n');
+    expect(start).toBeGreaterThan(-1);
+    const grokBuild = guide.slice(start, guide.indexOf('\n## ', start + 1));
+
+    expect(guidedInstalls(grokBuild)).toEqual([
+      expect.stringMatching(/install --target existing --clients grok\s+--endpoint \S+ --api-key/),
+    ]);
+  });
+});
