@@ -238,19 +238,21 @@ Every `npx` launch command below uses `@verygoodplugins/mcp-automem@latest`, and
 
 ## Remote MCP via HTTP (Sidecar)
 
-Some clients can't run a local process. Claude on the web and on your phone, ElevenLabs Agents, anything hosted that only speaks MCP over HTTPS. The remote MCP sidecar is a small service that sits next to your AutoMem API and serves the same six tools at `https://<your-mcp-domain>/mcp`. The AutoMem repo calls it the MCP bridge.
+Some clients can't run a local process. Claude on the web and on your phone, ChatGPT, ElevenLabs Agents, anything hosted that only speaks MCP over HTTPS. The remote MCP sidecar is a small service that sits next to your AutoMem API and serves the same six tools at `https://<your-mcp-domain>/mcp`. The AutoMem repo calls it the MCP bridge.
 
 If your client can run `npx`, skip this and use its stdio setup further down. One less service to run.
 
 ### Deploy the remote MCP sidecar
 
-The AutoMem Railway template includes the sidecar, and any Docker host works too. Deployment steps and the long-form troubleshooting live in the AutoMem repo: [Remote MCP guide](https://github.com/verygoodplugins/automem/blob/develop/docs/MCP_SSE.md).
+The AutoMem Railway template includes the sidecar, and any Docker host works too. Deployment steps and the long-form troubleshooting live in the AutoMem repo: [Remote MCP guide](https://github.com/verygoodplugins/automem/blob/main/docs/MCP_SSE.md).
 
 The sidecar needs one variable:
 
 - `AUTOMEM_API_URL` is the URL of your AutoMem API. On Railway, use the internal one, for example `http://memory-service.railway.internal:8001`.
 
 The sidecar service shouldn't carry `AUTOMEM_API_TOKEN`. The Railway template puts it there for you (a reference to the API service's token), so check the sidecar's variables even if you never set one. The current sidecar never reads it, and an older one turns it into an open door (see [Older sidecars](#older-sidecars)).
+
+The token belongs on the AutoMem API, and that's where it gets checked. From v0.17.0 the API answers `503` until `AUTOMEM_API_TOKEN` is set. A v0.16.3 or older API with no token accepts any value, in a header or on the OAuth sign-in page. Update the API along with the sidecar.
 
 Sidecar endpoints:
 
@@ -280,14 +282,37 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<your-mcp-domain>/mcp \
 
 `401` is the right answer. `200` means anyone who has the URL can use your memory, so go to [Older sidecars](#older-sidecars) now.
 
+### Sign in with OAuth
+
+ChatGPT and Grok have nowhere to put a header, so they sign in with OAuth. Claude can use either. OAuth needs a sidecar on AutoMem v0.17.0 or later, and it stays off until you give the sidecar a secret.
+
+1. Generate a secret, 32 characters or more:
+
+   ```bash
+   openssl rand -base64 48
+   ```
+
+2. Set it as `MCP_OAUTH_SECRET` on the sidecar service. Guard it like the API token. Changing it later signs every OAuth client out.
+3. Give the sidecar a public domain, then redeploy it. On Railway it reads its generated domain at startup, so a domain added later needs one more redeploy. With a custom domain, or on any other host, also set `MCP_PUBLIC_URL=https://<your-mcp-domain>`.
+4. Look for `oauth_enabled` in the sidecar's log. `oauth_disabled` means it has the secret but no public address.
+
+When a client connects, it opens a page your own sidecar serves. Choose **Read and write** or **Read only**, paste your AutoMem API token and select **Connect**. The client gets tokens the sidecar issued and never sees the API token.
+
+- **Read only** leaves the client with `recall_memory` and `check_database_health`. To change the choice, remove the connector and sign in again.
+- OAuth covers `/mcp`. The old `/mcp/sse` transport still wants a header.
+- Headers keep working with OAuth on, and the `curl` check above still answers `401`.
+- Rotating `AUTOMEM_API_TOKEN` ends every connection, OAuth ones within the hour. To end just one, see [OAuth sign-in](https://github.com/verygoodplugins/automem/blob/main/docs/MCP_SSE.md#oauth-sign-in) in the Remote MCP guide.
+
 ### Connect a client
 
 #### Claude (web, Desktop, iOS, Android)
 
 1. On claude.ai, open the [Connectors directory](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**.
 2. Enter `https://<your-mcp-domain>/mcp` as the server URL.
-3. For sign-in pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth. OAuth keeps the `Authorization` header for itself.
+3. For sign-in pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth when you're sending a header. OAuth keeps the `Authorization` header for itself.
 4. Ask Claude to recall something from AutoMem, for example "What do you remember about me?", and check that it called `recall_memory`. If [the `curl` check above](#send-the-token-in-a-header) answered `401`, a recall that works proves your token is arriving. A health check doesn't, because `check_database_health` never tests the token.
+
+With [OAuth turned on](#sign-in-with-oauth), Claude can skip the header. Leave the dialog on OAuth and paste your token on the page your sidecar opens.
 
 Add the connector once and it follows your account into Claude Desktop and the mobile apps. Claude won't let you edit a connector's sign-in settings later. To change the token or the URL, remove the connector and add it again. The dialog comes in a few forms and its labels vary. Anthropic's own steps, Team and Enterprise included, are in [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
@@ -310,13 +335,29 @@ If the agent can't use Streamable HTTP, `https://<your-mcp-domain>/mcp/sse` take
 
 Same two values everywhere: the `/mcp` URL and the `Authorization` header. That covers the [GitHub Copilot coding agent](#optional-connect-via-remote-mcp-httpsse-bridge), [Google Antigravity](#optional-use-the-remote-mcp-sidecar-instead), the xAI API's remote MCP tool (its `authorization` parameter, or `headers` for `X-API-Key`), and `mcp-remote` with `--header`.
 
-#### ChatGPT and Grok Bot
+#### ChatGPT and Grok
 
-Not yet. Neither has a field for a request header. ChatGPT offers OAuth or no authentication for a custom MCP server, and Grok Bot signs in with OAuth. There is nowhere safe to put the token.
+Neither has a field for a request header. Both need [OAuth turned on](#sign-in-with-oauth) first.
 
-OAuth sign-in for the sidecar merged as [automem #315](https://github.com/verygoodplugins/automem/pull/315) on 2026-12-24. No tagged release includes it yet, so the `:stable` image and the Railway template don't have it. Once a release does, OAuth stays off until you set a secret on the sidecar ([setup steps](https://github.com/verygoodplugins/automem/blob/develop/docs/MCP_SSE.md#oauth-sign-in)). With it on, both connect to the plain `/mcp` URL and you paste your token once on a sign-in page.
+ChatGPT, on the web:
 
-Until then Grok Bot gets memory from the [AutoMem plugin](#grok-bot), which runs the stdio server on the Bot computer and needs no sidecar. ChatGPT has no supported path.
+1. Open **Plugins**, select the plus button, then **Add custom MCP server**.
+2. Enter the server URL `https://<your-mcp-domain>/mcp`. Nothing goes after `/mcp`.
+3. Set the authentication to **OAuth**.
+4. Read the risk warning, tick the box to continue, and select **Create as a plugin**.
+5. Sign in on the AutoMem page that opens.
+6. Install the plugin ChatGPT creates. Then start a new chat, type `@`, pick the plugin and ask "What do you remember about me?". Check that it called `recall_memory`.
+
+ChatGPT's labels move around, and which plans can add a custom MCP server is OpenAI's call. Their steps are in [Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-connectors).
+
+If ChatGPT connects without sending you to a sign-in page, stop. The sidecar is serving requests that carry no token. Go to [Older sidecars](#older-sidecars).
+
+Grok:
+
+- On grok.com, open **Connectors**, select **New Connector**, then **Custom**. Enter `https://<your-mcp-domain>/mcp` and sign in on the page that opens.
+- In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in.
+
+Grok Bot has a second route that needs no sidecar. The [AutoMem plugin](#grok-bot) runs the stdio server on the Bot computer, and it leaves `delete_memory` out on purpose. The sidecar has no setting in between. **Read and write** includes `delete_memory`, and **Read only** can't store.
 
 ### If your connector URL still has a token in it
 
@@ -327,20 +368,21 @@ Older versions of this guide had you connect with `https://<your-mcp-domain>/mcp
 3. Add the connector again with the plain URL, `https://<your-mcp-domain>/mcp`, and [send the new token in a header](#send-the-token-in-a-header).
 4. Give every other client that uses the token the new value.
 
-A ChatGPT connector can't be moved to a header. Remove it and wait for OAuth.
+A ChatGPT connector can't be moved to a header. Remove it, rotate the token, then connect again [with OAuth](#chatgpt-and-grok).
 
 ### Older sidecars
 
-Header-only auth landed in [automem #312](https://github.com/verygoodplugins/automem/pull/312), merged 2026-12-18. As of 2026-12-24 no tagged release includes it. The newest release is v0.16.3, and that's the image `ghcr.io/verygoodplugins/mcp-automem:stable` points at, the one the Railway template deploys.
+Header-only auth and OAuth shipped in [AutoMem v0.17.0](https://github.com/verygoodplugins/automem/releases/tag/v0.17.0) on 2026-12-24. `ghcr.io/verygoodplugins/mcp-automem:stable`, the image the Railway template deploys, points at it now. A sidecar deployed earlier keeps the old code until it's updated. On Railway, the service's settings show an update when the tag moves.
 
-A v0.16.3 or older sidecar differs in two ways:
+A v0.16.3 or older sidecar differs in three ways:
 
+- It has no OAuth, so ChatGPT and Grok can't sign in.
 - It still accepts a token in the URL. Don't use that. The header works on every version.
-- With `AUTOMEM_API_TOKEN` set on the sidecar service, a request with no token at all is served with that token. **Anyone who finds the URL can read and write your memories.** The Railway template sets that variable on the sidecar, so a sidecar deployed from it is in this state until you remove it.
+- With `AUTOMEM_API_TOKEN` set on the sidecar service, a request with no token at all is served with that token. **Anyone who finds the URL can read and write your memories.** The Railway template sets that variable on the sidecar, so one deployed from it before v0.17.0 is in this state until you update it or remove the variable.
 
-To close it, remove `AUTOMEM_API_TOKEN` from the sidecar service (not from the AutoMem API) and redeploy. Calls that carry a token keep working.
+To close it, update the sidecar. If you can't yet, remove `AUTOMEM_API_TOKEN` from the sidecar service (not from the AutoMem API) and redeploy. Calls that carry a token keep working.
 
-Look at the sidecar's health check path first. It has to be `/health`. On v0.16.3, `/ready` answers `503` once the variable is gone, so Railway marks the new deploy failed and the fix never goes live.
+Before you remove the variable, look at the sidecar's health check path. It has to be `/health`. On v0.16.3, `/ready` answers `503` once the variable is gone, so Railway marks the new deploy failed and the fix never goes live.
 
 Run the `curl` check above after any change. You want `401`.
 
@@ -349,7 +391,8 @@ Run the `curl` check above after any change. You want `401`.
 - `401` on every call means the token isn't arriving in a header. A token in the URL doesn't count.
 - `403 Invalid Host` right after generating a Railway domain goes away when you redeploy the sidecar once. It reads its public domain at startup.
 - `fetch failed` or connection refused usually means the AutoMem API service is missing `PORT=8001`, or `AUTOMEM_API_URL` isn't using Railway's internal DNS (`http://memory-service.railway.internal:8001`). The API's public URL works as a fallback.
-- Still stuck? Read the sidecar's logs (`railway logs --service <your-sidecar-service>`), then the troubleshooting section of the [Remote MCP guide](https://github.com/verygoodplugins/automem/blob/develop/docs/MCP_SSE.md#troubleshooting).
+- ChatGPT or Grok never opens a sign-in page? Look for `oauth_enabled` in the sidecar's log. Without it, OAuth is off or the sidecar is older than v0.17.0. See [Sign in with OAuth](#sign-in-with-oauth).
+- Still stuck? Read the sidecar's logs (`railway logs --service <your-sidecar-service>`), then the troubleshooting section of the [Remote MCP guide](https://github.com/verygoodplugins/automem/blob/main/docs/MCP_SSE.md#troubleshooting).
 
 ### Guided installer
 
@@ -1192,7 +1235,7 @@ If AutoMem is absent from your catalog, ask the Bot to add it as a custom MCP se
 
 > Add AutoMem as a command-based MCP server on your Bot computer using `npx -y @verygoodplugins/mcp-automem@latest`. Ask me for the service URL and API key using the secure configuration/secret form, pass them to the process as `AUTOMEM_API_URL` and `AUTOMEM_API_KEY`, and check database health. Do not ask me to paste the key into chat.
 
-This connects the memory tools; installing the plugin additionally supplies its memory-management skill, rule, and session-start hook. The Bot computer needs Node.js for the command-based server. The remote MCP sidecar is not an option on Grok Bot yet. A remote server there signs in with OAuth and has no field for a request header, and the sidecar's OAuth support is not released. See [ChatGPT and Grok Bot](#chatgpt-and-grok-bot). The REST API URL is not a remote MCP endpoint, and the `/mcp` URL is not a REST API base URL, so don't put the sidecar's URL in the plugin's **AutoMem API URL** field.
+This connects the memory tools; installing the plugin additionally supplies its memory-management skill, rule, and session-start hook. The Bot computer needs Node.js for the command-based server. Grok Bot can also connect to the remote MCP sidecar. A remote server there signs in with OAuth and has no field for a request header, so the sidecar needs OAuth turned on. See [ChatGPT and Grok](#chatgpt-and-grok). The REST API URL is not a remote MCP endpoint, and the `/mcp` URL is not a REST API base URL, so don't put the sidecar's URL in the plugin's **AutoMem API URL** field.
 
 ### Older imported plugins and updates
 
