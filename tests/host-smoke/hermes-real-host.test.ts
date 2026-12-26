@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { applyHermesSetup } from '../../src/cli/hermes.js';
 import { runUninstall } from '../../src/cli/uninstall.js';
+import { startFakeBridge, type FakeBridge } from '../helpers/fake-bridge.js';
 import {
   duplicateCounts,
   hermesPythonPath,
@@ -86,12 +87,17 @@ function configureHermesMcpServerForLocalSource(home: string, fakeApi: FakeAutoM
   fs.writeFileSync(configPath, stringifyYaml(parsed), 'utf8');
 }
 
-async function inspectHermesTools(home: string): Promise<{
+/** With a `recallQuery`, Hermes also runs its recall tool once, as for a call of the model. */
+async function inspectHermesTools(
+  home: string,
+  recallQuery?: string
+): Promise<{
   discovered: string[];
   openaiNames: string[];
   anthropicOAuthNames: string[];
   providerNames: string[];
   providerTools: string[];
+  recalled: string | null;
 }> {
   if (!HERMES_PYTHON) {
     throw new Error('Hermes Python is not available');
@@ -107,6 +113,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 from tools.mcp_tool import discover_mcp_tools, shutdown_mcp_servers
 from hermes_cli.prompt_size import _build_inspection_agent
 from agent.anthropic_adapter import build_anthropic_kwargs
+from model_tools import handle_function_call
 
 logging.disable(logging.CRITICAL)
 load_hermes_dotenv(hermes_home=os.environ.get("HERMES_HOME"))
@@ -133,12 +140,15 @@ try:
     if manager:
         providers = [provider.name for provider in manager.providers]
         provider_tools = [schema.get("name") for schema in manager.get_all_tool_schemas()]
+    query = os.environ.get("RECALL_QUERY")
+    recalled = handle_function_call("mcp_automem_recall_memory", {"query": query}) if query else None
     print(json.dumps({
         "discovered": discovered,
         "openaiNames": openai_names,
         "anthropicOAuthNames": [tool.get("name") for tool in kwargs.get("tools", [])],
         "providerNames": providers,
         "providerTools": provider_tools,
+        "recalled": recalled,
     }))
 finally:
     if agent:
@@ -153,7 +163,7 @@ finally:
 `;
 
   const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
-    env: { HERMES_IGNORE_RULES: 'true' },
+    env: { HERMES_IGNORE_RULES: 'true', ...(recallQuery ? { RECALL_QUERY: recallQuery } : {}) },
   });
   const lastJsonLine = stdout
     .trim()
@@ -543,6 +553,61 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
     },
     45_000
   );
+
+  describe('with an MCP bridge', () => {
+    let bridge: FakeBridge;
+    beforeEach(async () => {
+      bridge = await startFakeBridge();
+    });
+    afterEach(() => bridge.close());
+
+    it('uses the bridge with the token from .env, and sends the REST key only to the API', async () => {
+      const query = 'host smoke bridge recall';
+      await applyHermesSetup({
+        mode: 'both',
+        connection: {
+          transport: 'remote',
+          auth: 'header',
+          mcpUrl: bridge.mcpUrl,
+          token: bridge.token,
+        },
+        targetDir: tmpDir,
+        endpoint: fakeApi.url,
+        apiKey: 'fake-rest-key',
+        projectName: 'host-smoke',
+        quiet: true,
+      });
+
+      const inspection = await inspectHermesTools(tmpDir, query);
+      const automem = (names: string[]) => names.filter((name) => name.includes('automem')).sort();
+      // The bridge also offers delete_memory, which our entry leaves out.
+      expect(automem(inspection.openaiNames)).toEqual(EXPECTED_MCP_TOOLS);
+      expect(automem(inspection.anthropicOAuthNames)).toEqual(EXPECTED_MCP_TOOLS);
+      expect(duplicateCounts(inspection.openaiNames)).toEqual({});
+      expect(inspection.providerNames).toEqual(['automem']);
+
+      expect(inspection.recalled).toContain('Fake answer from recall_memory');
+      expect(bridge.requests.map(({ body }) => body)).toContainEqual(
+        expect.objectContaining({
+          method: 'tools/call',
+          params: expect.objectContaining({ name: 'recall_memory', arguments: { query } }),
+        })
+      );
+
+      // The provider recalls from the API in the same setup.
+      const turn = await inspectHermesOfflineTurn(tmpDir);
+      expect(turn.memoryContext).toContain('remembered host smoke detail');
+      expect(JSON.stringify(fakeApi.requests)).toContain('fake-rest-key');
+      expect(JSON.stringify(fakeApi.requests)).not.toContain(bridge.token);
+
+      const toMcp = bridge.requests.filter((request) => request.path === '/mcp');
+      expect(new Set(toMcp.map(({ headers }) => headers['x-api-key']))).toEqual(
+        new Set([bridge.token])
+      );
+      expect(bridge.requests.map((request) => request.path).join()).not.toContain(bridge.token);
+      expect(JSON.stringify(bridge.requests)).not.toContain('fake-rest-key');
+    }, 60_000);
+  });
 
   it('provider contract recalls, honors disabled tools, and keeps auto-capture off by default', async () => {
     await applyHermesSetup({

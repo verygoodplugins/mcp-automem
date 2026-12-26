@@ -16,6 +16,7 @@ import {
   backupPath,
   copyConfigBackup,
   mergeEnvContent,
+  readEndpointFrom,
   removeEnvContentKeys,
   readSavedApi,
   resolveLocalApi,
@@ -260,6 +261,28 @@ function connectHermesToBridge(
   if (tokenLine.remove) writeOwnedEntry(paths.home, record, options);
 }
 
+/**
+ * What a new key from `--api-key` changes in `.env` when the run keeps the remote entry and
+ * the mode. The key belongs to the API URL that the provider has: an exported one counts
+ * only when none is saved. Stops when nothing would use the key.
+ */
+function planProviderKey(
+  paths: ReturnType<typeof resolveHermesPaths>,
+  apiKey: string,
+  mode: HermesInstallMode
+): Record<string, string | undefined> {
+  if (mode === 'mcp') {
+    throw new Error(
+      'Nothing would use the key from --api-key: Hermes keeps its remote MCP server, and mode mcp has no memory provider. ' +
+        'Nothing was changed. Leave the key out, add --mode both to set up the provider too, or add --endpoint YOUR_API_URL to use a local server instead.'
+    );
+  }
+  if (readExistingHermesCredentials(paths).endpoint) return { AUTOMEM_API_KEY: apiKey };
+  const endpoint = readEndpointFrom(process.env);
+  if (!endpoint) throw unknownApiError('The Hermes memory provider');
+  return { AUTOMEM_API_URL: endpoint, AUTOMEM_API_KEY: apiKey };
+}
+
 /** The REST endpoint and key, for the local server and the provider. */
 function resolveRestApi(
   cliOptions: HermesSetupOptions,
@@ -325,6 +348,11 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
       : undefined;
   const mode = cliOptions.mode ?? (kept ? setUp : 'mcp');
   const onlyRefreshes = kept !== undefined && cliOptions.mode === undefined;
+  const givenKey = cliOptions.apiKey?.trim();
+  const providerKey =
+    givenKey && kept && (onlyRefreshes || mode === 'mcp')
+      ? planProviderKey(paths, givenKey, mode)
+      : undefined;
   const rulesPath = cliOptions.rulesPath ?? paths.agentsPath;
 
   log(`\n🔧 Setting up Hermes AutoMem for: ${projectName}`, cliOptions.quiet);
@@ -444,6 +472,8 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     installHermesProviderFiles(paths, cliOptions);
     if (setsProvider) {
       enableHermesProvider(paths, endpoint, apiKey, mode === 'provider', cliOptions);
+    } else if (providerKey) {
+      updateHermesEnvFile(path.join(paths.home, '.env'), { set: providerKey }, cliOptions);
     }
   }
   connect(cliOptions);

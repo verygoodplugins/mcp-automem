@@ -239,6 +239,14 @@ const ROWS: Array<[string, () => HostRow]> = [
   ['copilot', copilotRow],
 ];
 
+/**
+ * Codex reads the token from our file with a POSIX shell command. On Windows its entry names
+ * AUTOMEM_MCP_TOKEN instead, which the user exports, and there is no file of ours.
+ */
+const codexHasTokenFile = process.platform !== 'win32';
+const codexWithTokenFile = codexHasTokenFile ? (['codex'] as const) : [];
+const exportToken = { stepsToDo: [expect.stringContaining('Export AUTOMEM_MCP_TOKEN')] };
+
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-mode-switch-'));
   project = path.join(root, 'project');
@@ -265,7 +273,10 @@ describe.each(ROWS)('%s', (name, makeHost) => {
   it('switches modes without duplicates or leftovers', async () => {
     host.seedForeign();
     for (const connection of [LOCAL, HEADER, OAUTH, HEADER, LOCAL]) {
-      expect(await host.apply(connection)).toEqual({ stepsToDo: [] });
+      const userKeepsToken = name === 'codex' && !codexHasTokenFile && connection === HEADER;
+      expect(await host.apply(connection)).toEqual(
+        userKeepsToken ? exportToken : { stepsToDo: [] }
+      );
       expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
       expect(host.entries().other).toEqual({ command: 'other' });
       expect(host.entries()[host.serverName]).toHaveProperty(
@@ -273,7 +284,8 @@ describe.each(ROWS)('%s', (name, makeHost) => {
       );
       for (const secret of ['fake-rest-key', 'fake-bridge-token']) {
         const live = liveFilesContaining(root, secret);
-        if (JSON.stringify(connection).includes(secret)) expect(live).not.toEqual([]);
+        if (JSON.stringify(connection).includes(secret) && !userKeepsToken)
+          expect(live).not.toEqual([]);
         else expect(live).toEqual([]);
         expect(backupsContaining(root, secret).filter((file) => !isOwnerOnly(file))).toEqual([]);
       }
@@ -897,6 +909,52 @@ describe('hermes in mode both with a bridge', () => {
     expect(provider()).toEqual({ provider: 'automem' });
   });
 
+  it('gives the provider the key that is passed, and changes nothing else', async () => {
+    const envFile = path.join(host.home, '.env');
+    const saved = () => parseDotenv(fs.readFileSync(envFile, 'utf8'));
+    const config = fs.readFileSync(path.join(host.home, 'config.yaml'), 'utf8');
+    const before = { files: snapshot(root), env: saved() };
+    // The saved key is for the saved URL, so an exported one does not move the new key.
+    vi.stubEnv('AUTOMEM_API_URL', 'https://env.example');
+    await host.command?.('--api-key', 'fake-new-key', '--dry-run');
+    expect(snapshot(root)).toEqual(before.files);
+
+    await host.command?.('--api-key', 'fake-new-key');
+    expect(saved()).toEqual({ ...before.env, AUTOMEM_API_KEY: 'fake-new-key' });
+    expect(fs.readFileSync(path.join(host.home, 'config.yaml'), 'utf8')).toBe(config);
+    expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+    expect(said()).not.toContain('fake-new-key');
+  });
+
+  it('stops for a key that has no saved API URL to go with', async () => {
+    write(path.join(host.home, '.env'), 'AUTOMEM_MCP_TOKEN=fake-bridge-token\n');
+    const before = snapshot(root);
+    await expect(host.command?.('--api-key', 'fake-new-key')).rejects.toThrow(
+      'Set AUTOMEM_API_URL and AUTOMEM_API_KEY'
+    );
+    expect(snapshot(root)).toEqual(before);
+    vi.stubEnv('AUTOMEM_API_URL', 'https://env.example');
+    await host.command?.('--api-key', 'fake-new-key');
+    expect(parseDotenv(fs.readFileSync(path.join(host.home, '.env'), 'utf8'))).toEqual({
+      AUTOMEM_MCP_TOKEN: 'fake-bridge-token',
+      AUTOMEM_API_URL: 'https://env.example',
+      AUTOMEM_API_KEY: 'fake-new-key',
+    });
+  });
+
+  it('stops for a key that nothing would use', async () => {
+    const refused = async (...args: string[]) => {
+      const before = snapshot(root);
+      await expect(host.command?.('--api-key', 'fake-new-key', ...args)).rejects.toThrow(
+        /^Nothing would use the key from --api-key/
+      );
+      expect(snapshot(root)).toEqual(before);
+    };
+    await refused('--mode', 'mcp');
+    await host.command?.('--mode', 'mcp');
+    await refused();
+  });
+
   it('still changes to the mode that is given', async () => {
     await host.command?.('--mode', 'mcp');
     expect(host.entries()[host.serverName]).toHaveProperty('url', URL);
@@ -1442,7 +1500,7 @@ it('--clean-all names the backup of the Claude Desktop config', async () => {
 
 it.each([
   // By its private file, and by the name that an early Hermes setup used.
-  ['codex', codexRow, HEADER, 'mine'],
+  ...codexWithTokenFile.map((name) => [name, codexRow, HEADER, 'mine'] as const),
   ['grok', grokRow, HEADER, 'mine'],
   ['hermes', hermesRow, LOCAL, 'memory'],
 ] as const)(
@@ -1539,7 +1597,7 @@ it.each([
 );
 
 it.each([
-  ['codex', codexRow],
+  ...codexWithTokenFile.map((name) => [name, codexRow] as const),
   ['grok', grokRow],
 ] as const)('%s can replace a renamed entry with its own token file', async (_name, make) => {
   const host = make();
@@ -1553,6 +1611,57 @@ it.each([
   expect(said).not.toContain('remove that entry');
   await paste(said);
   expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+});
+
+describe('codex on Windows, where the user exports the bridge token', () => {
+  let host: HostRow;
+  const runCommand = vi.fn(() => ({ code: 0, stdout: '  http_headers_helper: x', stderr: '' }));
+  const byEnvironment = { url: URL, enabled: true, bearer_token_env_var: 'AUTOMEM_MCP_TOKEN' };
+  const connectWithToken = () =>
+    applyCodexSetup({
+      connection: HEADER,
+      quiet,
+      rulesPath: path.join(project, 'AGENTS.md'),
+      runCommand,
+    });
+  beforeEach(async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    runCommand.mockClear();
+    host = codexRow();
+    host.seedForeign();
+    expect(await connectWithToken()).toEqual(exportToken);
+  });
+
+  it('writes the name of the variable, and the token to no file', async () => {
+    expect(host.entries()[host.serverName]).toEqual(byEnvironment);
+    expect(fs.readdirSync(path.join(host.home, 'automem'))).toEqual(['mcp-entry.json']);
+    // A Codex that can read the file changes nothing, so it is not asked.
+    expect(runCommand).not.toHaveBeenCalled();
+    const before = snapshot(root);
+    await connectWithToken();
+    expect(snapshot(root)).toEqual(before);
+    for (const connection of [OAUTH, HEADER, LOCAL, HEADER]) {
+      await host.apply(connection);
+      expect(liveFilesContaining(root, 'fake-bridge-token')).toEqual([]);
+      const entry = host.entries()[host.serverName] as Record<string, unknown>;
+      expect('bearer_token_env_var' in entry).toBe(connection === HEADER);
+    }
+    await host.uninstall();
+    expect(Object.keys(host.entries())).toEqual(['other']);
+    expect(fs.existsSync(path.join(host.home, 'automem'))).toBe(false);
+    expect(backupsContaining(root, 'fake-bridge-token')).toEqual([]);
+  });
+
+  it('cannot prove that a renamed entry is its own, and says to remove it', async () => {
+    renameEntry(host, 'mine');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await host.command?.();
+    expect(error.mock.calls.join()).toContain('Kept the MCP bridge connection "mine"');
+    expect(error.mock.calls.join()).toContain('remove that entry');
+    const before = snapshot(root);
+    await expect(connectWithToken()).rejects.toThrow('Refusing to add a second AutoMem server');
+    expect(snapshot(root)).toEqual(before);
+  });
 });
 
 it('hermes in provider mode does not say that it removed a server that it left', async () => {

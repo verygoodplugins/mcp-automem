@@ -180,7 +180,7 @@ you can delete it.
 **Running a host command again:** `codex`, `grok`, `cursor`, `hermes` and `copilot`
 without `--endpoint` keep a connection to an MCP bridge, or a remote server that you wrote
 yourself, and refresh only the rules and hooks. They print the command that switches to a
-local server. `hermes` then keeps its mode and the saved API URL and key as well. `claude-code` never writes a server, so it keeps one in any case, and it does not
+local server. `hermes` then keeps its mode and the saved API URL and key as well. If you pass `--api-key`, its memory provider gets the new key for the saved URL, and without a provider the command stops, because nothing would use the key. `claude-code` never writes a server, so it keeps one in any case, and it does not
 pre-approve `delete_memory` for a bridge. `hermes --transport stdio` and
 `copilot --transport stdio` also switch, and `hermes --mode provider` removes a bridge
 connection that the installer made, because that mode has no MCP server. It says so.
