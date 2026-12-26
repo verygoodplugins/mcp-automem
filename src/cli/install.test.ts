@@ -44,7 +44,9 @@ import {
   fitToColumns,
   LOCAL_SERVER_WAIT_MS,
   writeProjectEnv,
+  type ResolvedInstallOptions,
 } from './install.js';
+import type { ClientConnections } from './client-connections.js';
 import { API_KEY_PROMPT_CAPTION } from './cloud/installer-bridge.js';
 import { waitForDocker, type ApiContainerProbe, type DockerStatus } from './local-docker.js';
 
@@ -995,6 +997,74 @@ describe('guided install helpers', () => {
       parseInstallArgs(['--cursor-mode', 'plugin'], { AUTOMEM_CURSOR_MODE: 'files' }).cursorMode
     ).toBe('plugin');
     expect(() => parseInstallArgs(['--cursor-mode', 'nope'])).toThrow(/invalid Cursor mode/i);
+  });
+
+  describe('plan with an MCP bridge', () => {
+    const [homeDir, cwd, mcpUrl] = ['/Users/tester', '/repo/project', 'https://b.example/mcp'];
+    const planFor = (connections: ClientConnections | 'pending', claude = true) =>
+      buildInstallPlan({
+        options: {
+          target: connections === 'pending' ? 'local' : 'existing',
+          clients: ['codex', 'claude-code', 'cursor', 'hermes', 'openclaw'],
+          hermesMode: 'mcp',
+          claudeCodeMode: 'plugin',
+          cursorMode: 'plugin',
+          mcpUrl,
+          mcpUrlFromFlag: true,
+          dryRun: true,
+          yes: false,
+        } as ResolvedInstallOptions,
+        environment: detectInstallEnvironment({
+          homeDir,
+          cwd,
+          env: {},
+          commandExists: (command) => claude || command !== 'claude',
+          pathExists: () => true,
+        }),
+        connections,
+      });
+    const header = {
+      transport: 'remote',
+      auth: 'header',
+      mcpUrl,
+      token: 'fake-bridge-token',
+    } as const;
+    const connections = (needsRest: boolean): ClientConnections => ({
+      remote: new Map(
+        (['codex', 'claude-code', 'cursor', 'hermes'] as const).map((c) => [c, header])
+      ),
+      notes: [],
+      needsRest,
+    });
+
+    it('names each connection and the files of a remote one, but no token', () => {
+      const plan = planFor(connections(true));
+      const pathsOf = (client: string) =>
+        plan.actions.find((action) => action.client === client)?.paths.map((p) => p.slice(1));
+      expect(pathsOf('codex')).toContain('Users/tester/.codex/automem');
+      expect(pathsOf('codex')).not.toContain('Users/tester/.codex/automem/connection.json');
+      expect(pathsOf('hermes')).toContain('Users/tester/.hermes/.env');
+      expect(pathsOf('cursor')).toHaveLength(1);
+      const text = renderInstallPlan(plan);
+      expect(text).toContain(`connection: MCP bridge at ${mcpUrl}, with your token`);
+      expect(text).toContain('connection: local MCP server, with the AutoMem API');
+      expect(text).toContain('Write AutoMem environment');
+      expect(text).not.toContain('fake-bridge-token');
+      expect(renderInstallPlan(planFor(connections(true), false))).toContain(
+        '/plugin install automem-remote@'
+      );
+    });
+
+    it('leaves the API and the .env out when no tool uses them', () => {
+      const plan = planFor(connections(false));
+      expect(plan.actions.map((action) => action.kind)).not.toContain('write-env');
+      expect(renderInstallPlan(plan)).not.toMatch(/endpoint +not set|api key/);
+    });
+
+    it('says so when the choice waits for the server', () => {
+      const text = renderInstallPlan(planFor('pending'));
+      expect(text.match(/connection: chosen after the deployment is checked/g)).toHaveLength(4);
+    });
   });
 
   describe('Cursor plugin mode plan', () => {
