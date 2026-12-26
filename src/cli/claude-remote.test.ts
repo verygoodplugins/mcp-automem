@@ -7,6 +7,7 @@ import { isOwnerOnly, liveFilesContaining, snapshot } from '../../tests/helpers/
 import {
   CLAUDE_CODE_REMOTE_PLUGIN_REF as REMOTE,
   claudeProjectSteps,
+  findDoubledUserServers,
   hasClaudeAiConnector,
   installClaudeCodeRemotePlugin,
   removeClaudeUserServer,
@@ -15,6 +16,7 @@ import {
 } from './claude-remote.js';
 import type { PluginCommandResult, RemoteConnection } from './connection.js';
 import type { InstallError } from './install-error.js';
+import { runUninstall } from './uninstall.js';
 
 const LOCAL = 'automem@verygoodplugins-mcp-automem';
 const mcpUrl = 'https://b.example/mcp';
@@ -591,6 +593,32 @@ describe('setClaudeUserServer', () => {
     expect(fs.existsSync(automemFolder())).toBe(false);
   });
 
+  it('says how to get past a damaged record and changes nothing', async () => {
+    set(header);
+    fs.writeFileSync(record(), '{"owner":');
+    const before = snapshot(homeDir);
+    calls = [];
+    expect(() => set(oauth)).toThrow(
+      /is damaged.*"memory".*delete mcp-entry\.json and mcp-headers\.json in/
+    );
+    expect(calls).toEqual([]);
+    expect(snapshot(homeDir)).toEqual(before);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const projectDir = path.join(homeDir, '.claude');
+    await runUninstall({
+      platform: 'claude-code',
+      projectDir,
+      runCommand,
+      dryRun: true,
+      yes: true,
+      quiet: true,
+    });
+    expect(warn).not.toHaveBeenCalled(); // The entry reads our token file, so it is ours.
+    expect(snapshot(homeDir)).toEqual(before);
+  });
+
   it('leaves an entry that is right alone, but renews the token', () => {
     set(header);
     calls = [];
@@ -650,6 +678,286 @@ describe('setClaudeUserServer', () => {
     expect(set(header, true)).toMatchObject({ stepsToDo: [] });
     expect(snapshot(homeDir)).toEqual(before);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('leaving the remote plugin beside a server of the user', () => {
+  const mine = { type: 'http', url: `${mcpUrl}?api_token=fake-user-token` };
+  const elsewhere = { type: 'http', url: 'https://b.example/other/mcp' };
+  const other: RemoteConnection = { ...oauth, mcpUrl: 'https://new.example/mcp' };
+  const said = () => {
+    const spies = (['log', 'warn', 'error'] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {})
+    );
+    return () => spies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
+  };
+  const uninstall = (options: object = {}) =>
+    runUninstall({ platform: 'claude-code', yes: true, runCommand, ...options });
+  const withPlugin = (servers: Record<string, unknown>) => {
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    plugins = { [REMOTE]: { enabled: true, options: { mcp_url: mcpUrl } } };
+    recordPlugins();
+    writeServers(servers);
+    const allow = ['mcp__plugin_automem-remote_memory__recall_memory'];
+    const settings = path.join(homeDir, '.claude', 'settings.json');
+    fs.writeFileSync(settings, JSON.stringify({ permissions: { allow } }));
+  };
+
+  it('stops before any change when a new setup would come beside it', async () => {
+    withPlugin({ mine });
+    const before = snapshot(homeDir);
+    const refusal =
+      /^Refusing to add a second AutoMem server: .* already has one, "mine".*may hold a working token/;
+    const doubled = () => findDoubledUserServers({ homeDir, name: '', runCommand });
+    expect(doubled).toThrow(refusal);
+    await expect(install(other)).rejects.toThrow(refusal);
+    expect(() => set(other)).toThrow(refusal);
+    expect(snapshot(homeDir)).toEqual(before);
+    expect(new Set(verbs())).toEqual(new Set(['read']));
+
+    // Without the claude command the address is in the settings of Claude Code.
+    broken.read = { code: 127 };
+    expect(doubled).not.toThrow();
+    const pluginConfigs = { [REMOTE]: { options: { mcp_url: mcpUrl } } };
+    fs.writeFileSync(
+      path.join(homeDir, '.claude', 'settings.json'),
+      JSON.stringify({ pluginConfigs })
+    );
+    expect(doubled).toThrow(refusal);
+  });
+
+  it('leaves it on uninstall, and says so also with --quiet', async () => {
+    withPlugin({ mine, elsewhere });
+    const before = snapshot(homeDir);
+    const text = said();
+    await uninstall({ dryRun: true, quiet: true });
+    expect(text()).toContain('"mine" would be left in');
+    expect(snapshot(homeDir)).toEqual(before);
+    await uninstall();
+    expect(text()).toContain('the MCP server "mine" was left in');
+    expect(text()).toContain('may hold a working token');
+    expect(text()).not.toMatch(/elsewhere|fake-|configuration removed|Uninstall complete/);
+    expect(readServers()).toEqual({ mine, elsewhere });
+    expect(Object.keys(plugins)).toEqual([]);
+
+    withPlugin({ elsewhere });
+    const clean = said();
+    vi.mocked(console.log).mockClear();
+    vi.mocked(console.warn).mockClear();
+    await uninstall();
+    expect(clean()).toContain('Uninstall complete');
+    expect(clean()).not.toContain('elsewhere');
+  });
+
+  it('claims nothing when the saved address cannot be read', async () => {
+    withPlugin({ mine });
+    broken.read = { stdout: 'prose' };
+    const text = said();
+    await uninstall({ quiet: true });
+    expect(text()).toMatch(/could not be read, so AutoMem cannot tell .* Look at "mine" in/);
+    await uninstall();
+    withPlugin({ mine });
+    const { stepsToDo } = settleLocalClaudePlugin({ ready: true, homeDir, runCommand });
+    expect(stepsToDo).toEqual([expect.stringContaining('Look at "mine" in')]);
+    withPlugin({ mine });
+    expect(set(other).stepsToDo).toEqual([expect.stringContaining('Look at "mine" in')]);
+    expect(text()).not.toContain('fake-');
+
+    // With no remote server to compare, there is nothing to say.
+    withPlugin({});
+    expect(settleLocalClaudePlugin({ ready: true, homeDir, runCommand }).stepsToDo).toEqual([]);
+  });
+
+  it('names an entry of the installer once', async () => {
+    withPlugin({});
+    set(oauth);
+    plugins[REMOTE] = { enabled: true, options: { mcp_url: mcpUrl } };
+    recordPlugins();
+    writeServers({ ...readServers(), mine });
+    const text = said();
+    await uninstall();
+    expect(text().split('"mine" was left in')).toHaveLength(2);
+    expect(readServers()).toEqual({ mine });
+  });
+});
+
+describe('leaving settings mode', () => {
+  it('says where Claude Code keeps copies of a key that went with the server', async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const copies = path.join(homeDir, '.claude', 'backups');
+    /** The entry the installer wrote, to which the user added a header. */
+    const keyed = () => {
+      set(oauth);
+      const headers = { 'x-api-key': 'fake-old-token' };
+      writeServers({ memory: { type: 'http', url: mcpUrl, headers } });
+    };
+    keyed();
+    expect((await install(oauth)).notes!.join()).toContain(copies);
+
+    keyed();
+    const settled = settleLocalClaudePlugin({ ready: true, homeDir, runCommand });
+    expect(settled.notes!.join()).toContain(copies);
+
+    keyed();
+    const options = { platform: 'claude-code', yes: true, quiet: true, runCommand } as const;
+    expect(await runUninstall({ ...options, dryRun: true })).toBe(true);
+    expect(error.mock.calls.join()).not.toContain(copies);
+    expect(await runUninstall(options)).toBe(true);
+    expect(error.mock.calls.join()).toContain(copies);
+    expect(error.mock.calls.join()).not.toContain('fake-old-token');
+  });
+
+  it('goes with an install of either plugin', async () => {
+    set(header);
+    expect(await install(oauth)).toMatchObject({ stepsToDo: [] });
+    expect(readServers()).toEqual({});
+    expect(fs.existsSync(automemFolder())).toBe(false);
+
+    set(header);
+    const config = 'api_url=https://api.example';
+    runCommand('claude', ['plugin', 'install', LOCAL, '--scope', 'user', '--config', config]);
+    expect(settleLocalClaudePlugin({ ready: true, homeDir, runCommand })).toEqual({
+      stepsToDo: [],
+      notes: [],
+    });
+    expect(readServers()).toEqual({});
+    expect(enabled()).toEqual([LOCAL]);
+  });
+
+  it('goes with a ready local plugin even when the plugin list cannot be read', () => {
+    set(header);
+    broken.list = { stdout: 'prose' };
+    expect(settleLocalClaudePlugin({ ready: true, homeDir, runCommand }).stepsToDo).toEqual([]);
+    expect(readServers()).toEqual({});
+  });
+
+  it('stops at a server added by hand that the remote plugin would double', async () => {
+    writeServers({ memory: local });
+    const before = snapshot(homeDir);
+    await expect(install(oauth)).rejects.toThrow(/^Refusing to add a second.*"memory"/);
+    expect(calls).toEqual([]);
+    expect(snapshot(homeDir)).toEqual(before);
+  });
+
+  it('keeps the server when the remote plugin could not be confirmed', async () => {
+    set(header);
+    broken.save = { code: 1 };
+    expect((await install(header)).stepsToDo).toHaveLength(1);
+    expect(readServers()).toHaveProperty('memory');
+    expect(enabled()).toEqual([]);
+  });
+
+  it('runs nothing without a record, and keeps a server changed by hand but not the token', () => {
+    writeServers({ memory: local });
+    expect(remove()).toMatchObject({ stepsToDo: [] });
+    writeServers({});
+    set(header);
+    calls = [];
+    writeServers({ memory: { type: 'http', url: 'https://other.example/mcp' } });
+    expect(remove()).toEqual({ stepsToDo: [], removed: [], keptEntry: true, others: [] });
+    expect(readServers()).toHaveProperty('memory');
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(automemFolder())).toBe(false);
+  });
+
+  it('removes an entry that reads the token file, whatever its URL is now', () => {
+    set(header);
+    const { memory } = readServers();
+    writeServers({ renamed: { ...(memory as object), url: 'https://other.example/mcp' } });
+    expect(remove()).toMatchObject({ stepsToDo: [], removed: ['renamed'] });
+    expect(readServers()).toEqual({});
+  });
+
+  it.each([
+    ['with a token', { headers: { 'X-API-Key': 'fake-user-token' } }, true],
+    ['with a variable', { headers: { 'X-API-Key': '${MY_TOKEN}' } }, false],
+    ['without a header', {}, false],
+    ['with a query', { url: `${mcpUrl}?api_token=fake-user-token` }, true],
+  ])('leaves another entry for the same bridge and names it: %s', async (_case, extra, holds) => {
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const settings = path.join(homeDir, '.claude', 'settings.json');
+    set(header);
+    const mine = { type: 'http', url: mcpUrl, ...extra };
+    writeServers({ ...readServers(), mine });
+    fs.writeFileSync(
+      settings,
+      JSON.stringify({ permissions: { allow: ['mcp__memory__recall_memory'] } })
+    );
+    const before = snapshot(homeDir);
+    const uninstall = (options: object) =>
+      runUninstall({ platform: 'claude-code', yes: true, runCommand, ...options });
+    await uninstall({ dryRun: true, quiet: true });
+    expect(warned.mock.calls.flat().join()).toContain('"mine" would be left in');
+    expect(snapshot(homeDir)).toEqual(before);
+    warned.mockClear();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await uninstall({});
+    expect(readServers()).toEqual({ mine });
+    const warnings = warned.mock.calls.flat() as string[];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the MCP server "mine" was left in');
+    expect(/may (still )?hold a working token/.test(warnings[0])).toBe(holds);
+    const text = [...said.mock.calls.flat(), ...warnings].join('\n');
+    expect(text).toContain('hooks and permission rules removed');
+    expect(text).not.toMatch(/configuration removed|Uninstall complete|fake-/);
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([]);
+  });
+
+  it('takes an entry with the token file under a new name, and leaves the one that is there now', () => {
+    set(header);
+    const { memory } = readServers();
+    const changed = { type: 'http', url: 'https://other.example/mcp' };
+    writeServers({ renamed: memory, memory: changed });
+    expect(remove()).toMatchObject({ removed: ['renamed'], keptEntry: true, others: [] });
+    expect(readServers()).toEqual({ memory: changed });
+  });
+
+  it('uninstall removes it, or says how and keeps the record when claude is missing', async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const uninstall = (runner: typeof runCommand, dryRun = false) =>
+      runUninstall({ platform: 'claude-code', yes: true, dryRun, runCommand: runner });
+    writeServers({ other });
+    set(header);
+
+    const before = snapshot(homeDir);
+    expect(await uninstall(runCommand, true)).toBe(true);
+    expect(snapshot(homeDir)).toEqual(before);
+    log.mockClear();
+
+    expect(await uninstall(() => no(''))).toBe(false);
+    expect(warn.mock.calls.join('\n')).toContain('claude mcp remove memory --scope user');
+    expect(log.mock.calls.join('\n')).not.toMatch(/Removed|complete/);
+    expect(fs.existsSync(path.join(automemFolder(), 'mcp-entry.json'))).toBe(true);
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([]);
+
+    expect(await uninstall(runCommand)).toBe(true);
+    expect(readServers()).toEqual({ other });
+    expect(fs.existsSync(automemFolder())).toBe(false);
+  });
+
+  it('uninstall removes the remote plugin, and fails when it cannot', async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const uninstall = (runner: typeof runCommand, dryRun = false) =>
+      runUninstall({
+        platform: 'claude-code',
+        yes: true,
+        quiet: true,
+        dryRun,
+        runCommand: runner,
+      });
+    await install(header);
+    calls = [];
+    expect(await uninstall(runCommand, true)).toBe(true);
+    expect(calls).toEqual([]);
+    expect(await uninstall(() => no(''))).toBe(false);
+    expect(warn.mock.calls.join()).toContain(`claude plugin uninstall ${REMOTE}`);
+    expect(await uninstall(runCommand)).toBe(true);
+    expect(Object.keys(plugins)).toEqual([LOCAL]);
   });
 });
 
