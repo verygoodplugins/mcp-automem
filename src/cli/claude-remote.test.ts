@@ -1,11 +1,16 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isOwnerOnly, liveFilesContaining, snapshot } from '../../tests/helpers/file-scan.js';
 import {
   CLAUDE_CODE_REMOTE_PLUGIN_REF as REMOTE,
+  claudeProjectSteps,
   hasClaudeAiConnector,
   installClaudeCodeRemotePlugin,
+  removeClaudeUserServer,
+  setClaudeUserServer,
   settleLocalClaudePlugin,
 } from './claude-remote.js';
 import type { PluginCommandResult, RemoteConnection } from './connection.js';
@@ -274,6 +279,38 @@ describe('installClaudeCodeRemotePlugin', () => {
     expect(enabled()).toEqual([LOCAL]);
   });
 
+  it('says what is still in use after a failure, and only that', async () => {
+    const inUse = 'was set up before stays in use';
+    const gone = 'The earlier one is gone: it was removed first';
+    const said = async () => (await install(oauth)).stepsToDo.join();
+    const old = () => ({
+      enabled: true,
+      options: { mcp_url: mcpUrl, mcp_token: 'fake-old-token' },
+    });
+    broken.save = { code: 1 };
+    expect(await said()).toContain(inUse); // The local plugin.
+
+    plugins = { [REMOTE]: old() };
+    const replaced = await said();
+    expect(replaced).toContain(gone);
+    expect(replaced).not.toContain(inUse);
+
+    plugins = {};
+    const first = await said();
+    expect(first).not.toContain(gone);
+    expect(first).not.toContain(inUse);
+
+    plugins = {};
+    broken = {};
+    set(oauth);
+    plugins = { [REMOTE]: old() };
+    broken.save = { code: 1 };
+    const both = await said();
+    expect(both).toContain(gone);
+    expect(both).toContain(inUse);
+    expect(readServers()).toHaveProperty('memory');
+  });
+
   it('changes nothing when it cannot read the plugin list', async () => {
     broken.list = { stdout: 'prose' };
     await expect(install(header)).rejects.toThrow(/Could not read the list of plugins/);
@@ -373,6 +410,14 @@ describe('settleLocalClaudePlugin', () => {
     expect(settle(false)).toEqual([]);
   });
 
+  it('keeps a bridge connection in the user settings when the local plugin is not ready', () => {
+    set(oauth);
+    plugins[LOCAL].enabled = true;
+    expect(settle(false)).toEqual([expect.stringContaining('stays in use')]);
+    expect(enabled()).toEqual([]);
+    expect(readServers()).toHaveProperty('memory');
+  });
+
   it('keeps the remote plugin when the local one is not ready', () => {
     withRemote(true);
     expect(settle(false)).toEqual([expect.stringContaining('remote AutoMem plugin stays in use')]);
@@ -395,5 +440,263 @@ describe('hasClaudeAiConnector', () => {
   it('is false when Claude Code gives no list', () => {
     broken['mcp list'] = { code: 1, stdout: `claude.ai AutoMem: ${mcpUrl}` };
     expect(hasClaudeAiConnector(mcpUrl, runCommand)).toBe(false);
+  });
+});
+
+const set = (connection: RemoteConnection, dryRun = false) =>
+  setClaudeUserServer({ connection, homeDir, runCommand, dryRun });
+const remove = () => removeClaudeUserServer({ homeDir, runCommand, dryRun: false });
+const automemFolder = () => path.join(homeDir, '.claude', 'automem');
+const other = { command: 'other' };
+/** What settings mode tells a user to add by hand. */
+const local = {
+  command: 'npx',
+  args: ['-y', '@verygoodplugins/mcp-automem'],
+  env: { AUTOMEM_API_KEY: 'fake-rest-key' },
+};
+
+describe('setClaudeUserServer', () => {
+  it('moves between modes with one server, one token file and nothing secret in argv', () => {
+    writeServers({ other, memory: local });
+    for (const connection of [header, oauth, header] as RemoteConnection[]) {
+      expect(set(connection)).toMatchObject({ stepsToDo: [] });
+      expect(readServers()).toEqual({
+        other,
+        memory: {
+          type: 'http',
+          url: mcpUrl,
+          ...(connection.auth === 'header' ? { headersHelper: expect.any(String) } : {}),
+        },
+      });
+      const holding = liveFilesContaining(homeDir, 'fake-bridge-token');
+      expect(holding).toHaveLength(connection.auth === 'header' ? 1 : 0);
+      expect(holding.every(isOwnerOnly)).toBe(true);
+    }
+    expect(liveFilesContaining(homeDir, 'fake-rest-key')).toEqual([]);
+    const args = JSON.stringify(calls.map((call) => call.args));
+    expect(args).not.toMatch(/fake-bridge-token|fake-rest-key/);
+    // The plugin has a memory server of its own.
+    expect(enabled()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('writes a helper command that prints the header', () => {
+    set(header);
+    const { headersHelper } = readServers().memory as { headersHelper: string };
+    const { status, stdout } = spawnSync('sh', ['-c', headersHelper], { encoding: 'utf8' });
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ 'X-API-Key': 'fake-bridge-token' });
+  });
+
+  it('names both plugins when it cannot see which are on', () => {
+    plugins[REMOTE] = { enabled: true, options: {} };
+    recordPlugins();
+    broken.list = { stdout: 'prose' };
+    expect(set(oauth).stepsToDo).toEqual([
+      expect.stringContaining(`claude plugin uninstall ${REMOTE}`),
+      expect.stringContaining(`claude plugin disable ${LOCAL}`),
+    ]);
+  });
+
+  it('removes the remote plugin with its token and only switches the local one off', () => {
+    plugins[REMOTE] = { enabled: false, options: { mcp_token: 'fake-old-token' } };
+    expect(set(oauth).notes).toEqual([
+      expect.stringContaining('removed the remote AutoMem plugin'),
+      expect.stringContaining(`claude plugin uninstall ${LOCAL}`),
+    ]);
+    expect(plugins).toEqual({ [LOCAL]: { enabled: false, options: { api_key: 'fake-rest-key' } } });
+  });
+
+  it('looks at every name in the user settings', () => {
+    set(header);
+    const { memory: own } = readServers();
+    writeServers({ renamed: own, other });
+    const result = set({ ...header, mcpUrl: 'https://moved.example/mcp' } as RemoteConnection);
+    expect(result).toMatchObject({ stepsToDo: [], notes: expect.any(Array) });
+    expect(result.notes![0]).toContain('"renamed"');
+    expect(Object.keys(readServers()).sort()).toEqual(['memory', 'other']);
+
+    for (const double of [
+      local,
+      { type: 'http', url: `${mcpUrl}/` },
+      { type: 'http', url: `${mcpUrl}?api_token=fake-user-token` },
+    ]) {
+      writeServers({ brain: double });
+      const before = snapshot(homeDir);
+      calls = [];
+      expect(() => set(oauth)).toThrow(/^Refusing to add a second.*"brain"/);
+      expect(calls).toEqual([]);
+      expect(snapshot(homeDir)).toEqual(before);
+    }
+  });
+
+  it('says where Claude Code keeps copies, only when an earlier entry held a key', () => {
+    const copies = expect.stringContaining(path.join(homeDir, '.claude', 'backups'));
+    const signedIn = { type: 'http', url: mcpUrl, headers: { Authorization: 'Bearer fake-old' } };
+    for (const [memory, says] of [
+      [local, true],
+      [signedIn, true],
+      [{ type: 'http', url: `${mcpUrl}/` }, false],
+      [undefined, false],
+    ] as const) {
+      writeServers(memory ? { memory } : {});
+      expect(set(header, true).notes ?? []).toEqual([]);
+      const { notes = [] } = set(header);
+      expect(notes.some((note) => copies.asymmetricMatch(note))).toBe(says);
+      expect(notes.join()).not.toMatch(/fake-/);
+    }
+    // The user gave this one another name and a header.
+    const own = readServers().memory as object;
+    writeServers({ renamed: { ...own, headers: signedIn.headers }, memory: own });
+    expect(set(header).notes).toContainEqual(copies);
+  });
+
+  it('says so too when the earlier entry is lost', () => {
+    writeServers({ memory: local });
+    broken['mcp add-json'] = { code: 1 };
+    let hint = '';
+    try {
+      set(oauth);
+    } catch (error) {
+      hint = (error as InstallError).hint ?? '';
+    }
+    expect(hint).toContain(path.join(homeDir, '.claude', 'backups'));
+  });
+
+  it('asks for an exported token on Windows and stores none', () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    expect(set(header).stepsToDo).toEqual([expect.stringContaining('AUTOMEM_MCP_TOKEN')]);
+    expect(readServers().memory).toEqual({
+      type: 'http',
+      url: mcpUrl,
+      headers: { 'X-API-Key': '${AUTOMEM_MCP_TOKEN}' },
+    });
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([]);
+  });
+
+  const record = () => path.join(automemFolder(), 'mcp-entry.json');
+
+  it('replaces and removes an entry that a later installer recorded', () => {
+    const later = () => {
+      set(header);
+      const content = JSON.parse(fs.readFileSync(record(), 'utf8'));
+      fs.writeFileSync(record(), JSON.stringify({ ...content, version: 2, added: true }));
+    };
+    later();
+    const moved = 'https://moved.example/mcp';
+    expect(set({ ...oauth, mcpUrl: moved } as RemoteConnection)).toMatchObject({ stepsToDo: [] });
+    expect(readServers()).toEqual({ memory: { type: 'http', url: moved } });
+    later();
+    expect(remove()).toMatchObject({ stepsToDo: [] });
+    expect(readServers()).toEqual({});
+    expect(fs.existsSync(automemFolder())).toBe(false);
+  });
+
+  it('leaves an entry that is right alone, but renews the token', () => {
+    set(header);
+    calls = [];
+    set({ ...header, token: 'fake-new-token' } as RemoteConnection);
+    expect(verbs().filter((verb) => verb.startsWith('mcp'))).toEqual([]);
+    expect(liveFilesContaining(homeDir, 'fake-new-token')).toHaveLength(1);
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([]);
+  });
+
+  it('refuses a foreign server under the same name and changes nothing', () => {
+    writeServers({ memory: { type: 'http', url: 'https://other.example/mcp' } });
+    const before = snapshot(homeDir);
+    expect(() => set(header)).toThrow(/Refusing to overwrite/);
+    expect(snapshot(homeDir)).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it('does not repeat a config file it cannot read', () => {
+    fs.writeFileSync(userConfig(), '{"key":"fake-rest-key"');
+    expect(() => set(oauth)).toThrow(/^Could not read .*\.claude\.json\.$/);
+    expect(calls).toEqual([]);
+  });
+
+  it('puts the earlier server back when the new one is refused, its key on stdin', () => {
+    writeServers({ memory: local });
+    const before = snapshot(homeDir);
+    let first = true;
+    const failingOnce: typeof runCommand = (command, args, options) => {
+      if (args[1] === 'add-json' && first) {
+        first = false;
+        return no('error');
+      }
+      return runCommand(command, args, options);
+    };
+    expect(() =>
+      setClaudeUserServer({ connection: header, homeDir, runCommand: failingOnce, dryRun: false })
+    ).toThrow(/earlier one is back/);
+    expect(snapshot(homeDir)).toEqual(before);
+    expect(JSON.stringify(calls.map((call) => call.args))).not.toContain('fake-rest-key');
+    expect(enabled()).toEqual([LOCAL]);
+  });
+
+  it('uses the folder Claude Code is pointed at', () => {
+    const moved = path.join(homeDir, 'moved');
+    fs.mkdirSync(moved);
+    fs.writeFileSync(
+      path.join(moved, '.claude.json'),
+      JSON.stringify({ mcpServers: { memory: { url: 'https://other.example/mcp' } } })
+    );
+    vi.stubEnv('CLAUDE_CONFIG_DIR', moved);
+    expect(() => set(oauth)).toThrow(/Refusing to overwrite/);
+  });
+
+  it('writes and runs nothing in a dry run', () => {
+    writeServers({ memory: local });
+    const before = snapshot(homeDir);
+    expect(set(header, true)).toMatchObject({ stepsToDo: [] });
+    expect(snapshot(homeDir)).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('claudeProjectSteps', () => {
+  const project = () => path.join(homeDir, 'project');
+  const steps = (use?: string, cwd = project()) =>
+    claudeProjectSteps({ homeDir, cwd, use, mcpUrl });
+  const setProject = (folder: string, name: string, enabledPlugins: Record<string, boolean>) => {
+    fs.mkdirSync(path.join(folder, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(folder, '.claude', name), JSON.stringify({ enabledPlugins }));
+  };
+
+  it('names a file that overrides the choice of the run', () => {
+    expect(steps(LOCAL)).toEqual([]);
+    setProject(project(), 'settings.json', { [LOCAL]: true });
+    setProject(project(), 'settings.local.json', { [REMOTE]: false, other: true });
+    expect(steps(LOCAL)).toEqual([]);
+    expect(steps(REMOTE)).toEqual([
+      expect.stringMatching(/settings\.json switches automem@\S+ on for this project/),
+      expect.stringMatching(/settings\.local\.json switches automem-remote@\S+ off for/),
+    ]);
+    expect(steps()).toEqual([expect.stringContaining('settings.json switches')]);
+  });
+
+  it('does not take the settings of the user for those of a project', () => {
+    setProject(homeDir, 'settings.json', { [LOCAL]: false });
+    expect(steps(LOCAL, homeDir)).toEqual([]);
+    // Also when the home folder is a link, and the run starts in the folder behind it.
+    const link = path.join(homeDir, 'link');
+    fs.symlinkSync(homeDir, link, 'dir');
+    expect(claudeProjectSteps({ homeDir: link, cwd: homeDir, use: LOCAL })).toEqual([]);
+    expect(claudeProjectSteps({ homeDir, cwd: link, use: LOCAL })).toEqual([]);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(homeDir, 'moved'));
+    expect(steps(LOCAL, homeDir)).toHaveLength(1);
+  });
+
+  it('names an AutoMem server that is set up for this project only', () => {
+    const folder = path.join(project(), 'packages', 'one');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.mkdirSync(path.join(project(), '.git'));
+    const projects = {
+      [fs.realpathSync(project())]: { mcpServers: { brain: local, other } },
+      '/elsewhere': { mcpServers: { memory: local } },
+    };
+    fs.writeFileSync(userConfig(), JSON.stringify({ projects }));
+    expect(steps(LOCAL, folder)).toEqual([
+      expect.stringContaining('claude mcp remove brain --scope local'),
+    ]);
   });
 });
