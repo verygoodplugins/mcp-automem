@@ -13,11 +13,22 @@ import { fakeMemoryId, startFakeAutoMemApi, StdioMcpClient } from '../helpers/ho
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const runFile = promisify(execFile);
-const hasCursorAgent =
-  spawnSync('cursor-agent', ['--version'], {
-    encoding: 'utf8',
-    timeout: 5_000,
-  }).status === 0;
+/** Even `--version` writes .cursor/cli-config.json and a cache, so it gets its own home. */
+function cursorAgentStarts(): boolean {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-cursor-version-'));
+  try {
+    return (
+      spawnSync('cursor-agent', ['--version'], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: home },
+      }).status === 0
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+const hasCursorAgent = cursorAgentStarts();
 const TOOL_NAMES = HOST_SMOKE_SPECS.find((spec) => spec.host === 'cursor')!.expectedToolNames;
 const PLUGIN_TOOL_NAMES = HOST_SMOKE_SPECS.find(
   (spec) => spec.host === 'cursor-plugin'
