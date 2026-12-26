@@ -10,7 +10,11 @@ import {
   fillUnexpandedSettings,
   resolveAutoMemApiKey,
 } from '../../src/env.js';
-import { renderCursorManifest } from '../../src/plugin-packages/manifests.js';
+import {
+  renderCursorManifest,
+  renderCursorRemoteManifest,
+} from '../../src/plugin-packages/manifests.js';
+import type { CursorPluginShape } from '../../src/plugin-packages/metadata.js';
 import {
   enableClaudePlugin,
   hasCursorPluginHost,
@@ -37,6 +41,16 @@ function patchManifest(patch: (manifest: ReturnType<typeof JSON.parse>) => void)
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
   patch(manifest);
   fs.writeFileSync(file, JSON.stringify(manifest));
+}
+
+/** Enable automem-remote in Claude Code, with the Cursor manifest of one shape. */
+function enableRemoteInClaude(shape: CursorPluginShape = 'switching'): string {
+  const installPath = enableClaudePlugin(home, path.join(ROOT, 'plugins/automem-remote'));
+  fs.writeFileSync(
+    path.join(installPath, '.cursor-plugin/plugin.json'),
+    JSON.stringify(renderCursorRemoteManifest('1.0.0', { shape }))
+  );
+  return installPath;
 }
 
 beforeEach(() => {
@@ -152,6 +166,17 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor loader: the switching 
       AUTOMEM_FORM_API_URL: 'https://a.example',
       AUTOMEM_FORM_API_KEY: 'fake-key-for-a',
     });
+  });
+
+  it('takes nothing from an automem-remote that is enabled in Claude Code', async () => {
+    vi.stubEnv('AUTOMEM_MCP_URL', 'https://bridge.example/mcp');
+    const installPath = enableRemoteInClaude();
+    const { plugins, failures } = await loadCursorPlugins(home);
+    expect(failures).toEqual([]);
+    const remote = plugins.find((p: { installPath: string }) => p.installPath === installPath);
+    expect(remote).toMatchObject({ rules: [], skills: [], commands: [] });
+    expect(remote.mcpConfig).toBeUndefined();
+    expect(remote.hooks).toBeUndefined();
   });
 
   it('shows what an unknown schema keyword does: the Claude manifest loads instead', async () => {
@@ -313,6 +338,25 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect(fs.existsSync(npxMarker)).toBe(!filled);
       expect(requests.length > 0).toBe(filled);
       expect(JSON.stringify(requests)).not.toContain('fake-exported');
+    },
+    HOST_TIMEOUT
+  );
+
+  // Both shapes: a plugin from Claude Code has no form here, so its bridge URL is always blank.
+  it.each<CursorPluginShape>(['switching', 'two-plugin'])(
+    'a Local install stays the only server with automem-remote enabled in Claude Code (%s)',
+    async (shape) => {
+      const connection = { endpoint: 'http://127.0.0.1:9' };
+      installCursorPlugin({ homeDir: home, quiet: true, connection });
+      enableRemoteInClaude(shape);
+      const { servers } = await runCursorPluginHost({
+        home,
+        path: stubPath,
+        env: { AUTOMEM_MCP_URL: mcpUrl },
+      });
+      expect(servers.map((server) => server.identifier)).toEqual(['plugin-automem-memory']);
+      expect(fs.existsSync(npxMarker)).toBe(true);
+      expect(requests).toEqual([]);
     },
     HOST_TIMEOUT
   );

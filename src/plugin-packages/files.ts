@@ -49,7 +49,7 @@ function icons(repoRoot: string, pluginDir: string): PackageFile[] {
 
 const LOCAL_PLUGIN = 'plugins/automem';
 const REMOTE_PLUGIN = 'plugins/automem-remote';
-const SHARED_FOLDERS = ['assets', 'hooks', 'scripts'];
+const SHARED_FOLDERS = ['assets', 'commands', 'cursor', 'hooks', 'rules', 'scripts', 'skills'];
 
 /** Every file and link below a folder, relative to the repository root. Never follows links. */
 function walk(repoRoot: string, dir: string): { path: string; isLink: boolean }[] {

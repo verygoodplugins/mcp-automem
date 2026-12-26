@@ -76,7 +76,7 @@ describe('automem-remote plugin', () => {
     const generated = files
       .map((f) => f.path)
       .filter((file) => file.startsWith('plugins/automem-remote/'));
-    expect(generated).toContain('plugins/automem-remote/scripts/session-start.sh');
+    expect(generated).toContain('plugins/automem-remote/skills/memory-management/SKILL.md');
     expect(listFiles('plugins/automem-remote').sort()).toEqual(
       [...generated, 'plugins/automem-remote/README.md'].sort()
     );
@@ -202,15 +202,15 @@ describe('syncPackageFiles', () => {
   });
 
   it('refuses to package a saved connection and skips dotfiles', () => {
-    fs.writeFileSync(path.join(copy, 'plugins/automem/hooks/.DS_Store'), 'noise');
+    fs.writeFileSync(path.join(copy, 'plugins/automem/cursor/.DS_Store'), 'noise');
     expect(syncPackageFiles(copy)).toEqual({ written: [], removed: [] });
     // The installer's staged Cursor copy keeps the API key in a file with this name.
-    fs.writeFileSync(path.join(copy, 'plugins/automem/hooks/connection.json'), '{}');
+    fs.writeFileSync(path.join(copy, 'plugins/automem/cursor/connection.json'), '{}');
     expect(() => syncPackageFiles(copy)).toThrow(/connection\.json/);
   });
 
   it.skipIf(process.platform === 'win32')('refuses to package a symlink', () => {
-    fs.symlinkSync('track-store.sh', path.join(copy, 'plugins/automem/scripts/link.sh'));
+    fs.symlinkSync('SKILL.md', path.join(copy, 'plugins/automem/skills/memory-management/link.md'));
     expect(() => syncPackageFiles(copy)).toThrow(/symlink/);
   });
 });

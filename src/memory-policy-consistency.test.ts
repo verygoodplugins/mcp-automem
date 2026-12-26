@@ -95,7 +95,7 @@ describe('shipped memory policy consistency', () => {
 
   const SKILL = read('plugins/automem/skills/memory-management/SKILL.md');
 
-  it('the skill allows the Claude plugin and user-level prefixes and never delete_memory', () => {
+  it('the skill allows both Claude plugin prefixes and never delete_memory', () => {
     const allowed = [...SKILL.split('---')[1].matchAll(/^ {2}- (mcp__\S+)$/gm)].map((m) => m[1]);
     const tools = [
       'store_memory',
@@ -104,7 +104,11 @@ describe('shipped memory policy consistency', () => {
       'update_memory',
       'check_database_health',
     ];
-    const prefixes = ['mcp__plugin_automem_memory__', 'mcp__memory__'];
+    const prefixes = [
+      'mcp__plugin_automem_memory__',
+      'mcp__plugin_automem-remote_memory__',
+      'mcp__memory__',
+    ];
     expect(allowed.sort()).toEqual(
       prefixes.flatMap((prefix) => tools.map((tool) => prefix + tool)).sort()
     );
