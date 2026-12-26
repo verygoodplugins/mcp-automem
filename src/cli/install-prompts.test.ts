@@ -27,6 +27,18 @@ vi.mock('./ui/prompts.js', () => ({
 
 const KEY = 'fake-typed-key';
 
+/** Every question of the run, in the order in which it was asked. */
+const asked = () =>
+  Object.values(prompts)
+    .flatMap((prompt) =>
+      prompt.mock.calls.map(([{ message }], index) => ({
+        message,
+        order: prompt.mock.invocationCallOrder[index],
+      }))
+    )
+    .sort((a, b) => a.order - b.order)
+    .map(({ message }) => message);
+
 describe('interactive install against a server that needs a key', () => {
   let root: string;
   let server: http.Server;
@@ -97,6 +109,90 @@ describe('interactive install against a server that needs a key', () => {
     expect(fs.readFileSync(path.join(root, '.env'), 'utf8')).toContain(`AUTOMEM_API_KEY=${KEY}`);
     expect(output).toContain('AutoMem is installed');
     expect(output).not.toContain(KEY);
+  });
+
+  it('asks about a bridge last, and says before the approval why it is not used', async () => {
+    const { port } = server.address() as { port: number };
+    const url = `http://127.0.0.1:${port}`;
+    prompts.promptText.mockResolvedValueOnce(url).mockResolvedValueOnce(`${url}/mcp`);
+    prompts.promptPassword.mockResolvedValueOnce(KEY);
+    let plan = '';
+    prompts.promptConfirm.mockImplementationOnce(async () => {
+      plan = output;
+      return false;
+    });
+
+    await runInstallCommand(['--target', 'existing', '--clients', 'grok', '--no-welcome']);
+
+    expect(asked()).toEqual([
+      'AutoMem API URL',
+      expect.stringContaining('AutoMem API key'),
+      expect.stringContaining('MCP bridge URL'),
+      'Apply this AutoMem install plan?',
+    ]);
+    expect(plan).toContain('Please note');
+    expect(plan).toContain('is the address of the AutoMem API');
+    const command = output.slice(output.indexOf('ready to re-run'));
+    expect(command).toContain('--transport stdio');
+    expect(command).not.toContain('--mcp-url');
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it.each([
+    ['instapods', []],
+    ['railway', [expect.stringContaining("Railway CLI isn't installed")]],
+  ])('asks for a missing key before it asks about a bridge (%s)', async (provider, first) => {
+    // Without the Railway CLI, the user pastes the address and the key there too.
+    fs.writeFileSync(path.join(root, 'railway'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${root}${path.delimiter}${process.env.PATH}`);
+    const { port } = server.address() as { port: number };
+    prompts.promptConfirm.mockResolvedValueOnce(true);
+    if (first.length > 0) prompts.promptConfirm.mockResolvedValueOnce(false);
+    prompts.promptSelect.mockResolvedValueOnce('paste');
+    prompts.promptText.mockResolvedValueOnce(`http://127.0.0.1:${port}`).mockResolvedValueOnce('');
+    prompts.promptPassword.mockResolvedValueOnce('').mockResolvedValueOnce(KEY);
+
+    await runInstallCommand([
+      ...['--target', 'cloud', '--cloud-provider', provider],
+      ...['--clients', 'grok', '--no-welcome'],
+    ]);
+
+    expect(asked()).toEqual([
+      'Apply this AutoMem install plan?',
+      ...first,
+      expect.stringContaining('Set up AutoMem on'),
+      'AutoMem API URL',
+      expect.stringContaining('AutoMem API key (leave blank'),
+      'AutoMem API key',
+      expect.stringContaining('MCP bridge URL'),
+    ]);
+    expect(fs.readFileSync(path.join(root, '.grok', 'config.toml'), 'utf8')).toContain(KEY);
+    expect(output).not.toContain(KEY);
+  });
+
+  it('asks about a bridge after the question about an older Cursor install', async () => {
+    const { port } = server.address() as { port: number };
+    const url = `http://127.0.0.1:${port}`;
+    const file = path.join(root, '.cursor', 'mcp.json');
+    const entry = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ mcpServers: { memory: { ...entry, env: { AUTOMEM_API_URL: url } } } })
+    );
+    prompts.promptText.mockResolvedValueOnce(url).mockResolvedValueOnce('');
+    prompts.promptPassword.mockResolvedValueOnce(KEY);
+    prompts.promptConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await runInstallCommand(['--target', 'existing', '--clients', 'cursor', '--no-welcome']);
+
+    expect(asked()).toEqual([
+      'AutoMem API URL',
+      expect.stringContaining('AutoMem API key'),
+      expect.stringContaining('older file-based Cursor install'),
+      expect.stringContaining('MCP bridge URL'),
+      'Apply this AutoMem install plan?',
+    ]);
   });
 
   it('names a command that can be pasted when no tool was connected', async () => {

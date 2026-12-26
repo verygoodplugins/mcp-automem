@@ -310,6 +310,11 @@ GUIDED INSTALL:
     --clients <list>                 Comma-separated agents: codex,claude-code,cursor,openclaw,hermes,grok
     --endpoint <url>                 Existing or hosted AutoMem endpoint
     --api-key <key>                  Your server's AUTOMEM_API_TOKEN (local or hosted)
+    --mcp-url <url>                  Connect tools to this MCP bridge (or set AUTOMEM_MCP_URL and
+                                     pass --transport or --auth)
+    --transport <stdio|remote>       Local MCP server (default) or MCP bridge
+    --auth <oauth|header>            MCP bridge sign-in: OAuth (default) or a token, read from
+                                     AUTOMEM_MCP_TOKEN and never from a flag
     --local-dir <path>               Local server directory (default: ~/.automem/server)
     --claude-code-mode <plugin|settings>  Claude Code: plugin (default) or settings-level files
     --cursor-mode <plugin|files>     Cursor: local plugin (default) or mcp.json + project files
