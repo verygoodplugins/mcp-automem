@@ -323,6 +323,8 @@ function removeCursorEntries(options: { dryRun?: boolean; quiet?: boolean }): Un
 export function removeCursorFileInstall(options: {
   projectDir?: string;
   rulesPath?: string;
+  /** Project files to leave alone. For hooks.json that means our entry in it. */
+  keep?: readonly string[];
   dryRun?: boolean;
   quiet?: boolean;
 }): { keptEntry: boolean } {
@@ -333,13 +335,12 @@ export function removeCursorFileInstall(options: {
   // Preflight both shared documents before disconnecting the global server.
   assertCursorHooksRemovable(hooksFile);
   const result = removeCursorEntries(options);
-  removeCursorHook(hooksFile, options);
-  removeFileWithBackup(automemRuleFile, options.dryRun ?? false, options.quiet);
-  removeFileWithBackup(
-    path.join(projectDir, '.cursor', 'hooks', 'automem-session-start.mjs'),
-    options.dryRun ?? false,
-    options.quiet
-  );
+  const script = path.join(projectDir, '.cursor', 'hooks', 'automem-session-start.mjs');
+  const { keep = [] } = options;
+  if (!keep.includes(hooksFile)) removeCursorHook(hooksFile, options);
+  for (const file of [automemRuleFile, script]) {
+    if (!keep.includes(file)) removeFileWithBackup(file, options.dryRun ?? false, options.quiet);
+  }
   return result;
 }
 

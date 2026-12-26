@@ -47,6 +47,7 @@ import {
   claudeCopyStep,
   type CursorDoubling,
   decideCursorDoubling,
+  nameCursorFiles,
 } from './cursor-doubling.js';
 import { InstallError, printableCause } from './install-error.js';
 import {
@@ -433,6 +434,10 @@ export type CursorFileInstallPlan = {
   own?: boolean;
   /** Whether one of the servers is an MCP bridge that the installer connected. */
   bridge?: boolean;
+  /** Project files that are not exactly what the installer writes. */
+  changed?: string[];
+  /** Those of them that stay, because nobody was asked. */
+  keep?: string[];
 };
 
 /** An installed AutoMem Cursor plugin found next to a files-mode run. */
@@ -1931,6 +1936,7 @@ function detectCursorFileInstallPlan(
         projectRegistrations: found.projectRegistrations,
         own: found.own,
         bridge: found.bridge,
+        changed: found.changed,
       }
     : undefined;
 }
@@ -2022,13 +2028,16 @@ function cursorPluginActions(
   ];
   if (fileInstall && fileInstall.paths.length > 0) {
     if (fileInstall.remove) {
+      const { keep = [] } = fileInstall;
       actions.push({
         kind: 'install-agent',
         title: 'Remove the older file-based Cursor install',
         detail:
-          'Remove the AutoMem entry from ~/.cursor/mcp.json (shared by every Cursor project) and this project’s rule and hook, so AutoMem is registered once.',
+          'Remove the AutoMem entry from ~/.cursor/mcp.json (shared by every Cursor project) and this project’s rule and hook, so AutoMem is registered once.' +
+          (keep.length > 0 ? ` Left in place: ${nameCursorFiles(keep)}.` : ''),
         client: 'cursor',
         paths: [...fileInstall.paths],
+        ...(keep.length > 0 ? { showDetail: true as const } : {}),
       });
     } else {
       actions.push({
@@ -3848,6 +3857,8 @@ async function applyAgentInstall(
     cursorMode: CursorMode;
     /** Plugin mode: remove a file-mode Cursor install after the plugin lands. */
     removeCursorFiles?: boolean;
+    /** Project files that stay all the same. */
+    keepCursorFiles?: string[];
     /** Files mode: remove the AutoMem Cursor plugin after the files are written. */
     removeCursorPlugin?: boolean;
     homeDir: string;
@@ -3890,7 +3901,12 @@ async function applyAgentInstall(
           },
         });
         if (params.removeCursorFiles) {
-          removeCursorFileInstall({ projectDir: params.cwd, dryRun: params.dryRun, quiet: true });
+          removeCursorFileInstall({
+            projectDir: params.cwd,
+            keep: params.keepCursorFiles,
+            dryRun: params.dryRun,
+            quiet: true,
+          });
         }
         break;
       }
@@ -4624,6 +4640,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               endpoint,
               apiKey,
               removeCursorFiles: doubling.files?.remove,
+              keepCursorFiles: doubling.files?.keep,
               removeCursorPlugin: doubling.plugin?.remove,
               homeDir: environment.homeDir,
               cwd: environment.cwd,
@@ -4841,6 +4858,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             claudeCodeMode: resolved.claudeCodeMode,
             cursorMode: resolved.cursorMode,
             removeCursorFiles: doubling.files?.remove,
+            keepCursorFiles: doubling.files?.keep,
             removeCursorPlugin: doubling.plugin?.remove,
             homeDir: environment.homeDir,
             cwd: environment.cwd,
