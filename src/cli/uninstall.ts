@@ -4,21 +4,39 @@ import path from 'path';
 import { stdin as input, stdout as output } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import { getCopilotSupportScriptBaseNames } from './copilot.js';
+import { copilotMcpConfigPath, readCopilotServers, removeCopilotServer } from './copilot-config.js';
 import { resolveCopilotHome } from './hook-model.js';
 import {
   automemOwnedFiles,
   CLAUDE_CODE_MCP_PERMISSIONS,
   CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
+  CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
   removeManagedHookEntries,
   RETIRED_PERMISSIONS,
 } from './claude-code.js';
 import {
+  hasForeignHermesServer,
+  HERMES_BRIDGE_TOKEN_NAME,
+  isOwnLocalHermesServer,
+  readHermesServers,
   removeHermesMemoryProvider,
   removeMcpServerEntry,
   resolveHermesPaths,
 } from './hermes-config.js';
-import { removeGrokMemoryServer, resolveGrokPaths, usesPrivateFile } from './grok-config.js';
-import { GROK_RULES_END, GROK_RULES_START, stripGrokRulesMarkers } from './grok.js';
+import {
+  hasForeignMemoryServer,
+  isOwnTomlServer,
+  readGrokServers,
+  removeGrokMemoryServer,
+  resolveGrokPaths,
+  usesPrivateFile,
+} from './grok-config.js';
+import {
+  GROK_RULES_END,
+  GROK_RULES_START,
+  GROK_TOKEN_FILE,
+  stripGrokRulesMarkers,
+} from './grok.js';
 // Marker literals come from the host modules that write them. Re-typing the strings
 // here is the hand-written duplication that caused #186; the strip logic below is
 // deliberately left as-is (its output shape differs from the install-time helper and
@@ -34,21 +52,36 @@ import {
 } from './codex-config.js';
 import { COPILOT_RULES_END, COPILOT_RULES_START } from './copilot.js';
 import { HERMES_RULES_END, HERMES_RULES_START } from './hermes.js';
-import { inlineTokenNote, isAutoMemServerEntry, isForMcpBridge } from './host-toolkit.js';
+import {
+  copyConfigBackup,
+  inlineTokenNote,
+  isAutoMemServerEntry,
+  isForMcpBridge,
+  parseEnvAssignment,
+  withBackupNote,
+} from './host-toolkit.js';
 import { warnAboutOtherBridgeEntries, warnAboutOtherLocalEntries } from './kept-remote.js';
 import {
   hasOwnedFiles,
   readOwnedEntry,
+  removeOwnedFiles,
   unusableRecordAdvice,
   type OwnedEntry,
 } from './ownership.js';
 import {
   assertCursorHooksRemovable,
+  cursorMcpConfigPath,
   removeCursorHook,
+  readCursorServers,
   removeCursorMemoryServers,
 } from './cursor-config.js';
+import { CLAUDE_CODE_PLUGIN_REF, claudeFolder } from './claude-plugin.js';
+import { claudeUserConfigPath, readUserServers, removeClaudeBridge } from './claude-remote.js';
+import type { PluginCommandRunner } from './connection.js';
+import { defaultPluginCommand } from './plugin-command.js';
 import { UNINSTALL_PLATFORMS, type UninstallPlatform } from './clients.js';
 import { removeCursorLocalPlugin } from './cursor-plugin.js';
+import { jsonFileProblem } from './install-error.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 
 interface UninstallOptions {
@@ -59,6 +92,8 @@ interface UninstallOptions {
   dryRun?: boolean;
   yes?: boolean;
   quiet?: boolean;
+  /** Runs `claude`, which alone edits its list of servers. For tests. */
+  runCommand?: PluginCommandRunner;
 }
 
 interface UninstallResult {
@@ -139,6 +174,12 @@ function removeDirectory(dirPath: string, dryRun: boolean, quiet?: boolean): boo
   }
 }
 
+function hasEnvKey(envPath: string, key: string): boolean {
+  if (!fs.existsSync(envPath)) return false;
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  return lines.some((line) => parseEnvAssignment(line)?.key === key);
+}
+
 function removeEnvKeysWithBackup(
   envPath: string,
   keys: string[],
@@ -149,8 +190,8 @@ function removeEnvKeysWithBackup(
   const keySet = new Set(keys);
   const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
   const filtered = lines.filter((line) => {
-    const match = line.match(/^\s*([A-Za-z0-9_]+)\s*=/);
-    return !match || !keySet.has(match[1]);
+    const assignment = parseEnvAssignment(line);
+    return !assignment || !keySet.has(assignment.key);
   });
   if (filtered.join('\n') === lines.join('\n')) return false;
 
@@ -160,7 +201,7 @@ function removeEnvKeysWithBackup(
   }
 
   const backupPath = `${envPath}.backup.${Date.now()}`;
-  fs.copyFileSync(envPath, backupPath);
+  copyConfigBackup(envPath, backupPath, true);
   const content = filtered.join('\n').replace(/\s+$/, '');
   fs.writeFileSync(envPath, content.length ? `${content}\n` : '', {
     encoding: 'utf8',
@@ -236,7 +277,10 @@ function removeClaudeDesktopMemoryServer(dryRun: boolean, quiet?: boolean): bool
     log(`   Backup: ${backupPath}`, quiet);
     return true;
   } catch (error) {
-    log(`❌ Failed to update Claude Desktop config: ${(error as Error).message}`, quiet);
+    log(
+      `❌ Failed to update Claude Desktop config ${configPath}. ${jsonFileProblem(error)}`,
+      quiet
+    );
     return false;
   }
 }
@@ -247,25 +291,42 @@ function removeClaudeDesktopMemoryServer(dryRun: boolean, quiet?: boolean): bool
  * `uninstall cursor` and the guided installer's plugin mode, which offers to remove a
  * file install so AutoMem is not registered twice.
  */
+/** Our entries in ~/.cursor/mcp.json and our record, with a warning about one that stays. */
+function removeCursorEntries(options: { dryRun?: boolean; quiet?: boolean }): UninstallResult {
+  const hostHome = path.join(os.homedir(), '.cursor');
+  const unreadableRecord = unusableRecordAdvice(hostHome, 'memory') !== undefined;
+  const owned = readOwnedEntry(hostHome);
+  const server = owned?.server ?? 'memory';
+  const result = removeCursorMemoryServers(options);
+  if (result.keptEntry) {
+    warnAboutKeptEntry(path.join(hostHome, 'mcp.json'), server, {
+      unreadableRecord,
+      dryRun: options.dryRun,
+      extra: 'It may still hold the token of the MCP bridge.',
+    });
+  }
+  const configPath = cursorMcpConfigPath();
+  const others = warnAboutOtherBridgeEntries(readCursorServers(configPath), {
+    configPath,
+    owned,
+    dryRun: options.dryRun,
+  });
+  return { keptEntry: result.keptEntry || others };
+}
+
 export function removeCursorFileInstall(options: {
   projectDir?: string;
   rulesPath?: string;
   dryRun?: boolean;
   quiet?: boolean;
-}): void {
+}): { keptEntry: boolean } {
   const projectDir = options.projectDir ?? process.cwd();
   const automemRuleFile =
     options.rulesPath ?? path.join(projectDir, '.cursor', 'rules', 'automem.mdc');
   const hooksFile = path.join(projectDir, '.cursor', 'hooks.json');
   // Preflight both shared documents before disconnecting the global server.
   assertCursorHooksRemovable(hooksFile);
-  // Said before the write, not after: ~/.cursor/mcp.json is shared, so this is
-  // the step that stops AutoMem in the user's *other* Cursor projects too.
-  log(
-    'Removing the AutoMem MCP registration from ~/.cursor/mcp.json, which Cursor shares across every project.',
-    options.quiet
-  );
-  removeCursorMemoryServers(options);
+  const result = removeCursorEntries(options);
   removeCursorHook(hooksFile, options);
   removeFileWithBackup(automemRuleFile, options.dryRun ?? false, options.quiet);
   removeFileWithBackup(
@@ -273,45 +334,74 @@ export function removeCursorFileInstall(options: {
     options.dryRun ?? false,
     options.quiet
   );
+  return result;
 }
 
-async function uninstallCursor(options: UninstallOptions): Promise<void> {
+async function uninstallCursor(options: UninstallOptions): Promise<UninstallResult> {
   log('\n🗑️  Uninstalling Cursor AutoMem...', options.quiet);
   // The plugin is owned independently of the file-mode documents: a malformed
   // hooks.json or mcp.json must stop the file-mode teardown (which preflights them),
   // not strand a plugin-only install that never wrote either file.
   let fileModeError: unknown;
+  let keptEntry = false;
   try {
-    removeCursorFileInstall(options);
+    ({ keptEntry } = removeCursorFileInstall(options));
   } catch (error) {
     fileModeError = error;
   }
   removeCursorLocalPlugin({ dryRun: options.dryRun, quiet: options.quiet });
   if (fileModeError) throw fileModeError;
-  log('Cursor AutoMem configuration removed.', options.quiet);
+  if (!keptEntry) log('Cursor AutoMem configuration removed.', options.quiet);
+  return { keptEntry };
 }
 
-async function uninstallHermes(options: UninstallOptions): Promise<void> {
+async function uninstallHermes(options: UninstallOptions): Promise<UninstallResult> {
   const paths = resolveHermesPaths({ dir: options.projectDir });
   // Mirror `hermes` setup's --rules: strip the AutoMem block from the same
   // rules file it was installed into (defaults to <hermes-home>/AGENTS.md).
   const rulesFile = options.rulesPath ?? paths.agentsPath;
 
   log('\n🗑️  Uninstalling Hermes AutoMem...', options.quiet);
+  const envPath = path.join(paths.home, '.env');
+  const owned = readOwnedEntry(paths.home);
+  const unreadableRecord = unusableRecordAdvice(paths.home, 'automem') !== undefined;
+  const ownsTokenLine = owned?.env === HERMES_BRIDGE_TOKEN_NAME;
+  const hadOwnedFiles = hasOwnedFiles(paths.home);
+  const changedEntry = hadOwnedFiles && hasForeignHermesServer(paths.configPath, owned);
+  const servers = readHermesServers(paths.configPath);
+  const ownNames = Object.keys(servers).filter(
+    (name) => name !== 'automem' && isOwnLocalHermesServer(name, servers[name])
+  );
+  const others = warnAboutOtherBridgeEntries(servers, {
+    configPath: paths.configPath,
+    owned,
+    dryRun: options.dryRun,
+  });
+  const otherLocal = warnAboutOtherLocalEntries(servers, {
+    configPath: paths.configPath,
+    name: 'automem',
+    dryRun: options.dryRun,
+    isOwn: (entry) => ownNames.some((name) => servers[name] === entry),
+  });
+  const keptEntry = changedEntry || others || otherLocal;
 
-  let didChange = false;
+  let didChange = hadOwnedFiles && !options.dryRun;
   if (fs.existsSync(paths.configPath)) {
     didChange =
       removeMcpServerEntry(paths.configPath, 'automem', {
         dryRun: options.dryRun,
         quiet: options.quiet,
-      }) || didChange;
-    didChange =
-      removeMcpServerEntry(paths.configPath, 'memory', {
-        dryRun: options.dryRun,
-        quiet: options.quiet,
         onlyIfAutoMem: true,
+        owned,
       }) || didChange;
+    for (const name of ownNames) {
+      didChange =
+        removeMcpServerEntry(paths.configPath, name, {
+          dryRun: options.dryRun,
+          quiet: options.quiet,
+          onlyIfAutoMem: true,
+        }) || didChange;
+    }
     didChange =
       removeHermesMemoryProvider(paths.configPath, 'automem', {
         dryRun: options.dryRun,
@@ -354,41 +444,94 @@ async function uninstallHermes(options: UninstallOptions): Promise<void> {
 
   didChange =
     removeEnvKeysWithBackup(
-      path.join(paths.home, '.env'),
+      envPath,
       [
         'AUTOMEM_API_URL',
         'AUTOMEM_ENDPOINT',
         'AUTOMEM_API_KEY',
         'AUTOMEM_API_TOKEN',
         'AUTOMEM_HERMES_PROVIDER_TOOLS',
+        // Another server may use a line of this name that the user wrote.
+        ...(ownsTokenLine ? [HERMES_BRIDGE_TOKEN_NAME] : []),
       ],
       options.dryRun ?? false,
       options.quiet
     ) || didChange;
 
+  // Last, because the record is the proof that the token line above is ours. A run that
+  // fails before this can be finished by running it again.
+  removeOwnedFiles(paths.home, [], { dryRun: options.dryRun, unreadableRecord: true });
+  if (changedEntry) {
+    warnAboutKeptEntry(paths.configPath, 'automem', {
+      unreadableRecord,
+      dryRun: options.dryRun,
+      extra: tokenNote(readHermesServers(paths.configPath).automem, owned),
+    });
+  }
+  if (hadOwnedFiles && !ownsTokenLine && hasEnvKey(envPath, HERMES_BRIDGE_TOKEN_NAME)) {
+    console.warn(
+      `Warning: ${envPath} still has the line ${HERMES_BRIDGE_TOKEN_NAME}, which may hold the token of the MCP bridge. ` +
+        (unreadableRecord
+          ? 'Without a readable record AutoMem cannot tell whether it wrote that line. '
+          : 'The installer did not write that line. ') +
+        'Remove it if no other server uses it.'
+    );
+  }
+
   if (didChange) {
-    log('\n✅ Hermes AutoMem configuration removed', options.quiet);
+    log(`\n✅ Hermes AutoMem ${removedLabel(keptEntry)} removed`, options.quiet);
   } else if (!options.dryRun) {
     log('\nℹ️  Nothing to remove for Hermes AutoMem', options.quiet);
   }
+  return { keptEntry };
 }
 
-async function uninstallGrok(options: UninstallOptions): Promise<void> {
+async function uninstallGrok(options: UninstallOptions): Promise<UninstallResult> {
   const paths = resolveGrokPaths({ dir: options.projectDir });
   const rulesFile = options.rulesPath ?? paths.agentsPath;
 
   log('\n🗑️  Uninstalling Grok AutoMem...', options.quiet);
+  const owned = readOwnedEntry(paths.home);
+  const unreadableRecord = unusableRecordAdvice(paths.home, 'memory') !== undefined;
+  const hadOwnedFiles = hasOwnedFiles(paths.home);
+  const changedEntry = hadOwnedFiles && hasForeignMemoryServer(paths.configPath, { owned });
+  const others = warnAboutOtherBridgeEntries(readGrokServers(paths.configPath), {
+    configPath: paths.configPath,
+    owned,
+    dryRun: options.dryRun,
+    isOwn: (entry) => usesPrivateFile(entry, paths.configPath),
+  });
+  const otherLocal = warnAboutOtherLocalEntries(readGrokServers(paths.configPath), {
+    configPath: paths.configPath,
+    name: 'memory',
+    dryRun: options.dryRun,
+    isOwn: (entry) => isOwnTomlServer(entry, paths.configPath),
+  });
+  const keptEntry = changedEntry || others || otherLocal;
 
-  let didChange = false;
+  let didChange = hadOwnedFiles && !options.dryRun;
   if (fs.existsSync(paths.configPath)) {
     didChange =
       removeGrokMemoryServer(paths.configPath, {
         dryRun: options.dryRun,
         quiet: options.quiet,
         onlyIfAutoMem: true,
+        owned,
       }) || didChange;
   } else {
     log(`ℹ️  No Grok config at ${paths.configPath}`, options.quiet);
+  }
+  // Also when the entry is already gone, so that no token stays behind.
+  removeOwnedFiles(paths.home, [GROK_TOKEN_FILE], {
+    dryRun: options.dryRun,
+    unreadableRecord: true,
+  });
+  if (changedEntry) {
+    warnAboutKeptEntry(paths.configPath, 'memory', {
+      unreadableRecord,
+      dryRun: options.dryRun,
+      extra: tokenNote(readGrokServers(paths.configPath).memory, owned),
+    });
   }
 
   if (fs.existsSync(rulesFile)) {
@@ -412,10 +555,11 @@ async function uninstallGrok(options: UninstallOptions): Promise<void> {
   }
 
   if (didChange) {
-    log('\n✅ Grok AutoMem configuration removed', options.quiet);
+    log(`\n✅ Grok AutoMem ${removedLabel(keptEntry)} removed`, options.quiet);
   } else if (!options.dryRun) {
     log('\nℹ️  Nothing to remove for Grok AutoMem', options.quiet);
   }
+  return { keptEntry };
 }
 
 /** Our entries, private files and record in one Codex home. */
@@ -516,11 +660,41 @@ async function uninstallCodex(options: UninstallOptions): Promise<UninstallResul
   return result;
 }
 
-async function uninstallClaudeCode(options: UninstallOptions): Promise<void> {
-  const claudeDir = path.join(os.homedir(), '.claude');
+async function uninstallClaudeCode(options: UninstallOptions): Promise<UninstallResult> {
+  const homeDir = os.homedir();
+  const claudeDir = path.join(homeDir, '.claude');
   const settingsPath = path.join(claudeDir, 'settings.json');
+  const { dryRun = false, quiet } = options;
 
-  log('\n🗑️  Uninstalling Claude Code AutoMem...', options.quiet);
+  log('\n🗑️  Uninstalling Claude Code AutoMem...', quiet);
+
+  const folder = claudeFolder(homeDir);
+  const owned = readOwnedEntry(folder);
+  const server = owned?.server ?? 'memory';
+  const unreadableRecord = unusableRecordAdvice(folder, server) !== undefined;
+  const bridge = removeClaudeBridge({
+    homeDir,
+    runCommand: options.runCommand ?? defaultPluginCommand,
+    dryRun,
+  });
+  const did = dryRun ? '[DRY RUN] Would remove' : '🗑️  Removed';
+  for (const name of bridge.removed) log(`${did} the MCP server "${name}"`, quiet);
+  for (const note of bridge.notes ?? []) log(note, quiet);
+  if (bridge.keptEntry) {
+    warnAboutKeptEntry(claudeUserConfigPath(homeDir), server, {
+      unreadableRecord,
+      dryRun,
+      extra: tokenNote(readUserServers(homeDir)[server], owned),
+    });
+  }
+  // Not silenced by --quiet: a server or a token stays behind.
+  for (const other of bridge.others) console.warn(`Warning: ${other}`);
+  for (const step of bridge.stepsToDo) console.warn(`Warning: ${step}`);
+  if (bridge.keyCopies) console.error(bridge.keyCopies);
+  const result = {
+    keptEntry: bridge.keptEntry || bridge.others.length > 0,
+    failed: bridge.stepsToDo.length > 0,
+  };
 
   let settingsCleared = true;
   if (!fs.existsSync(settingsPath)) {
@@ -531,7 +705,7 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<void> {
       options.quiet
     );
   } else {
-    settingsCleared = uninstallClaudeCodeSettings(settingsPath, options);
+    settingsCleared = uninstallClaudeCodeSettings(settingsPath, options, result);
   }
 
   // Delete installer-owned files only once settings.json no longer references
@@ -542,7 +716,7 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<void> {
       '⚠️  Skipped removing AutoMem hook/script files because settings.json still references them (update failed above). Fix settings.json and re-run, or remove the files manually.',
       options.quiet
     );
-    return;
+    return result;
   }
 
   // Remove installer-owned files (current hooks + retired machinery). The
@@ -558,19 +732,25 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<void> {
   if (filesRemoved > 0 && !options.dryRun) {
     log(`\n✅ Removed ${filesRemoved} AutoMem hook/script file(s)`, options.quiet);
   }
+  return result;
 }
 
 // Returns true when settings.json no longer references AutoMem hooks (updated
 // cleanly, or had nothing to remove), and false when the update failed — in
 // which case the caller must NOT delete the on-disk scripts the config still
 // points at.
-function uninstallClaudeCodeSettings(settingsPath: string, options: UninstallOptions): boolean {
+function uninstallClaudeCodeSettings(
+  settingsPath: string,
+  options: UninstallOptions,
+  server: UninstallResult
+): boolean {
   // Settings-mode MCP grants, plugin-mode pre-approvals, and the hook-era Bash
-  // grants old templates shipped. All three lists are shared with the
+  // grants old templates shipped. All these lists are shared with the
   // installer so they cannot drift.
   const removablePermissions = [
     ...CLAUDE_CODE_MCP_PERMISSIONS,
     ...CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
+    ...CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
     ...RETIRED_PERMISSIONS,
   ];
 
@@ -620,15 +800,16 @@ function uninstallClaudeCodeSettings(settingsPath: string, options: UninstallOpt
       log(`🗑️  Removed ${hooksRemoved} AutoMem hook entries from settings.json`, options.quiet);
     }
     log(`   Backup: ${backupPath}`, options.quiet);
-    log('\n✅ Claude Code AutoMem configuration removed', options.quiet);
+    const what = server.keptEntry || server.failed ? 'hooks and permission rules' : 'configuration';
+    log(`\n✅ Claude Code AutoMem ${what} removed`, options.quiet);
     return true;
   } catch (error) {
-    log(`❌ Failed to update settings.json: ${(error as Error).message}`, options.quiet);
+    log(`❌ Failed to update ${settingsPath}. ${jsonFileProblem(error)}`, options.quiet);
     return false;
   }
 }
 
-async function uninstallCopilot(options: UninstallOptions): Promise<void> {
+async function uninstallCopilot(options: UninstallOptions): Promise<UninstallResult> {
   const copilotDir = options.projectDir ?? resolveCopilotHome();
   const hooksDir = path.join(copilotDir, 'hooks');
   const scriptsDir = path.join(copilotDir, 'scripts');
@@ -718,11 +899,19 @@ async function uninstallCopilot(options: UninstallOptions): Promise<void> {
     }
   }
 
+  const { removed, ...result } = removeCopilotMcpServer(copilotDir, options);
+  if (removed) {
+    const did = options.dryRun ? '[DRY RUN] Would remove' : '🗑️  Removed';
+    log(`${did} the AutoMem server from Copilot MCP config`, options.quiet);
+    removedCount++;
+  }
+
   if (removedCount > 0) {
-    log(`\n\u2705 Removed ${removedCount} AutoMem files from Copilot directory`, options.quiet);
+    log(`\n\u2705 Removed ${removedCount} AutoMem items from Copilot directory`, options.quiet);
   } else {
     log('\nℹ️  No AutoMem files found to remove', options.quiet);
   }
+  return result;
 }
 
 /**
@@ -758,61 +947,33 @@ const tokenNote = (entry: unknown, owned: OwnedEntry | undefined): string =>
 const removedLabel = (keptEntry: boolean): string =>
   keptEntry ? 'rules and private files' : 'configuration';
 
-function removeCopilotMcpServer(copilotDir: string, dryRun: boolean, quiet?: boolean): boolean {
-  const configPath = path.join(copilotDir, 'mcp-config.json');
-
-  if (!fs.existsSync(configPath)) {
-    log('ℹ️  Copilot MCP config not found', quiet);
-    return false;
-  }
-
-  if (dryRun) {
-    log(`[DRY RUN] Would remove memory server from: ${configPath}`, quiet);
-    return true;
-  }
-
+/** The entry in mcp-config.json. A file it cannot read stays as it is, and so does the rest. */
+function removeCopilotMcpServer(
+  copilotDir: string,
+  options: UninstallOptions
+): UninstallResult & { removed: boolean } {
+  const { dryRun, quiet, cleanAll } = options;
+  const unreadableRecord = unusableRecordAdvice(copilotDir, 'automem') !== undefined;
   try {
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const config = JSON.parse(raw);
-
-    const hadMemory = config?.mcpServers?.memory;
-    const hadAutomem = config?.mcpServers?.automem;
-    const memoryIsAutoMem = isAutoMemMcpServer(hadMemory);
-
-    if (!memoryIsAutoMem && !hadAutomem) {
-      log('ℹ️  No memory server configured in Copilot MCP config', quiet);
-      return false;
+    const others = warnAboutOtherBridgeEntries(readCopilotServers(copilotDir), {
+      configPath: copilotMcpConfigPath(copilotDir),
+      owned: readOwnedEntry(copilotDir),
+      dryRun,
+    });
+    const result = removeCopilotServer(copilotDir, { dryRun, quiet, includeUnrecorded: cleanAll });
+    if (result.keptEntry) {
+      warnAboutKeptEntry(copilotMcpConfigPath(copilotDir), 'automem', {
+        unreadableRecord,
+        dryRun,
+        extra: 'It may still hold the token of the MCP bridge.',
+      });
     }
-
-    if (config?.mcpServers) {
-      if (memoryIsAutoMem) {
-        delete config.mcpServers.memory;
-      }
-      delete config.mcpServers.automem;
-    }
-
-    const backupFile = `${configPath}.backup.${Date.now()}`;
-    fs.copyFileSync(configPath, backupFile);
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
-
-    log('🗑️  Removed memory server from Copilot MCP config', quiet);
-    log(`   Backup: ${backupFile}`, quiet);
-    return true;
+    return { ...result, keptEntry: result.keptEntry || others };
   } catch (error) {
-    log(`❌ Failed to update Copilot MCP config: ${(error as Error).message}`, quiet);
-    return false;
+    // The file can hold a token, and this text never repeats what is in it.
+    console.warn(`Warning: the AutoMem server was not removed. ${(error as Error).message}`);
+    return { removed: false, keptEntry: false, failed: true };
   }
-}
-
-function isAutoMemMcpServer(server: unknown): boolean {
-  if (!server || typeof server !== 'object') {
-    return false;
-  }
-  const entry = server as { command?: unknown; args?: unknown };
-  const values = [entry.command, ...(Array.isArray(entry.args) ? entry.args : [])].filter(
-    (value): value is string => typeof value === 'string'
-  );
-  return values.some((value) => value.includes('mcp-automem'));
 }
 
 /**
@@ -839,7 +1000,61 @@ export function uninstallHandlerPlatforms(): string[] {
   return Object.keys(UNINSTALL_HANDLERS);
 }
 
-export async function runUninstall(options: UninstallOptions): Promise<void> {
+/** The files of this platform that can hold a key or token and are backed up before a change. */
+function filesWithKey(options: UninstallOptions): string[] {
+  const cursor = cursorMcpConfigPath();
+  const files =
+    options.cleanAll && options.platform !== 'copilot'
+      ? [cursor, getClaudeDesktopConfigPath()]
+      : [];
+  switch (options.platform) {
+    case 'codex':
+      return [...files, ...codexHomes(options).map(({ configPath }) => configPath)];
+    case 'grok':
+      return [...files, resolveGrokPaths({ dir: options.projectDir }).configPath];
+    case 'hermes': {
+      const { home, configPath } = resolveHermesPaths({ dir: options.projectDir });
+      return [...files, configPath, path.join(home, '.env')];
+    }
+    case 'cursor':
+      return [cursor, ...files.filter((file) => file !== cursor)];
+    case 'claude-code':
+      return [...files, path.join(os.homedir(), '.claude', 'settings.json')];
+    case 'copilot':
+      return [copilotMcpConfigPath(options.projectDir ?? resolveCopilotHome())];
+    default:
+      return files;
+  }
+}
+
+async function removePlatform(options: UninstallOptions): Promise<boolean> {
+  const result = await UNINSTALL_HANDLERS[options.platform](options);
+
+  // Clean up external changes (Claude Desktop config) if requested
+  // For Copilot the flag concerns its own config, which uninstallCopilot has handled.
+  if (options.cleanAll && options.platform !== 'copilot') {
+    log('\n🧹 Cleaning external configurations...', options.quiet);
+    // Remove from Claude Desktop config (if present)
+    removeClaudeDesktopMemoryServer(options.dryRun ?? false, options.quiet);
+    // Remove a legacy Cursor registration left by another platform's install.
+    // Skipped for `cursor` itself, where uninstallCursor already removed it and
+    // this call could only ever be a no-op.
+    if (options.platform !== 'cursor') removeCursorEntries(options);
+  }
+
+  log(
+    result?.failed
+      ? '\nUninstall finished, but not everything could be removed; see the warning above.'
+      : result?.keptEntry
+        ? '\nUninstall finished. An MCP server was left in place; see the warning above.'
+        : '\n✨ Uninstall complete!',
+    options.quiet
+  );
+  return !result?.failed;
+}
+
+/** False when something that AutoMem set up could not be removed. */
+export async function runUninstall(options: UninstallOptions): Promise<boolean> {
   log(`\n🚮 AutoMem Uninstaller`, options.quiet);
   log(`   Platform: ${options.platform}`, options.quiet);
 
@@ -850,49 +1065,36 @@ export async function runUninstall(options: UninstallOptions): Promise<void> {
     );
     if (!confirmed) {
       log('\nUninstall cancelled.', options.quiet);
-      return;
+      return true;
     }
   }
 
   // Platform-specific uninstall
-  await UNINSTALL_HANDLERS[options.platform](options);
-
-  // Clean up external changes (Claude Desktop config) if requested
-  if (options.cleanAll) {
-    log('\n🧹 Cleaning external configurations...', options.quiet);
-    if (options.platform === 'copilot') {
-      const copilotDir = options.projectDir ?? resolveCopilotHome();
-      removeCopilotMcpServer(copilotDir, options.dryRun ?? false, options.quiet);
-    } else {
-      // Remove from Claude Desktop config (if present)
-      removeClaudeDesktopMemoryServer(options.dryRun ?? false, options.quiet);
-      // Remove a legacy Cursor registration left by another platform's install.
-      // Skipped for `cursor` itself, where uninstallCursor already removed it and
-      // this call could only ever be a no-op.
-      if (options.platform !== 'cursor') removeCursorMemoryServers(options);
-    }
-  }
-
-  log('\n✨ Uninstall complete!', options.quiet);
+  const removed = options.dryRun
+    ? await removePlatform(options)
+    : await withBackupNote(filesWithKey(options), () => removePlatform(options), true);
 
   if (options.platform === 'claude-code' && !options.cleanAll && !options.dryRun) {
     log('\nNote: To also remove the memory server from Claude Desktop config, run:', options.quiet);
     log(`  ${AUTOMEM_NPX_COMMAND} uninstall ${options.platform} --clean-all`, options.quiet);
   } else if (options.platform === 'copilot' && !options.cleanAll && !options.dryRun) {
-    log('\nNote: To also remove the MCP server config from Copilot, run:', options.quiet);
+    log(
+      '\nNote: To also remove an AutoMem server that you named memory, and anything else named automem, from Copilot, run:',
+      options.quiet
+    );
     log(`  ${AUTOMEM_NPX_COMMAND} uninstall copilot --clean-all`, options.quiet);
   }
 
-  // The installer's plugin mode installs the plugin through Claude Code and saves
-  // its endpoint and API key there. Uninstall leaves both; only Claude Code can
-  // remove them (`claude plugin uninstall` also deletes the saved key).
+  // The local plugin may be the user's own install. Only Claude Code can remove it
+  // (`claude plugin uninstall` also deletes the saved key).
   if (options.platform === 'claude-code' && !options.dryRun) {
     log(
-      '\nNote: if you installed the Claude Code plugin, it and any endpoint and API key saved for it are left in place. To remove them, run:',
+      '\nNote: if you installed the local AutoMem plugin for Claude Code, it and the API URL and key saved for it are left in place. To remove them, run:',
       options.quiet
     );
-    log('  claude plugin uninstall automem@verygoodplugins-mcp-automem', options.quiet);
+    log(`  claude plugin uninstall ${CLAUDE_CODE_PLUGIN_REF}`, options.quiet);
   }
+  return removed;
 }
 
 export function parseUninstallArgs(args: string[]): UninstallOptions | null {
@@ -955,5 +1157,5 @@ export async function runUninstallCommand(args: string[] = []): Promise<void> {
   if (!options) {
     process.exit(1);
   }
-  await runUninstall(options);
+  if (!(await runUninstall(options))) process.exitCode = 1;
 }
