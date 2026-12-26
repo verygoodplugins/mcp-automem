@@ -112,8 +112,12 @@ Flags: `--target <local|cloud|existing>`, `--cloud-provider <instapods|railway|o
 `--clients <list>`, `--endpoint`, `--api-key`, `--local-dir`,
 `--claude-code-mode <plugin|settings>`, `--cursor-mode <plugin|files>`,
 `--hermes-mode <mcp|provider|both>`,
+`--mcp-url <url>`, `--transport <stdio|remote>`, `--auth <oauth|header>`,
 `--dry-run`, `--yes`, `--install-docker`, `--no-agent-install`, `--no-welcome`. The same values can be passed as
-`AUTOMEM_*` environment variables. For CI/dotfiles, prefer `--target existing`
+`AUTOMEM_*` environment variables, except `--transport` and `--auth`, which have none.
+`AUTOMEM_MCP_URL` gives the address for `--mcp-url`, but only a run with `--transport remote`
+or `--auth` uses it without asking. These three flags are for an MCP bridge, see
+[Connect with the installer](#connect-with-the-installer). For CI/dotfiles, prefer `--target existing`
 with `--endpoint` and `--api-key`; InstaPods is an interactive browser+paste flow.
 Railway can run non-interactively only when the `railway` CLI is already installed
 and either signed in or authenticated with `RAILWAY_API_TOKEN`, and
@@ -258,11 +262,109 @@ Every `npx` launch command below uses `@verygoodplugins/mcp-automem@latest`, and
 
 ---
 
+## Choose your connection
+
+A host reaches AutoMem in one of three ways. All three use the same memories.
+
+| Mode | What you enter | What the host keeps |
+| --- | --- | --- |
+| **Local** | REST API URL and API key | The API key |
+| **Remote, OAuth** | MCP bridge URL, then you sign in on a web page | Tokens that the bridge issues, never your API token |
+| **Remote, header** | MCP bridge URL and your API token | The API token, which it sends in a request header |
+
+"Local" says where the MCP server runs: on your computer, through `npx`. The AutoMem service behind it can still be hosted.
+
+Take the first line that fits:
+
+1. AutoMem runs in Docker on your computer: use Local. The Docker Compose setup has no MCP bridge.
+2. You have an MCP bridge with [OAuth turned on](#sign-in-with-oauth), and your host can sign in: use Remote, OAuth.
+3. Your host can run `npx`: use Local.
+4. Your host can only send a request header, or it runs unattended and must use the bridge: use Remote, header.
+
+### Two URLs, two services
+
+The REST API and the MCP bridge are two services with two addresses. Never put one in a field for the other.
+
+| | REST API | MCP bridge |
+| --- | --- | --- |
+| Address | `https://<your-api-domain>` | `https://<your-mcp-domain>/mcp` |
+| Used by | Local | Remote, OAuth and Remote, header |
+| Installer flag | `--endpoint` | `--mcp-url` |
+| Variables | `AUTOMEM_API_URL`, `AUTOMEM_API_KEY` | `AUTOMEM_MCP_URL`, `AUTOMEM_MCP_TOKEN` |
+
+The installer checks what answers at each address. It stops, and changes no AI tool, when a flag names the wrong one. `--dry-run` does not check `--endpoint`.
+
+### What a sign-in can do
+
+The sign-in page of the bridge asks for your AutoMem API token and offers two kinds of access:
+
+| Access | Recall | Store, update and link | Delete |
+| --- | --- | --- | --- |
+| **Read only** | Yes | No | No |
+| **Read and write** | Yes | Yes | Yes, with `delete_memory` |
+
+- With **Read only** the assistant cannot store anything. Don't pick it for a tool that should remember what you do there.
+- **Read and write** includes `delete_memory`, which can also delete every memory with a given tag if the bridge supports that. The AutoMem plugin for Cursor and the installer's Hermes entry hide this tool. In other hosts, keep the permission prompt for it.
+- A token in a header can do the same as **Read and write**.
+
+To change the choice, or to end a sign-in on the server, see [Sign in with OAuth](#sign-in-with-oauth).
+
+### What each host supports
+
+| Host | Local | Remote, OAuth | Remote, header | Connect it to a bridge with |
+| --- | --- | --- | --- | --- |
+| [Claude Code](#claude-code) | Yes | Yes | Yes | `install`, or the `automem-remote` plugin |
+| [Cursor](#cursor-ide) | Yes | Yes | Yes | `install`, or the form of the plugin |
+| [OpenAI Codex](#openai-codex) | Yes | Yes | Yes | `install` |
+| [Grok Build](#grok-build) | Yes | Yes | Yes | `install` |
+| [Hermes Agent](#hermes-agent) | Yes | Yes | Yes | `install` or `hermes`, not in provider mode |
+| [GitHub Copilot CLI](#github-copilot-cli-and-vs-code) | Yes | Yes | Yes | `copilot` |
+| [OpenClaw](#openclaw) | Yes | No | No | |
+| [Claude connector](#claude-web-desktop-ios-android) (web, Desktop, mobile) | No | Yes | Yes | The connector form |
+| [ChatGPT on the web](#chatgpt-and-grok) | No | Yes | No | The custom MCP server form |
+| [Grok Bot](#grok-bot) | Yes | Not verified | Not verified | |
+
+For OpenClaw, "No" means that the AutoMem installer and plugin have no remote setup for it. Other hosts have their own remote steps: [grok.com](#chatgpt-and-grok), [ElevenLabs Agents](#elevenlabs-agents), the [GitHub Copilot coding agent](#optional-connect-via-remote-mcp-httpsse-bridge) and [Google Antigravity](#optional-use-the-remote-mcp-sidecar-instead).
+
+### Connect with the installer
+
+Name the tools and the bridge. OAuth is the default:
+
+```bash
+npx @verygoodplugins/mcp-automem@latest install --target existing \
+  --clients codex,cursor --mcp-url "https://<your-mcp-domain>/mcp"
+```
+
+The installer writes the connection and prints the sign-in step of each tool. You do the sign-in yourself, in the tool. Add `--dry-run` to see the plan first.
+
+Without these flags, a run in a terminal asks for the bridge when AutoMem is not on this computer: "MCP bridge URL (leave blank for a local connection)". For a new Railway server it uses the bridge of that server if OAuth is on there. If the bridge has no OAuth, the tools get a local connection and the installer says so.
+
+To send a token instead of signing in, for example in CI, set `AUTOMEM_MCP_TOKEN` from your secret store and use `--auth header`:
+
+```bash
+npx @verygoodplugins/mcp-automem@latest install --yes --target existing \
+  --clients grok --auth header --mcp-url "https://<your-mcp-domain>/mcp"
+```
+
+- The token is the `AUTOMEM_API_TOKEN` of the AutoMem server behind the bridge. The installer reads it from `AUTOMEM_MCP_TOKEN`, or asks for it in a terminal. There is no flag for it, and a URL with a token in it is refused. Other programs can read a command line, and URLs end up in logs.
+- If you also set `AUTOMEM_MCP_URL`, it must name the same bridge. Otherwise the token is not used.
+- Before it changes a tool, the installer tests the token with one recall. It cannot test an OAuth connection, because you sign in later.
+- A run with `--yes`, or without a terminal, connects to a bridge only when `--mcp-url`, `--transport remote` or `--auth` asks for it. If the bridge cannot be used, the run stops. It does not fall back to a local connection.
+- Name the tools with `--clients`. The default list includes OpenClaw, which needs the REST API URL as well.
+- The `codex`, `grok` and `cursor` commands refuse these flags, so use `install` for them. `hermes` and `copilot` take the same three flags. `copilot` is not in the `--clients` list.
+- To go back to a local connection, run `install` again with `--transport stdio`, `--target existing`, `--endpoint` and `AUTOMEM_API_KEY`.
+
+A bridge on AutoMem 0.17 can do less than the local MCP server. It cannot replace a memory in one step, store in batches, delete by tag, add typed properties to links, or change validity dates on update. The installer says so when that applies. Upgrading the bridge adds these.
+
+**Check it with a recall.** After you connect or sign in, start a new session and ask "What do you remember about me?". The host must call `recall_memory` without an authentication error. An empty answer is fine on a new server. A health check is not enough, because it does not test the token.
+
+---
+
 ## Remote MCP via HTTP (Sidecar)
 
 Some clients can't run a local process. Claude on the web and on your phone, ChatGPT, ElevenLabs Agents, anything hosted that only speaks MCP over HTTPS. The remote MCP sidecar is a small service that sits next to your AutoMem API and serves the same six tools at `https://<your-mcp-domain>/mcp`. The AutoMem repo calls it the MCP bridge.
 
-If your client can run `npx`, skip this and use its stdio setup further down. One less service to run.
+If your client can run `npx`, you don't need a bridge: its local setup is further down, with one less service to run. If you have a bridge already, [Choose your connection](#choose-your-connection) says which hosts can use it.
 
 ### Deploy the remote MCP sidecar
 
@@ -377,7 +479,7 @@ If ChatGPT connects without sending you to a sign-in page, stop. The sidecar is 
 Grok:
 
 - On grok.com, open **Connectors**, select **New Connector**, then **Custom**. Enter `https://<your-mcp-domain>/mcp` and sign in on the page that opens.
-- In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in. To skip OAuth, give the connector an `Authorization` header with the value `Bearer <AUTOMEM_API_TOKEN>` instead. Don't paste the token into chat.
+- In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in. To skip OAuth, give the connector an `Authorization` header with the value `Bearer <AUTOMEM_API_TOKEN>` instead. Don't paste the token into chat. We have not verified either route on Grok Bot.
 
 Grok Bot has a second route, the [AutoMem plugin](#grok-bot). It can run the local MCP server on the Bot computer, which needs no bridge, or connect to your MCP bridge through its **Remote MCP URL** field. In both cases the plugin hides `delete_memory` on purpose. The bridge's own sign-in has no such setting: **Read and write** includes `delete_memory`, and **Read only** can't store.
 
@@ -564,6 +666,13 @@ The session-start hook supplies recall guidance through Cursor's `additional_con
 
 Create a new Agent conversation so the session-start hook can run. In Cursor's MCP settings, confirm that the AutoMem server is enabled and exposes six tools. Ask it to check database health, then recall context relevant to your project. Current Cursor versions can discover the tools through an MCP dispatcher; the rule also includes direct tool-name examples for older versions. If the service is unavailable, restore its connection and retry; memory access should not block normal project work.
 
+**Connect Cursor to an MCP bridge.** There is one AutoMem plugin for Cursor, for local and remote connections. Two ways to set it up:
+
+- **With the installer:** run `install` with `--clients cursor` and `--mcp-url`, see [Connect with the installer](#connect-with-the-installer). The installed copy holds the bridge URL, so there is no form to fill in. With `--auth header` the token is in that copy too, in its `.cursor-plugin/plugin.json` (owner-only on macOS and Linux). The `cursor` command does not take `--mcp-url`.
+- **With the plugin's form:** the marketplace plugin, or a copy that you made by hand, has a **Remote MCP URL** field. Enter `https://<your-mcp-domain>/mcp` there, not in **AutoMem API URL**. Leave **Remote MCP token** empty to sign in with OAuth. When **Remote MCP URL** is filled, Cursor uses the bridge and ignores the API URL and key.
+
+For OAuth, open Cursor's settings, then **MCP**, and sign in to `memory`. Then [check it with a recall](#connect-with-the-installer). The plugin hides `delete_memory` in every mode. With `--cursor-mode files` the entry goes into `~/.cursor/mcp.json` instead, and nothing hides that tool. `uninstall cursor` removes the bridge connection that the installer wrote.
+
 ### 2. Existing Service and One-Click Setup
 
 To configure Cursor directly against an existing service:
@@ -673,6 +782,65 @@ npx @verygoodplugins/mcp-automem@latest uninstall claude-code --clean-all
 
 `uninstall claude-code` also removes the plugin's five allow rules above, so run it before the guided installer, or re-run the installer afterwards.
 
+#### Remote plugin: `automem-remote`
+
+`automem` runs the local MCP server. To use an [MCP bridge](#choose-your-connection), install `automem-remote` instead. It has the same hooks, skill and commands, and no local server.
+
+1. Install it in Claude Code:
+
+   ```text
+   /plugin marketplace add verygoodplugins/mcp-automem
+   /plugin install automem-remote@verygoodplugins-mcp-automem
+   ```
+
+2. Fill in the form:
+   - **Remote MCP URL**: `https://<your-mcp-domain>/mcp`. This is the bridge, not the REST API URL.
+   - **Remote MCP token**: leave it empty to sign in with OAuth. Fill it only for a bridge without OAuth or for a headless run. It is the `AUTOMEM_API_TOKEN` set on your AutoMem server, and the plugin sends it in a header.
+3. Turn the local plugin off if you have it. With both enabled, every memory tool appears twice:
+
+   ```bash
+   claude plugin disable automem@verygoodplugins-mcp-automem
+   ```
+
+4. Sign in, unless you filled in the token. Open `/mcp` in Claude Code, choose the `memory` server of this plugin and authenticate. Or run this in a terminal:
+
+   ```bash
+   claude mcp login plugin:automem-remote:memory
+   ```
+
+   The page asks for your AutoMem API token and for **Read only** or **Read and write**. See [What a sign-in can do](#what-a-sign-in-can-do).
+5. Start a new session, ask "What do you remember about me?" and check that Claude called `recall_memory` without an authentication error.
+
+The installer does steps 1 to 3 when `claude` is on your PATH, and then prints the sign-in command:
+
+```bash
+npx @verygoodplugins/mcp-automem@latest install --target existing \
+  --clients claude-code --mcp-url "https://<your-mcp-domain>/mcp"
+```
+
+It also adds the allow rules for this plugin. They are not the ones of `automem`. If you installed with `/plugin`, approve each tool on first use or add them yourself:
+
+```text
+"mcp__plugin_automem-remote_memory__store_memory",
+"mcp__plugin_automem-remote_memory__recall_memory",
+"mcp__plugin_automem-remote_memory__associate_memories",
+"mcp__plugin_automem-remote_memory__update_memory",
+"mcp__plugin_automem-remote_memory__check_database_health"
+```
+
+`delete_memory` is left out here too, so Claude Code asks before it runs.
+
+- If your claude.ai account has a connector for the same bridge, Claude Code loads that as well. Turn one of the two off in `/mcp`.
+- Claude Code cannot clear a saved token. To go from a token to OAuth, uninstall this plugin and install it again. The installer does that for you.
+
+To remove it, with the token saved for it:
+
+```bash
+claude plugin uninstall automem-remote@verygoodplugins-mcp-automem
+```
+
+`npx @verygoodplugins/mcp-automem@latest uninstall claude-code` removes it too, together with the settings-level hooks and the allow rules of both plugins. It leaves the local plugin itself as it is. If that one is off, turn it on again with `claude plugin enable automem@verygoodplugins-mcp-automem`.
+
 ### Option B: CLI installer (settings-level)
 
 For locked-down environments without plugin support, or if you prefer hooks and permissions written directly into `~/.claude/`:
@@ -695,6 +863,8 @@ Add AutoMem to `~/.claude.json`:
   }
 }
 ```
+
+For an MCP bridge, don't add this entry. Run the installer with `--claude-code-mode settings` and `--mcp-url`, see [Connect with the installer](#connect-with-the-installer). It adds the server `memory` for your user, and the hooks and permissions of step 2. Sign in with `claude mcp login memory`.
 
 #### 2. Install hooks and permissions
 
@@ -748,6 +918,8 @@ Ask Claude Code:
 ```
 Check the health of the AutoMem service
 ```
+
+Then ask "What do you remember about me?". Only a recall tests your key or sign-in.
 
 See **[Claude Code Integration Guide](templates/CLAUDE_CODE_INTEGRATION.md)** for more details.
 
@@ -898,6 +1070,14 @@ The MCP server config lives in different places for CLI vs VS Code:
 }
 ```
 
+**MCP bridge** -- the `copilot` command registers it in the Copilot CLI `mcp-config.json`:
+
+```bash
+npx @verygoodplugins/mcp-automem@latest copilot --mcp-url "https://<your-mcp-domain>/mcp"
+```
+
+Then sign in from Copilot CLI with `/mcp auth automem` and [check it with a recall](#connect-with-the-installer). With `--auth header` the command reads the token from `AUTOMEM_MCP_TOKEN` and saves it in `mcp-config.json` as plain text, because Copilot CLI expands no variables there. The file is owner-only on macOS and Linux. Keep the token out of files that you commit. We have not verified that VS Code reads this file.
+
 ### 2. Install Hooks and Memory Rules
 
 ```bash
@@ -917,6 +1097,10 @@ Re-running the command also deletes the orphaned files from the retired session-
 | `--format cli\|vscode\|both` | `both` | Which memory rules and hook event names to install. `cli` = camelCase hooks + CLI rules only. `vscode` = PascalCase hooks + VS Code rules only. `both` = both hook event spellings + both rule sets. |
 | `--profile lean\|full` | `lean` | `lean` (default, silent) = session-start recall + `postToolUse` store tracker. `full` = adds the opt-in `agentStop` storage nudge that re-wakes the agent for one closing turn (once per session) when nothing durable was stored. |
 | `--dir <path>` | `$COPILOT_HOME` or `~/.copilot` | Target installation directory |
+| `--endpoint <url>` | `$AUTOMEM_API_URL`, the saved one, or `http://127.0.0.1:8001` | REST API for the local MCP server. The key is read from `AUTOMEM_API_KEY`, never from a flag |
+| `--mcp-url <url>` | | Connect to this MCP bridge instead of the local MCP server |
+| `--transport stdio\|remote` | `stdio`, or the bridge connection that is there | `stdio` switches from a bridge back to the local MCP server |
+| `--auth oauth\|header` | `oauth` | Sign in to the bridge, or send the token from `AUTOMEM_MCP_TOKEN` |
 | `--dry-run` | | Preview changes without writing files |
 | `--yes` | | Skip confirmation prompts |
 | `--quiet` | | Suppress output |
@@ -940,7 +1124,7 @@ Check the health of the AutoMem service
 npx @verygoodplugins/mcp-automem@latest uninstall copilot --yes
 ```
 
-This also removes the AutoMem server named `automem` from the target Copilot `mcp-config.json`. Add `--clean-all` to also remove an AutoMem server that you named `memory`, and any other server named `automem`.
+This also removes the AutoMem server that the installer wrote to the target Copilot `mcp-config.json`, whatever you renamed it to. An AutoMem server that you changed or wrote yourself stays, and the command names it. Add `--clean-all` to also remove an AutoMem server that you named `memory`, and any other server named `automem`.
 
 ---
 
@@ -1040,6 +1224,21 @@ AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
 AUTOMEM_API_KEY = "your-automem-api-token"
 ```
 
+**MCP bridge.** Run `install` with `--clients codex` and `--mcp-url`, see [Connect with the installer](#connect-with-the-installer). The `codex` command does not take `--mcp-url`. By hand, use this entry in `~/.codex/config.toml` instead of the ones above:
+
+```toml
+[mcp_servers.memory]
+url = "https://<your-mcp-domain>/mcp"
+```
+
+Then sign in and start a new session:
+
+```bash
+codex mcp login memory
+```
+
+With `--auth header` the installer saves the token in the owner-only file `~/.codex/automem/mcp-headers.json`. If your Codex cannot read it from there, and always on Windows, the installer does not save it. It lists a manual step instead, and exits with code 1: export `AUTOMEM_MCP_TOKEN` before you start Codex.
+
 ### 4. Start a Codex session
 
 Start a new Codex session to load the connection. The guided installer can launch
@@ -1054,6 +1253,8 @@ Check the health of the AutoMem service
 ```
 
 You should see connection status for FalkorDB and Qdrant.
+
+Then ask "What do you remember about me?". Only a recall tests your key or sign-in.
 
 ### How to Use with Codex
 
@@ -1177,6 +1378,15 @@ npx @verygoodplugins/mcp-automem@latest hermes --mode both
 
 Every mode uses the server name `automem`. If a local server of another kind has that name, the command replaces it (provider mode removes it) and prints where the backup with the old entry is.
 
+**MCP bridge.** `--mode mcp` can connect to an MCP bridge instead of the local MCP server:
+
+```bash
+npx @verygoodplugins/mcp-automem@latest hermes --mode mcp --mcp-url "https://<your-mcp-domain>/mcp"
+hermes mcp login automem
+```
+
+With `--auth header` the token comes from `AUTOMEM_MCP_TOKEN` and is saved in `$HERMES_HOME/.env`. The memory provider always uses the REST API, so `--mode provider` refuses a bridge, and `--mode both` needs `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` as well. If you use the guided installer, add `--hermes-mode mcp`: in a terminal it otherwise suggests the provider. After `hermes mcp test automem`, [check it with a recall](#connect-with-the-installer).
+
 ### 2. Verify
 
 ```bash
@@ -1254,6 +1464,8 @@ Then check the Hermes logs for AutoMem prefetch diagnostics. The debug path repo
 
 ## Grok Bot
 
+> **Remote connections on Grok Bot are not verified by us.** The **Remote MCP** fields and custom connectors described below follow the vendor's documentation and the plugin's form. We have not tested them on Grok Bot. Use the local MCP server there, with a REST API URL that the cloud can reach.
+
 Grok Bot is separate from the Grok Build CLI. Its desktop and mobile apps share account-level connections and one cloud Bot computer. A command-based MCP server runs on that computer, not on your phone or your Mac, so the plugin's `npx` server already gives you memory on the go. `localhost` on the Bot computer is not your machine: use an HTTPS AutoMem URL reachable from the cloud, such as your Railway deployment.
 
 The AutoMem plugin ships a Grok Bot/Cursor manifest at `plugins/automem/.cursor-plugin/plugin.json` next to the Claude Code one. It declares the **AutoMem** display name and logo, a `variables` configuration form, an always-on memory rule (`rules/automem.mdc`), and a Cursor-native `sessionStart` hook that derives the project slug from the workspace folder. The MCP server id stays `memory`. The form has two pairs of fields, and you fill in one: **AutoMem API URL** and **AutoMem API key** run the local MCP server, while **Remote MCP URL** and an optional **Remote MCP token** connect to an MCP bridge. The plugin exposes every AutoMem tool except `delete_memory`, because a Bot that reads mail and web pages is prompt-injectable and delete-by-tag has no dry run; corrections go through `update_memory` instead. Claude Code keeps using `.claude-plugin/plugin.json` and its `userConfig` fields.
@@ -1311,6 +1523,8 @@ writing anything. To wire it up by hand instead, copy
 
 > If `disabled_mcp_servers` in `config.toml` contains `"memory"`, Grok ignores the server
 > entry entirely. The installer warns when it sees this; remove the name from that list.
+
+**MCP bridge.** Use the guided installer with `--clients grok` and `--mcp-url`, see [Connect with the installer](#connect-with-the-installer). The `grok` command does not take `--mcp-url`. The installer writes the bridge URL to `[mcp_servers.memory]` in place of the `npx` command. To sign in, start Grok, run `/mcps`, select `memory` and press `i`. With `--auth header` there is no sign-in: the token is in `~/.grok/automem/mcp-token` (owner-only on macOS and Linux). Then [check it with a recall](#connect-with-the-installer).
 
 ### Verify
 

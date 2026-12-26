@@ -161,6 +161,8 @@ learns how you work and shows you the memory operations as they happen. Choose
 
 Claude Code prompts for your AutoMem URL and API key at enable time, bundles the MCP server and silent recall/store-tracking hooks, and auto-updates. Prefer hooks and permissions written directly into `~/.claude/` instead? Run `npx @verygoodplugins/mcp-automem@latest claude-code`.
 
+Have an MCP bridge (a URL ending in `/mcp`)? Install `automem-remote@verygoodplugins-mcp-automem` instead and [sign in with OAuth](INSTALLATION.md#remote-plugin-automem-remote). Enable only one of the two plugins.
+
 On Windows, the hook payload assumes a POSIX shell environment such as Git Bash, MSYS2, or WSL — only `bash` is required (the hooks are pure bash+sed).
 
 **For Cursor IDE:**
@@ -188,6 +190,8 @@ The one-click button configures only the MCP server for a local AutoMem instance
 An optional sidecar service (deployable to Railway or any Docker host) puts AutoMem behind an HTTPS MCP endpoint for clients that can't run a local process: Claude on the web, Desktop and mobile, ElevenLabs Agents, and anything else that can send an `Authorization` header. It speaks **Streamable HTTP**, with SSE for older clients. ChatGPT and Grok sign in with OAuth instead, which the sidecar has from AutoMem v0.17.0.
 
 👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, header auth, OAuth sign-in, and per-client steps.
+
+Claude Code, Cursor, OpenAI Codex, Grok Build, Hermes Agent and GitHub Copilot CLI can use the bridge too, instead of the local MCP server. **[Choose your connection](INSTALLATION.md#choose-your-connection)** compares the options and has the commands.
 
 ## Architecture
 

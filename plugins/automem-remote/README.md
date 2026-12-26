@@ -63,7 +63,7 @@ To use your bridge in Cursor, use the
 [`automem`](../automem/README.md#cursor-and-grok-bot) plugin and fill in its
 **Remote MCP URL**. The marketplace plugin has that field, and so does a copy you
 make by hand in `~/.cursor/plugins/local/automem`. The copy that the guided
-installer makes does not: it only runs the local MCP server.
+installer makes has no form: `install --clients cursor --mcp-url <url>` connects it.
 
 ## Tool names
 
