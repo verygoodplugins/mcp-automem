@@ -672,7 +672,7 @@ describe('uninstall codex', () => {
     expect(fs.existsSync(path.join(path.dirname(userFile), 'connection.json'))).toBe(false);
   });
 
-  it('keeps a foreign memory server and does not remove anything during a dry run', async () => {
+  it('keeps a foreign memory server, but not our key, and changes nothing in a dry run', async () => {
     const codexHome = path.join(tmpDir, '.codex');
     await applyCodexSetup({
       rulesPath: path.join(tmpDir, 'AGENTS.md'),
@@ -693,9 +693,42 @@ describe('uninstall codex', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(original);
     expect(fs.existsSync(connectionPath)).toBe(true);
     fs.writeFileSync(configPath, '[mcp_servers.memory]\ncommand = "foreign"\n');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await runUninstall({ platform: 'codex', projectDir: tmpDir, yes: true, quiet: true });
+    expect(warn.mock.calls.join()).toContain('the MCP server "memory" was left in');
+    warn.mockRestore();
     expect(fs.readFileSync(configPath, 'utf8')).toContain('foreign');
-    expect(fs.existsSync(connectionPath)).toBe(true);
+    expect(fs.existsSync(connectionPath)).toBe(false);
+  });
+
+  it('cleans the folder of --dir too when it is a Codex home that setup made', async () => {
+    const project = path.join(tmpDir, 'project');
+    const home = path.join(tmpDir, 'work-codex');
+    fs.mkdirSync(project);
+    const rulesPath = path.join(project, 'AGENTS.md');
+    const setup = { rulesPath, endpoint: 'https://example.test', quiet: true };
+    await applyCodexSetup({ ...setup, targetDir: home, apiKey: 'fake-work-key' });
+    await applyCodexSetup({ ...setup, apiKey: 'fake-home-key' });
+    const configs = [home, path.join(tmpDir, '.codex')].map((it) => path.join(it, 'config.toml'));
+
+    const before = configs.map((it) => fs.readFileSync(it, 'utf8'));
+    await runUninstall({ platform: 'codex', projectDir: home, dryRun: true, quiet: true });
+    expect(configs.map((it) => fs.readFileSync(it, 'utf8'))).toEqual(before);
+
+    await runUninstall({ platform: 'codex', projectDir: home, yes: true, quiet: true });
+    for (const config of configs) {
+      expect(fs.readFileSync(config, 'utf8')).not.toContain('mcp_servers');
+      expect(fs.existsSync(path.join(path.dirname(config), 'automem'))).toBe(false);
+    }
+    expect(fs.readFileSync(rulesPath, 'utf8')).toContain('BEGIN AUTOMEM CODEX RULES');
+  });
+
+  it('does not touch a config.toml in a project folder that setup did not make', async () => {
+    const config = path.join(tmpDir, 'config.toml');
+    const text = '[mcp_servers.memory]\ncommand = "npx"\nargs = ["@verygoodplugins/mcp-automem"]\n';
+    fs.writeFileSync(config, text);
+    await runUninstall({ platform: 'codex', projectDir: tmpDir, yes: true, quiet: true });
+    expect(fs.readFileSync(config, 'utf8')).toBe(text);
   });
 
   it('strips the AutoMem block from AGENTS.md and leaves a backup', async () => {
