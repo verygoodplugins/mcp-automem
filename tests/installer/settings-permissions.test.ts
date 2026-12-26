@@ -25,6 +25,7 @@ import {
   CLAUDE_CODE_MCP_PERMISSIONS,
   CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
   CLAUDE_CODE_PLUGIN_TOOL_PREFIX,
+  CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
 } from '../../src/cli/claude-code.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -218,6 +219,49 @@ describe('Claude Code plugin tool pre-approval', () => {
     expect(second).toEqual({ settingsPath: settingsPath(), changed: false });
     expect(fs.readFileSync(settingsPath(), 'utf8')).toBe(afterFirst);
     expect(backups()).toHaveLength(1);
+  });
+
+  it('remote plugin permissions: take back the approval of deletion from settings mode', async () => {
+    await applyClaudeCodeSetup({ targetDir, quiet: true, remote: false });
+    const settingsPath = path.join(targetDir, 'settings.json');
+    const allow = () => JSON.parse(fs.readFileSync(settingsPath, 'utf8')).permissions.allow;
+    applyClaudeCodePluginPermissions({ targetDir, quiet: true, remote: true });
+    const wanted = allow();
+    expect(wanted).toContain('mcp__memory__recall_memory');
+    expect(JSON.stringify(wanted)).not.toContain('delete_memory');
+    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    // One rule too many and one missing: the count alone tells nothing.
+    settings.permissions.allow = ['mcp__memory__delete_memory', ...wanted.slice(0, -1)];
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const run = () =>
+      applyClaudeCodePluginPermissions({ targetDir, quiet: true, remote: true }).changed;
+    expect(run()).toBe(true);
+    expect(allow()).toEqual(wanted);
+    expect(run()).toBe(false);
+  });
+
+  it('remote plugin permissions: five rules of its own, none for delete_memory', () => {
+    applyClaudeCodePluginPermissions({ targetDir, quiet: true, remote: true });
+
+    const { name, mcpServers } = JSON.parse(
+      fs.readFileSync(
+        path.join(REPO_ROOT, 'plugins/automem-remote/.claude-plugin/plugin.json'),
+        'utf8'
+      )
+    ) as { name: string; mcpServers: Record<string, unknown> };
+    const prefix = `mcp__plugin_${name}_${Object.keys(mcpServers)[0]}__`;
+    const allow = readSettings().permissions?.allow ?? [];
+    expect(allow).toEqual([...CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS]);
+    expect(allow).toEqual(
+      CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS.map((rule) =>
+        rule.replace(CLAUDE_CODE_PLUGIN_TOOL_PREFIX, prefix)
+      )
+    );
+    expect(allow).toHaveLength(5);
+    expect(allow.join()).not.toContain('delete_memory');
+
+    applyClaudeCodePluginPermissions({ targetDir, quiet: true });
+    expect(readSettings().permissions?.allow).toHaveLength(10);
   });
 
   it('plugin permissions only add: retired grants and every other key survive', () => {
