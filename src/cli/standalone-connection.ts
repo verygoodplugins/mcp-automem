@@ -4,7 +4,7 @@ import { CLIENT_REMOTE_CAPABILITY } from './clients.js';
 import { decideConnectionMode, type RemoteConnection } from './connection.js';
 import {
   asksForRemote,
-  bridgeGapNote,
+  BRIDGE_GAP_NOTE,
   connectionErrorText,
   readConnectionOptions,
   resolveBridgeToken,
@@ -57,15 +57,12 @@ export async function resolveStandaloneConnection(params: {
 
   const { mcpUrl } = bridge;
   if (decision.mode === 'remote-oauth') {
-    return {
-      connection: { transport: 'remote', auth: 'oauth', mcpUrl },
-      notes: [bridgeGapNote('oauth')],
-    };
+    return { connection: { transport: 'remote', auth: 'oauth', mcpUrl }, notes: [] };
   }
   const token = params.dryRun ? PREVIEW_TOKEN : await resolveBridgeToken({ env, mcpUrl });
   const connection: RemoteConnection = { transport: 'remote', auth: 'header', mcpUrl, token };
   if (params.dryRun) return { connection, notes: [] };
   const verified = await verifyBridgeRecall({ mcpUrl, token });
   if (!verified.ok) throw new Error(verified.message);
-  return { connection, notes: verified.hasGap ? [bridgeGapNote('header')] : [] };
+  return { connection, notes: verified.hasGap ? [BRIDGE_GAP_NOTE] : [] };
 }

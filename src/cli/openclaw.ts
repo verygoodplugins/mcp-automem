@@ -26,6 +26,8 @@ import { shellWord } from './kept-remote.js';
 import { withHostCommandOptions } from './plugin-command.js';
 import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 
 export const OPENCLAW_RULES_START = '<!-- BEGIN AUTOMEM OPENCLAW RULES -->';
 export const OPENCLAW_RULES_END = '<!-- END AUTOMEM OPENCLAW RULES -->';
@@ -1383,21 +1385,21 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
     cleanOldAgentsBlock(workspaceDir, cliOptions);
   }
 
-  log('', cliOptions.quiet);
-  log('OpenClaw AutoMem setup complete.', cliOptions.quiet);
-  if (cliOptions.mode === 'plugin') {
-    log(
-      'Next: restart the OpenClaw gateway so the plugin and bundled skill are reloaded.',
-      cliOptions.quiet
-    );
-  } else if (cliOptions.mode === 'mcp') {
-    log(
-      'Next: start a new session so OpenClaw loads the mcporter-backed AutoMem tools.',
-      cliOptions.quiet
-    );
-  } else {
-    log('Next: start a new session so OpenClaw loads the legacy curl skill.', cliOptions.quiet);
+  if (cliOptions.dryRun) {
+    log('\nDry run: no files were changed.', cliOptions.quiet);
+    return;
   }
+  log(
+    renderFinish({
+      title: 'OpenClaw is set up. To finish:',
+      steps: [
+        ...(cliOptions.mode === 'plugin' ? [{ text: 'Restart the OpenClaw gateway.' }] : []),
+        FIRST_RECALL_STEP,
+      ],
+      guides: [{ label: 'OpenClaw', url: CLIENT_GUIDES.openclaw }],
+    }),
+    cliOptions.quiet
+  );
 }
 
 export function parseArgs(args: string[]): OpenClawSetupOptions {

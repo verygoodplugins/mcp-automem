@@ -9,12 +9,11 @@ import {
 } from './theme.js';
 import { bulletList, keyValueRows, statusMark } from './table.js';
 import { badge, makeLogger, noteBox, sectionTitle } from './messages.js';
-import { renderSuccessCard, renderSuccessOutro } from './brand.js';
 import { escapeCliText, formatJson, joinCliList, truncateCliText } from './output.js';
 import { animationEnabled, revealHeroLine, revealLines } from './animate.js';
 import { startChecklist } from './checklist.js';
 import { startSpinner } from './tasks.js';
-import { WORDMARK_WIDTH, centerBlock, centerLine } from '../install-ui.js';
+import { WORDMARK, WORDMARK_WIDTH, centerBlock, centerLine } from '../install-ui.js';
 
 const stream = process.stdout;
 
@@ -189,22 +188,6 @@ describe('ui/output', () => {
   });
 });
 
-describe('ui/brand', () => {
-  it('renders a branded success outro with the title and next steps', () => {
-    const outro = renderSuccessOutro('AutoMem is installed', ['endpoint  https://x'], stream);
-    expect(outro).toContain('AutoMem is installed');
-    expect(outro).toContain('endpoint  https://x');
-  });
-
-  it('renderSuccessCard falls back to a clean outro without color/unicode (CI/pipe)', () => {
-    const card = renderSuccessCard('AutoMem is installed', ['endpoint  https://x'], stream);
-    expect(card).toContain('AutoMem is installed');
-    expect(card).toContain('endpoint  https://x');
-    // non-TTY fallback must not emit a box border or cursor escapes
-    expect(card).not.toContain('╭');
-  });
-});
-
 describe('ui/checklist', () => {
   it('degrades pending/running glyphs to ASCII when unicode is off', () => {
     const prev = process.env.AUTOMEM_ASCII;
@@ -348,6 +331,10 @@ describe('install-ui/centering', () => {
     // colored input centers by visible width, not byte length
     const colored = makeTheme(stream, { color: 'always' }).style.gold('AutoMem');
     expect(stripAnsi(centerLine(colored)).trimStart()).toBe('AutoMem');
+  });
+
+  it('draws the wordmark without the escape of its backtick', () => {
+    expect(WORDMARK).toContain('__ `__');
   });
 
   it('shifts a multi-line block by a uniform pad, preserving internal layout', () => {

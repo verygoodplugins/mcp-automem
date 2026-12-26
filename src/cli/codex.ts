@@ -32,7 +32,9 @@ import { GROK_MCP_SERVER_NAME, usesPrivateFile } from './grok-config.js';
 import { findKeptRemote, hostFolderFlag, sameHostCommand } from './kept-remote.js';
 import { readOwnedEntry } from './ownership.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
-import { refuseConnectionFlags } from './connection-input.js';
+import { refuseConnectionFlags, signInStep } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import { InstallError } from './install-error.js';
 
 export interface CodexSetupOptions extends CommonOptions {
@@ -198,11 +200,19 @@ export async function applyCodexSetup(cliOptions: CodexSetupOptions): Promise<Ho
   for (const step of result.stepsToDo) log(`  ⚠️  ${step}`, cliOptions.quiet);
   if (cliOptions.dryRun) return result;
 
-  log('✨ Codex AutoMem setup complete! Next steps:', cliOptions.quiet);
-  if (connection?.transport === 'remote' && connection.auth === 'oauth') {
-    log('  Sign in: codex mcp login memory', cliOptions.quiet);
-  }
-  log('  Start a new Codex session to use memory.', cliOptions.quiet);
+  log(
+    renderFinish({
+      title: 'Codex is set up. To finish:',
+      steps: [
+        ...(connection?.transport === 'remote' && connection.auth === 'oauth'
+          ? [{ text: `Sign in: ${signInStep('codex')}` }]
+          : []),
+        FIRST_RECALL_STEP,
+      ],
+      guides: [{ label: 'Codex', url: CLIENT_GUIDES.codex }],
+    }),
+    cliOptions.quiet
+  );
   return result;
 }
 

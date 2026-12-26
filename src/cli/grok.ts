@@ -39,7 +39,9 @@ import {
 } from './connection.js';
 import { assertApiKnown, findKeptRemote, hostFolderFlag, sameHostCommand } from './kept-remote.js';
 import { readOwnedEntry, removeOwnedFiles, writeRemoteEntry } from './ownership.js';
-import { refuseConnectionFlags } from './connection-input.js';
+import { refuseConnectionFlags, signInStep } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import { InstallError } from './install-error.js';
 
 export interface GrokSetupOptions extends CommonOptions {
@@ -249,17 +251,17 @@ export async function applyGrokSetup(cliOptions: GrokSetupOptions): Promise<Host
   log(`  ✅ AutoMem rules installed in ${path.basename(rulesPath)}`, cliOptions.quiet);
   for (const line of diagnostics) log(line, cliOptions.quiet);
 
-  log('\n✨ Grok AutoMem setup complete! Next steps:', cliOptions.quiet);
-  log('  1. Start a new Grok session (existing sessions keep the old MCP child)', cliOptions.quiet);
-  if (kept) return { stepsToDo: [] };
   log(
-    `  2. Confirm: grok mcp list  →  memory: ${remote ? remote.mcpUrl : 'npx -y @verygoodplugins/mcp-automem@latest'}`,
-    cliOptions.quiet
-  );
-  log(
-    remote?.auth === 'oauth'
-      ? '  3. Sign in: run /mcps, select memory, press i'
-      : '  3. Prefer native config.toml over Claude/Cursor compat imports for AutoMem',
+    renderFinish({
+      title: 'Grok Build is set up. To finish:',
+      steps: [
+        ...(!kept && remote?.auth === 'oauth'
+          ? [{ text: `Sign in from Grok Build: ${signInStep('grok')}` }]
+          : []),
+        FIRST_RECALL_STEP,
+      ],
+      guides: [{ label: 'Grok Build', url: CLIENT_GUIDES.grok }],
+    }),
     cliOptions.quiet
   );
   return { stepsToDo: [] };

@@ -4,6 +4,8 @@ import { fileURLToPath } from 'url';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import type { Connection, HostSetupResult } from './connection.js';
 import { expandConnectionArgs, parseConnectionFlags, signInStep } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import {
   copilotMcpConfigPath,
   findKeptCopilotRemote,
@@ -668,32 +670,20 @@ export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promis
       );
       log('', options.quiet);
     }
-    log('Next steps:', options.quiet);
-    log('1. Restart Copilot', options.quiet);
-    if (connection?.transport === 'remote' && connection.auth === 'oauth') {
-      log(`   Then sign in from Copilot CLI: ${signInStep('copilot')}`, options.quiet);
-    }
-    if (isCopilotHome) {
-      log(
-        '2. If VS Code shows every memory tool twice, remove the AutoMem entry from',
-        options.quiet
-      );
-      log('   .vscode/mcp.json or from your VS Code settings.', options.quiet);
-    }
-    log('', options.quiet);
-    log('Note: Copilot will prompt to approve AutoMem MCP tools on first use', options.quiet);
     log(
-      `per project. Approvals are saved to ${path.join(targetDir, 'permissions-config.json')}.`,
+      renderFinish({
+        title: 'Copilot is set up. To finish:',
+        steps: [
+          { text: 'Restart Copilot.' },
+          ...(connection?.transport === 'remote' && connection.auth === 'oauth'
+            ? [{ text: `Sign in from Copilot CLI: ${signInStep('copilot')}` }]
+            : []),
+          FIRST_RECALL_STEP,
+        ],
+        guides: [{ label: 'Copilot', url: CLIENT_GUIDES.copilot }],
+      }),
       options.quiet
     );
-    log('', options.quiet);
-    log('Note: Hook scripts run with -NoProfile on Windows to prevent PowerShell', options.quiet);
-    log('profile output from corrupting hook JSON payloads. If a hook script needs', options.quiet);
-    log(
-      'custom PATH entries or modules from your profile, move that setup into the',
-      options.quiet
-    );
-    log('script itself or into environment variables.', options.quiet);
   }
   return { stepsToDo: [], ...(notes.length > 0 ? { notes } : {}) };
 }

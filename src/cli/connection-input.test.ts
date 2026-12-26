@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   asksForRemote,
-  bridgeGapNote,
-  claudeConnectorLink,
   connectionErrorText,
   connectionReasonText,
   parseConnectionFlags,
@@ -156,22 +154,13 @@ it('names each sign-in step', () => {
   expect(signInStep('claude-code')).toBe('claude mcp login plugin:automem-remote:memory');
   expect(signInStep('claude-code', { claudeCodeMode: 'settings' })).toBe('claude mcp login memory');
   expect(signInStep('codex')).toBe('codex mcp login memory');
-  expect(signInStep('cursor')).toBe('open Settings, MCP, and sign in to memory');
-  expect(signInStep('grok')).toBe('run /mcps, select memory, press i');
+  for (const modes of [undefined, { cursorMode: 'plugin' }]) {
+    expect(signInStep('cursor', modes)).toBe('open Customize → Automem → memory');
+  }
+  expect(signInStep('cursor', { cursorMode: 'files' })).toBe(
+    'open Settings → Tools & MCPs → memory'
+  );
+  expect(signInStep('grok')).toBe('start a new session, run /mcps, select memory, press i');
   expect(signInStep('hermes')).toBe('hermes mcp login automem');
   expect(signInStep('copilot')).toBe('/mcp auth automem');
-});
-
-it('says what an older bridge cannot do', () => {
-  const rest =
-    " support replacing a memory in one step, batch store, bulk delete by tag, typed relation properties, or validity dates on update. Upgrading the AutoMem server's bridge adds them.";
-  expect(bridgeGapNote('header')).toBe(`This MCP bridge does not yet${rest}`);
-  expect(bridgeGapNote('oauth')).toBe(`If this MCP bridge is AutoMem 0.17, it does not yet${rest}`);
-});
-
-it('builds a connector link that carries only the name and URL', () => {
-  expect(claudeConnectorLink('https://b.example/mcp')).toBe(
-    'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2Fb.example%2Fmcp'
-  );
-  expect(claudeConnectorLink('http://localhost:8080/mcp')).toBeUndefined();
 });

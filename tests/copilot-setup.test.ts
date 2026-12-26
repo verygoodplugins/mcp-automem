@@ -863,11 +863,8 @@ describe('the AutoMem server in mcp-config.json', () => {
     await applyCopilotSetup({ targetDir, connection: oauth });
     expect(readMcp().automem).toEqual({ type: 'http', url: URL, tools: ['*'] });
     expect(printed.mock.calls.join('\n')).toContain('/mcp auth automem');
-    // VS Code does not look in a folder of the user's choice.
-    expect(printed.mock.calls.join('\n')).not.toContain('.vscode/mcp.json');
-    vi.stubEnv('COPILOT_HOME', targetDir);
-    await applyCopilotSetup({ connection: oauth });
-    expect(printed.mock.calls.join('\n')).toContain('If VS Code shows every memory tool twice');
+    expect(printed.mock.calls.join('\n')).toContain('docs/platforms/github-copilot/');
+    expect(printed.mock.calls.join('\n')).not.toMatch(/NoProfile|permissions-config/);
   });
 
   it('a re-run keeps the saved URL, key and hidden tools', async () => {
@@ -1025,11 +1022,13 @@ describe('the AutoMem server in mcp-config.json', () => {
     }
   );
 
-  it('says with --quiet too what the bridge does not support, on stderr', async () => {
-    bridge = await startFakeBridge();
+  it('says with --quiet too that the bridge is an older one, on stderr', async () => {
+    bridge = await startFakeBridge({ tools: '0.17' });
+    vi.stubEnv('AUTOMEM_MCP_TOKEN', 'fake-bridge-token');
     const said = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await runCopilotSetup(['--dir', targetDir, '--quiet', '--mcp-url', bridge.mcpUrl]);
-    expect(said.mock.calls.join()).toContain('If this MCP bridge is AutoMem 0.17');
+    const flags = ['--auth', 'header', '--mcp-url', bridge.mcpUrl];
+    await runCopilotSetup(['--dir', targetDir, '--quiet', ...flags]);
+    expect(said.mock.calls.join()).toContain('is older than this installer');
   });
 
   it('has no --api-key flag and says what to use', async () => {

@@ -38,8 +38,8 @@ a fresh Docker install leaves its socket usable only by root until your user joi
 (`sudo usermod -aG docker "$USER"`); sign out and back in, then re-run it.
 
 It then looks for AI tools on your machine and asks one question per tool it finds
-("I see you're using Cursor. Want me to install the Cursor plugin?"). It ends with a
-picture of how everything connects, and offers the welcome conversation, where your assistant interviews you
+("I see you're using Cursor. Want me to install the Cursor plugin?"). It ends with the
+steps that are left to do in each tool, and offers the welcome conversation, where your assistant interviews you
 briefly and starts building your memory graph.
 
 Two other places are available as options: **In the cloud** (for always-on access) and
@@ -304,7 +304,7 @@ The sign-in page of the bridge asks for your AutoMem API token and offers two ki
 | **Read and write** | Yes | Yes | Yes, with `delete_memory` |
 
 - With **Read only** the assistant cannot store anything. Don't pick it for a tool that should remember what you do there.
-- **Read and write** includes `delete_memory`, which can also delete every memory with a given tag if the bridge supports that. The AutoMem plugin for Cursor and the installer's Hermes entry hide this tool. In other hosts, keep the permission prompt for it.
+- **Read and write** includes `delete_memory`, which can also delete every memory with a given tag if the bridge supports that. The installer's Hermes entry hides this tool. The AutoMem plugin for Cursor leaves it out of its `enabledTools` list, but Cursor's desktop app (3.36.4) showed and enabled it anyway. In Cursor and in the other hosts, keep the permission prompt for it, or switch the tool off there.
 - A token in a header can do the same as **Read and write**.
 
 To change the choice, or to end a sign-in on the server, see [Sign in with OAuth](#sign-in-with-oauth).
@@ -354,7 +354,7 @@ npx @verygoodplugins/mcp-automem@latest install --yes --target existing \
 - The `codex`, `grok` and `cursor` commands refuse these flags, so use `install` for them. `hermes` and `copilot` take the same three flags. `copilot` is not in the `--clients` list.
 - To go back to a local connection, run `install` again with `--transport stdio`, `--target existing`, `--endpoint` and `AUTOMEM_API_KEY`.
 
-A bridge on AutoMem 0.17 can do less than the local MCP server. It cannot replace a memory in one step, store in batches, delete by tag, add typed properties to links, or change validity dates on update. The installer says so when that applies. Upgrading the bridge adds these.
+A bridge on AutoMem 0.17 can do less than the local MCP server. It cannot replace a memory in one step, store in batches, delete by tag, add typed properties to links, or change validity dates on update. With `--auth header` the installer says so when that applies. Upgrading the bridge adds these.
 
 **Check it with a recall.** After you connect or sign in, start a new session and ask "What do you remember about me?". The host must call `recall_memory` without an authentication error. An empty answer is fine on a new server. A health check is not enough, because it does not test the token.
 
@@ -481,7 +481,7 @@ Grok:
 - On grok.com, open **Connectors**, select **New Connector**, then **Custom**. Enter `https://<your-mcp-domain>/mcp` and sign in on the page that opens.
 - In Grok Bot, ask the bot to add a custom MCP server with that URL. It shows a connect card. Open it and sign in. To skip OAuth, give the connector an `Authorization` header with the value `Bearer <AUTOMEM_API_TOKEN>` instead. Don't paste the token into chat. We have not verified either route on Grok Bot.
 
-Grok Bot has a second route, the [AutoMem plugin](#grok-bot). It can run the local MCP server on the Bot computer, which needs no bridge, or connect to your MCP bridge through its **Remote MCP URL** field. In both cases the plugin hides `delete_memory` on purpose. The bridge's own sign-in has no such setting: **Read and write** includes `delete_memory`, and **Read only** can't store.
+Grok Bot has a second route, the [AutoMem plugin](#grok-bot). It can run the local MCP server on the Bot computer, which needs no bridge, or connect to your MCP bridge through its **Remote MCP URL** field. In both cases the plugin leaves `delete_memory` out of its `enabledTools` list on purpose. We have not verified that Grok Bot applies that list, and Cursor's desktop app lists and enables the tool anyway. The bridge's own sign-in has no such setting: **Read and write** includes `delete_memory`, and **Read only** can't store.
 
 ### If your connector URL still has a token in it
 
@@ -649,7 +649,9 @@ npx @verygoodplugins/mcp-automem@latest install
 
 Choose your existing AutoMem service, or follow the local/cloud setup prompts. The installer then asks how to wire Cursor.
 
-**Plugin (default, `--cursor-mode plugin`).** The installer copies the bundled AutoMem plugin into `~/.cursor/plugins/local/automem`: the MCP server, a Cursor-native `sessionStart` recall hook, and the always-on rule. It configures the local copy with the endpoint and API key already collected by the installer, so there is no separate Cursor configuration step. If `automem` is also enabled in Claude Code, Cursor starts the memory server of that copy. It uses this saved connection when no API URL is exported or set in the project's `.env`, which needs version 0.20.0 or newer of the plugin in Claude Code and of the local MCP server. An older plugin in Claude Code does not use it. Depending on its version, memory calls in Cursor are refused or go to `http://127.0.0.1:8001`: update it there, or switch it off. An older local MCP server does not refuse. It uses `http://127.0.0.1:8001` and sends an exported API key there, so update that server first. The [plugin README](plugins/automem/README.md#cursor-and-grok-bot) has the details. The connection is saved in `cursor/connection.json` inside the local plugin (owner-only permissions on Unix). The MCP server reads that file directly; the key is not put in the plugin manifest, command arguments, or its process environment. Re-run the guided installer to change the connection. Uninstall removes the local plugin and its connection file. The installer refuses to replace a symlink or a folder that is not the AutoMem plugin. The shared marketplace plugin keeps its own configuration form. The plugin exposes every tool except `delete_memory`.
+**Plugin (default, `--cursor-mode plugin`).** The installer copies the bundled AutoMem plugin into `~/.cursor/plugins/local/automem`: the MCP server, a Cursor-native `sessionStart` recall hook, and the always-on rule. It configures the local copy with the endpoint and API key already collected by the installer, so there is no separate Cursor configuration step. If `automem` is also enabled in Claude Code, Cursor starts the memory server of that copy. It uses this saved connection when no API URL is exported or set in the project's `.env`, which needs version 0.20.0 or newer of the plugin in Claude Code and of the local MCP server. An older plugin in Claude Code does not use it. Depending on its version, memory calls in Cursor are refused or go to `http://127.0.0.1:8001`: update it there, or switch it off. An older local MCP server does not refuse. It uses `http://127.0.0.1:8001` and sends an exported API key there, so update that server first. The [plugin README](plugins/automem/README.md#cursor-and-grok-bot) has the details. The connection is saved in `cursor/connection.json` inside the local plugin (owner-only permissions on Unix). The MCP server reads that file directly; the key is not put in the plugin manifest, command arguments, or its process environment. Re-run the guided installer to change the connection. Uninstall removes the local plugin and its connection file. The installer refuses to replace a symlink or a folder that is not the AutoMem plugin. The shared marketplace plugin keeps its own configuration form. The plugin's `enabledTools` list leaves out `delete_memory`, but Cursor 3.36.4 enables all six tools. Switch `delete_memory` off in Cursor if you do not want the model to use it.
+
+**If you also have AutoMem from a Cursor marketplace**, Customize lists it twice. The installer's copy has the **Local** tag and no **Configure** button, because the installer has filled in its connection. Both copies name their server the same, and Cursor 3.36.4 starts the marketplace one, with the connection from its own form. Keep one of the two. If you keep the marketplace one, first enter the API URL and key in its form: a blank form uses the connection saved in the Local copy, which goes away with it. The installer sees only that Cursor has downloaded such a copy at some time, so it prints a note and cannot remove it for you.
 
 If the installer finds a file-mode install as well (an AutoMem entry in `~/.cursor/mcp.json` or the marked `.cursor/rules/automem.mdc` in this project), AutoMem would load twice. An interactive run offers to remove the file install. A `--yes` run never removes it; it prints a warning with `npx @verygoodplugins/mcp-automem@latest uninstall cursor`, which removes both the file install and the plugin, so re-run the install afterwards. An AutoMem server in this project's own `.cursor/mcp.json` also loads twice; no installer writes that file and uninstall does not remove it, so the installer tells you to remove that entry by hand.
 
@@ -669,9 +671,11 @@ Create a new Agent conversation so the session-start hook can run. In Cursor's M
 **Connect Cursor to an MCP bridge.** There is one AutoMem plugin for Cursor, for local and remote connections. Two ways to set it up:
 
 - **With the installer:** run `install` with `--clients cursor` and `--mcp-url`, see [Connect with the installer](#connect-with-the-installer). The installed copy holds the bridge URL, so there is no form to fill in. With `--auth header` the token is in that copy too, in its `.cursor-plugin/plugin.json` (owner-only on macOS and Linux). The `cursor` command does not take `--mcp-url`.
-- **With the plugin's form:** the marketplace plugin, or a copy that you made by hand, has a **Remote MCP URL** field. Enter `https://<your-mcp-domain>/mcp` there, not in **AutoMem API URL**. Leave **Remote MCP token** empty to sign in with OAuth. When **Remote MCP URL** is filled, Cursor uses the bridge and ignores the API URL and key.
+- **With the plugin's form:** the marketplace plugin, or a copy that you made by hand, has a **Remote MCP URL** field. Enter `https://<your-mcp-domain>/mcp` there, not in **AutoMem API URL**. Leave **Remote MCP token** empty to sign in with OAuth. When **Remote MCP URL** is filled, Cursor uses the bridge and ignores the API URL and key. If the form shows only an API URL and an API key, Cursor still has the older form: it keeps the form from the day it indexed the marketplace, even after it downloads newer plugin files. Refresh that marketplace, or remove it and add it again. Removing the plugin can also delete what you saved in its form, so have the URL and key ready.
 
-For OAuth, open Cursor's settings, then **MCP**, and sign in to `memory`. Then [check it with a recall](#connect-with-the-installer). The plugin hides `delete_memory` in every mode. With `--cursor-mode files` the entry goes into `~/.cursor/mcp.json` instead, and nothing hides that tool. `uninstall cursor` removes the bridge connection that the installer wrote.
+Use one of the two ways, not both. With both copies installed Cursor starts the marketplace one, so the installer's bridge connection stays unused and no sign-in appears.
+
+For OAuth, open **Customize**, then AutoMem (the installer's copy is listed as **Automem** with the **Local** tag), and sign in to `memory`. Then [check it with a recall](#connect-with-the-installer). With `--cursor-mode files` the entry goes into `~/.cursor/mcp.json` instead, and you sign in from Cursor's settings, under **Tools & MCPs**. `uninstall cursor` removes the bridge connection that the installer wrote.
 
 ### 2. Existing Service and One-Click Setup
 
@@ -1110,6 +1114,8 @@ Re-running the command also deletes the orphaned files from the retired session-
 
 > **Windows note:** All hook templates invoke PowerShell with `-NoProfile` to prevent profile output from corrupting hook JSON payloads. This matches how bash hooks work (non-interactive `bash script.sh` skips `~/.bashrc`). If your hook scripts need something from your profile (custom PATH entries, modules), move that setup into the hook script itself or into environment variables.
 
+> **After the install:** Copilot asks you to approve the AutoMem tools on first use in each project, and saves that in `permissions-config.json` in the Copilot config directory. If VS Code shows every memory tool twice, remove the AutoMem entry from `.vscode/mcp.json` or from your VS Code settings.
+
 ### 3. Verify Installation
 
 In a Copilot CLI or VS Code Copilot session, ask:
@@ -1468,7 +1474,7 @@ Then check the Hermes logs for AutoMem prefetch diagnostics. The debug path repo
 
 Grok Bot is separate from the Grok Build CLI. Its desktop and mobile apps share account-level connections and one cloud Bot computer. A command-based MCP server runs on that computer, not on your phone or your Mac, so the plugin's `npx` server already gives you memory on the go. `localhost` on the Bot computer is not your machine: use an HTTPS AutoMem URL reachable from the cloud, such as your Railway deployment.
 
-The AutoMem plugin ships a Grok Bot/Cursor manifest at `plugins/automem/.cursor-plugin/plugin.json` next to the Claude Code one. It declares the **AutoMem** display name and logo, a `variables` configuration form, an always-on memory rule (`rules/automem.mdc`), and a Cursor-native `sessionStart` hook that derives the project slug from the workspace folder. The MCP server id stays `memory`. The form has two pairs of fields, and you fill in one: **AutoMem API URL** and **AutoMem API key** run the local MCP server, while **Remote MCP URL** and an optional **Remote MCP token** connect to an MCP bridge. The plugin exposes every AutoMem tool except `delete_memory`, because a Bot that reads mail and web pages is prompt-injectable and delete-by-tag has no dry run; corrections go through `update_memory` instead. Claude Code keeps using `.claude-plugin/plugin.json` and its `userConfig` fields.
+The AutoMem plugin ships a Grok Bot/Cursor manifest at `plugins/automem/.cursor-plugin/plugin.json` next to the Claude Code one. It declares the **AutoMem** display name and logo, a `variables` configuration form, an always-on memory rule (`rules/automem.mdc`), and a Cursor-native `sessionStart` hook that derives the project slug from the workspace folder. The MCP server id stays `memory`. The form has two pairs of fields, and you fill in one: **AutoMem API URL** and **AutoMem API key** run the local MCP server, while **Remote MCP URL** and an optional **Remote MCP token** connect to an MCP bridge. The plugin's `enabledTools` list leaves out `delete_memory`, because a Bot that reads mail and web pages is prompt-injectable and delete-by-tag has no dry run; corrections go through `update_memory` instead. Whether Grok Bot applies that list is not verified; Cursor's desktop app lists and enables the tool anyway. Claude Code keeps using `.claude-plugin/plugin.json` and its `userConfig` fields.
 
 ### Install and configure
 

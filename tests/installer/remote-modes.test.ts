@@ -170,9 +170,16 @@ it(
     expect(grok).toContain(`url = "${mcpUrl}"`);
     expect(grok).toContain('enabled = true');
     expect(grok).not.toContain('command');
-    expect(run.output).toContain('hermes mcp login automem');
-    expect(run.output).toContain('If this MCP bridge is AutoMem 0.17');
-    expect(run.output).toContain('No .env was written');
+    // A running Hermes takes up the sign-in when it restarts, so that comes after it.
+    const signIn = run.output.indexOf('hermes mcp login automem');
+    expect(signIn).toBeGreaterThan(-1);
+    expect(run.output.indexOf('Restart Hermes')).toBeGreaterThan(signIn);
+    // Only what is left to do, and the guide of each tool.
+    expect(run.output).not.toMatch(
+      /0\.17|No \.env was|How it all connects|FalkorDB|connectors\?modal|\.bak copy\.|INSTALLATION\.md/
+    );
+    expect(run.output).toContain('https://automem.ai/docs/platforms/grok/');
+    expect(run.output).toContain('https://automem.ai/docs/platforms/hermes/');
     expect(run.output).toContain('The sign-in page asks for your AutoMem API token');
     expect(fs.existsSync(at('.env'))).toBe(false);
     expect(api?.requests).toEqual([]);
@@ -217,7 +224,7 @@ it(
 
     const right = await install(args, { AUTOMEM_MCP_TOKEN: BRIDGE_TOKEN });
     expect(right).toMatchObject({ code: 0 });
-    expect(right.output).toContain('This MCP bridge does not yet support');
+    expect(right.output).toContain('This MCP bridge is older than this installer');
     expect(right.output).not.toContain(BRIDGE_TOKEN);
     const holders = liveFilesContaining(root, BRIDGE_TOKEN);
     expect(holders.length).toBeGreaterThan(0);
@@ -356,7 +363,7 @@ it(
     expect(local).toMatchObject({ code: 0 });
     const said = local.output.replace(/[│\s]+/g, ' ');
     expect(said).toContain('removed the remote AutoMem plugin, and the token saved for it');
-    expect(said).toContain('settings mode does not add the local MCP server itself');
+    expect(said).toContain('add the local MCP server to ~/.claude.json');
     expect(JSON.parse(read('.e2e-claude-state.json')).remotePlugin).toBeNull();
   },
   TIMEOUT
@@ -637,7 +644,7 @@ it(
     const run = await install(['--endpoint', await startApi(), ...settings]);
     expect(run.code).toBe(1);
     expect(run.output.replace(/[│\s]+/g, ' ')).toMatch(
-      /claude mcp remove memory --scope user.*settings mode does not add the local MCP server/
+      /claude mcp remove memory --scope user.*add the local MCP server to/
     );
   },
   TIMEOUT
@@ -934,9 +941,30 @@ it(
       const { code, output } = await automem(['claude-code']);
       expect(code).toBe(0);
       expect(output.includes('Add MCP server to ~/.claude.json')).toBe(!on);
-      expect(output.includes('/plugin install')).toBe(!on);
+      // The plugin has the same hooks, so beside these they would run twice.
+      expect(output).not.toContain('/plugin install');
       expect(output).toContain(`${on ? 1 : 2}. Restart Claude Code`);
     }
+  },
+  TIMEOUT
+);
+
+it.each([
+  ['codex'],
+  ['grok'],
+  ['hermes'],
+  ['copilot'],
+  ['claude-code'],
+  ['cursor'],
+  ['openclaw', '--mode', 'mcp', '--workspace', '.'],
+])(
+  'a preview of the %s command never says that the tool is set up',
+  async (...command) => {
+    const env = { AUTOMEM_API_URL: 'http://127.0.0.1:9', AUTOMEM_API_KEY: REST_KEY };
+    const { code, output } = await automem([...command, '--yes', '--dry-run'], env);
+    expect(code).toBe(0);
+    expect(output).toMatch(/dry.run|preview/i);
+    expect(output).not.toMatch(/ set up\.|Guide: |✓ |written to|What do you remember/);
   },
   TIMEOUT
 );
@@ -1204,7 +1232,7 @@ it(
     const toLocal = ['--endpoint', await startApi(), ...settings];
     const said =
       /Could not read \S+\.claude\.json, so AutoMem cannot tell .*did not add the approval/;
-    const asks = /Add MCP server|\/plugin install|does not add the local MCP server/;
+    const asks = /Add MCP server|\/plugin install|add the local MCP server/;
     const broken = '{"mcpServers": {"fake-key-of-the-user"';
     const bridged = async () => install(['--mcp-url', await startBridge(), ...settings]);
     for (const before of [() => {}, bridged]) {
@@ -1384,7 +1412,10 @@ it(
     expect((await install(local, env)).output).not.toContain('replaces the current');
     expect(await count([...remote, '--dry-run'], 'local connection')).toBe(5);
     expect(await count(remote, 'local connection')).toBe(5);
-    expect(await count(remote, 'local connection')).toBe(0);
+    const again = (await install(remote, env)).output;
+    expect(again).not.toContain('replaces the current local connection');
+    // Claude Code asks for a restart after its plugin commands. Cursor and Codex need none.
+    expect(again).toContain('Restart Claude Code and Hermes.');
     expect(await count(local, 'MCP bridge connection')).toBe(5);
   },
   TIMEOUT
@@ -1478,14 +1509,25 @@ it(
     expect(plugin.code).toBe(1);
     expect(said(plugin.output)).toContain("Cursor loads Claude Code's copy");
     expect(said(plugin.output)).toContain(disable);
-    expect(plugin.output).not.toContain('Cursor connected to the MCP bridge');
+    expect(plugin.output).not.toContain('Cursor set up for the MCP bridge');
     expect(plugin.output).not.toContain('Sign in from Cursor');
+
+    // Cursor would run a marketplace copy as well, so that goes before the sign-in too.
+    const cached = at('.cursor', 'plugins', 'cache', 'marketplace-1', 'automem', 'b'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), cached, { recursive: true });
+    const three = said((await install([...bridgeFlags, 'cursor'])).output);
+    // The plan above the ending names both copies as well.
+    const ending = three.slice(three.indexOf('AutoMem is installed'));
+    const removal = ending.indexOf('remove AutoMem if it is listed without the Local tag');
+    expect(removal).toBeGreaterThan(-1);
+    expect(removal).toBeLessThan(ending.indexOf('Then sign in: open Customize'));
+    fs.renameSync(at('.cursor', 'plugins', 'cache'), at('cursor-cache'));
 
     const files = await install([...bridgeFlags, 'cursor', '--cursor-mode', 'files']);
     expect(files.code).toBe(1);
     expect(said(files.output)).toContain("Cursor also loads Claude Code's copy");
     expect(files.output).toContain('Sign in from Cursor');
-    expect(files.output).not.toContain('Cursor connected to the MCP bridge');
+    expect(files.output).not.toContain('Cursor set up for the MCP bridge');
 
     // Beside a local Cursor plugin that copy works with the connection saved there, if it
     // is new enough to look for it.
@@ -1547,7 +1589,52 @@ it(
       project
     );
     expect(both).toMatchObject({ code: 0 });
-    expect(both.output).toContain('Cursor connected to the MCP bridge');
+    expect(both.output).toContain('Cursor set up for the MCP bridge, sign-in comes next');
+  },
+  TIMEOUT
+);
+
+it(
+  'says to remove a marketplace copy, which Cursor runs instead of the installed one',
+  async () => {
+    const bridgeFlags = ['--mcp-url', await startBridge(), '--clients', 'cursor'];
+    const said = (output: string) => output.replace(/[│\s]+/g, ' ');
+    const warning = 'remove AutoMem if it is listed without the Local tag';
+
+    const clean = await install(bridgeFlags);
+    expect(clean.code).toBe(0);
+    expect(said(clean.output)).not.toContain(warning);
+    expect(clean.output).not.toContain('marketplace');
+
+    // As Cursor leaves it. The folder stays when the plugin is removed, so it is a hint only.
+    const cached = at('.cursor', 'plugins', 'cache', 'marketplace-1', 'automem', 'a'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), cached, { recursive: true });
+    const before = snapshot(at('.cursor', 'plugins', 'cache'));
+
+    const preview = await install([...bridgeFlags, '--dry-run']);
+    expect(preview.code).toBe(0);
+    expect(said(preview.output)).toContain(warning);
+    const run = await install(bridgeFlags);
+    expect(run.code).toBe(0);
+    expect(run.output).not.toContain('with follow-ups');
+    const text = said(run.output);
+    const done = text.slice(text.indexOf('AutoMem is installed'));
+    expect(done).toContain(warning);
+    expect(done.indexOf(warning)).toBeLessThan(done.indexOf('Sign in from Cursor'));
+    expect(done).toContain('https://automem.ai/docs/platforms/cursor/');
+    expect(snapshot(at('.cursor', 'plugins', 'cache'))).toEqual(before);
+
+    // With the AutoMem API it is the same, but there is no bridge URL to enter.
+    const api = ['--endpoint', await startApi(), '--clients', 'cursor'];
+    const local = await install(api, { AUTOMEM_API_KEY: REST_KEY });
+    expect(local.code).toBe(0);
+    expect(said(local.output)).toContain('fill in its form before you remove the Local copy');
+    expect(local.output).not.toContain('Remote MCP URL');
+
+    // Files mode installs no plugin, and the marketplace one is a second server there.
+    const files = await install([...bridgeFlags, '--cursor-mode', 'files']);
+    expect(files.code).toBe(0);
+    expect(said(files.output)).toContain('remove AutoMem if it is listed there');
   },
   TIMEOUT
 );

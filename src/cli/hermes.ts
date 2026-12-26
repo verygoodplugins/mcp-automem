@@ -61,7 +61,10 @@ import {
   expandConnectionArgs,
   parseConnectionFlags,
   type ConnectionFlags,
+  signInStep,
 } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import {
   findKeptRemote,
   hostFolderFlag,
@@ -584,6 +587,16 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
 
   writeFileWithBackup(rulesPath, finalContent, cliOptions);
 
+  if (usesRest && !apiKey) {
+    log(
+      '\n⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
+      cliOptions.quiet
+    );
+  }
+  if (cliOptions.dryRun) {
+    log('\n📊 Dry run — no files were changed.', cliOptions.quiet);
+    return { stepsToDo: [] };
+  }
   log('\n📊 Configuration Status:', cliOptions.quiet);
   if (!kept && (mode === 'mcp' || mode === 'both')) {
     log(
@@ -594,47 +607,21 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
   if (mode === 'provider' || mode === 'both') {
     log(`  ✅ memory.provider set to ${HERMES_PROVIDER_NAME}`, cliOptions.quiet);
     log(`  ✅ Hermes provider installed in plugins/${HERMES_PROVIDER_NAME}`, cliOptions.quiet);
-    log(
-      '  ℹ️  If `hermes plugins list` shows AutoMem as not enabled, that is expected for memory providers',
-      cliOptions.quiet
-    );
   }
   log(`  ✅ AutoMem rules installed in ${path.basename(rulesPath)}`, cliOptions.quiet);
-  if (usesRest && !apiKey) {
-    log(
-      '  ⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
-      cliOptions.quiet
-    );
-  }
 
-  log('\n✨ Hermes AutoMem setup complete! Next steps:', cliOptions.quiet);
-  log('  1. Restart Hermes (or run /reload-mcp) to pick up AutoMem changes', cliOptions.quiet);
-  const verifyTools =
-    remote?.auth === 'oauth'
-      ? 'Sign in: hermes mcp login automem, then verify: hermes mcp test automem'
-      : 'Verify MCP tools: hermes mcp test automem';
-  if (mode === 'mcp') {
-    log(`  2. ${verifyTools}`, cliOptions.quiet);
-    log(
-      '  3. Start a task — Hermes should use the mcp_automem_* tools when relevant',
-      cliOptions.quiet
-    );
-  } else if (mode === 'both') {
-    log(`  2. ${verifyTools}`, cliOptions.quiet);
-    log('  3. Verify provider mode: hermes memory status', cliOptions.quiet);
-    log('  4. Run diagnostics: hermes automem doctor', cliOptions.quiet);
-    log(
-      '  5. Explicit tools use mcp_automem_*; provider recall is injected into the model payload',
-      cliOptions.quiet
-    );
-  } else {
-    log('  2. Verify provider mode: hermes memory status', cliOptions.quiet);
-    log('  3. Run diagnostics: hermes automem doctor', cliOptions.quiet);
-    log(
-      '  4. Recall context is injected into the model payload; Hermes may not print it in the terminal UI',
-      cliOptions.quiet
-    );
-  }
+  log(
+    renderFinish({
+      title: 'Hermes is set up. To finish:',
+      steps: [
+        ...(remote?.auth === 'oauth' ? [{ text: `Sign in: ${signInStep('hermes')}` }] : []),
+        { text: 'Restart Hermes, or run /reload-mcp in it.' },
+        FIRST_RECALL_STEP,
+      ],
+      guides: [{ label: 'Hermes', url: CLIENT_GUIDES.hermes }],
+    }),
+    cliOptions.quiet
+  );
   return { stepsToDo: [] };
 }
 

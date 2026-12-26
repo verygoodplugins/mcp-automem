@@ -41,7 +41,7 @@ describe('resolveStandaloneConnection', () => {
       env: { ...REST, ...TOKEN },
     });
     expect(result.connection).toEqual({ transport: 'remote', auth: 'oauth', mcpUrl });
-    expect(result.notes).toEqual([expect.stringContaining('If this MCP bridge is AutoMem 0.17')]);
+    expect(result.notes).toEqual([]);
     expect(sent()).not.toMatch(/fake-(rest-key|bridge-token)/);
   });
 
@@ -69,7 +69,7 @@ describe('resolveStandaloneConnection', () => {
       mcpUrl,
       token: 'fake-bridge-token',
     });
-    expect(result.notes).toEqual([expect.stringContaining('does not yet support')]);
+    expect(result.notes).toEqual([expect.stringContaining('is older than this installer')]);
 
     const wrong = resolveStandaloneConnection({
       host: 'copilot',

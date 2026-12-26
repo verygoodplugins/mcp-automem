@@ -640,7 +640,12 @@ const SCENARIOS = [
       r.push(
         A('row says the plugin is installed', /Claude Code plugin installed/.test(last.stdout))
       );
-      r.push(A('restart line names Claude Code', /Restart Claude Code/.test(last.stdout)));
+      r.push(
+        A(
+          'ending asks for a restart',
+          /To finish in Claude Code:\s+1\. Restart Claude Code\./.test(last.stdout)
+        )
+      );
       r.push(
         A('no API-key follow-up', !/needs API key configuration/.test(last.stdout + last.stderr))
       );
@@ -783,7 +788,12 @@ const SCENARIOS = [
           !/manual step/.test(last.stdout) && !/with follow-ups/.test(last.stdout)
         )
       );
-      r.push(A('restart line names Claude Code', /Restart Claude Code/.test(last.stdout)));
+      r.push(
+        A(
+          'ending asks for a restart',
+          /To finish in Claude Code:\s+1\. Restart Claude Code\./.test(last.stdout)
+        )
+      );
       return r;
     },
     findings: () => [],

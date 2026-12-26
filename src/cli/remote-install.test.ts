@@ -11,7 +11,7 @@ import {
   describeConnection,
   doubledConnectorNote,
   remoteClaudePluginSteps,
-  signInSteps,
+  signInStepFor,
   type RemoteInstallContext,
 } from './remote-install.js';
 
@@ -141,9 +141,20 @@ it('lists a sign-in step for OAuth connections only', () => {
     ['grok', header],
   ]);
   const modes = { claudeCodeMode: 'plugin', cursorMode: 'plugin' };
-  expect(signInSteps(['codex', 'grok', 'openclaw'], remote, modes)).toEqual([
-    'Sign in from Codex: codex mcp login memory',
-  ]);
+  expect(signInStepFor(['codex', 'grok', 'openclaw'], remote, modes, 'The token.')).toEqual({
+    text: 'Sign in from Codex: codex mcp login memory',
+    details: ['The token.'],
+  });
+  expect(signInStepFor(['grok', 'openclaw'], remote, modes, 'The token.')).toBeUndefined();
+  remote.set('claude-code', signIn);
+  expect(signInStepFor(['codex', 'claude-code'], remote, modes, 'The token.')).toEqual({
+    text: 'Sign in from each tool:',
+    details: [
+      '  Codex        codex mcp login memory',
+      '  Claude Code  claude mcp login plugin:automem-remote:memory',
+      'The token.',
+    ],
+  });
 });
 
 it('warns when claude.ai connects Claude Code to the same bridge', () => {

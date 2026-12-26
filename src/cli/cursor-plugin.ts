@@ -78,6 +78,25 @@ export function readCursorPluginConnection(homeDir: string): 'local' | 'bridge' 
     : 'local';
 }
 
+/**
+ * Whether Cursor has downloaded AutoMem from a marketplace at some time. Only a hint: the
+ * folder stays when the plugin is removed, and Cursor keeps what is on in its own account.
+ * When it is on, both plugins name their server `plugin-automem-memory`, and Cursor (seen in
+ * 3.36.4) runs the first it loads, which is never the local plugin.
+ */
+export function hasCursorMarketplaceDownload(homeDir: string): boolean {
+  const list = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir).map((name) => path.join(dir, name));
+    } catch {
+      return [];
+    }
+  };
+  return list(path.join(homeDir, '.cursor', 'plugins', 'cache'))
+    .flatMap((marketplace) => list(path.join(marketplace, CURSOR_PLUGIN_NAME)))
+    .some((copy) => readCursorPluginName(copy) === CURSOR_PLUGIN_NAME);
+}
+
 export interface CursorPluginInstallOptions {
   homeDir?: string;
   /** Override the bundled plugin directory (tests). */
