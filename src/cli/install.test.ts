@@ -416,11 +416,8 @@ describe('guided install helpers', () => {
       const hint = manualFixHint(client);
       expect(hint.length).toBeGreaterThan(0);
       // Each hint names a runnable recovery command.
-      expect(
-        /openclaw plugins install|npx @verygoodplugins\/mcp-automem@latest install/.test(hint)
-      ).toBe(true);
+      expect(hint).toMatch(/npx @verygoodplugins\/mcp-automem@latest (install|openclaw) /);
     }
-    expect(manualFixHint('openclaw')).toContain('openclaw plugins install');
   });
 
   it('builds an exact dry-run review plan for an existing endpoint', () => {
@@ -671,6 +668,26 @@ describe('guided install helpers', () => {
       expect(cmd).not.toMatch(/--api-key\s+(?!YOUR_KEY_HERE)\S/);
     });
 
+    it('repeats a remote request only for tools, and asks for an address it does not know', () => {
+      const command = (options: Partial<Parameters<typeof equivalentInstallCommand>[0]>) =>
+        equivalentInstallCommand({
+          target: 'existing',
+          clients: ['codex'],
+          transport: 'remote',
+          apiKeyProvided: false,
+          ...options,
+        });
+      expect(command({})).toContain('--transport remote --mcp-url YOUR_BRIDGE_URL --clients codex');
+      const known = { mcpUrl: 'https://bridge.example/mcp', mcpUrlFromFlag: true };
+      expect(command(known)).toContain('--mcp-url https://bridge.example/mcp');
+      // Railway names the address of a new server itself.
+      const railway = { target: 'cloud', cloudProvider: 'railway' } as const;
+      expect(command(railway)).not.toContain('--mcp-url');
+      expect(command({ ...known, clients: [] })).toBe(
+        'npx @verygoodplugins/mcp-automem@latest install --target existing --no-agent-install'
+      );
+    });
+
     it('omits the endpoint for local targets (which reject --endpoint)', () => {
       const cmd = equivalentInstallCommand({
         target: 'local',
@@ -750,6 +767,28 @@ describe('guided install helpers', () => {
       });
       expect(plain).toContain('--endpoint https://memory.example');
       expect(plain).not.toContain("'");
+    });
+
+    it('carries the connection the user asked for, and no token', () => {
+      const base = {
+        target: 'existing' as const,
+        clients: ['codex' as const],
+        apiKeyProvided: false,
+        mcpUrl: 'https://b.example/mcp',
+      };
+      const cmd = equivalentInstallCommand({
+        ...base,
+        transport: 'remote',
+        auth: 'header',
+        mcpUrlFromFlag: true,
+      });
+      expect(cmd).toContain('--transport remote --auth header --mcp-url https://b.example/mcp');
+      expect(cmd).not.toMatch(/token/i);
+      // The address of the environment on its own does not make a run remote.
+      expect(equivalentInstallCommand({ ...base, mcpUrlFromFlag: false })).not.toContain('mcp-url');
+      expect(equivalentInstallCommand({ ...base, auth: 'oauth', mcpUrlFromFlag: false })).toContain(
+        '--auth oauth --mcp-url https://b.example/mcp'
+      );
     });
 
     it('carries hermes mode only when hermes is selected, and cloud provider for cloud', () => {
@@ -2243,14 +2282,13 @@ describe('guided install helpers', () => {
 
   it('cloudNotReadyError shows what the server answered and how to finish', () => {
     const detail = 'Recall returned HTTP 200 but did not answer like AutoMem';
-    const error = (apiKey?: string) =>
-      cloudNotReadyError({ endpoint: 'https://fresh.example', apiKey, message: detail });
-    expect(error().message).toBe("AutoMem deployed, but https://fresh.example isn't ready yet.");
-    const out = formatInstallError(error('fake-cloud-key'), process.stderr);
+    const endpoint = 'https://fresh.example';
+    const retryCommand = 'npx automem install --target existing';
+    const error = cloudNotReadyError({ endpoint, retryCommand, message: detail });
+    expect(error.message).toBe("AutoMem deployed, but https://fresh.example isn't ready yet.");
+    const out = formatInstallError(error, process.stderr);
     expect(out).toContain(`Technical detail: ${detail}`);
-    expect(out).toContain('--endpoint https://fresh.example --api-key YOUR_KEY_HERE');
-    expect(out).not.toContain('fake-cloud-key');
-    expect(formatInstallError(error(), process.stderr)).not.toContain('--api-key');
+    expect(out).toContain(`finish with:\n    ${retryCommand}\n`);
   });
 
   it('localHealthRecoveryHint tells you to recreate the stack when stores are disconnected', () => {
