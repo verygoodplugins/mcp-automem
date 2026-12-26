@@ -5,7 +5,7 @@
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
-        "AUTOMEM_API_KEY": "",
+        "AUTOMEM_API_KEY": "your-automem-api-token",
         "AUTOMEM_API_TOKEN": ""
       }
     }

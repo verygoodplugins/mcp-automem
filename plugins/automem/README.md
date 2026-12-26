@@ -18,10 +18,11 @@ When you enable the plugin, Claude Code prompts for:
 - **AutoMem API URL** — your service endpoint (e.g. `http://127.0.0.1:8001`
   or your Railway URL). Leave empty to use `AUTOMEM_API_URL` from your
   environment; falls back to `http://127.0.0.1:8001`.
-- **AutoMem API key** — only if your deployment requires auth. Claude Code
-  keeps the key in its own credential store (the system keychain where there
-  is one, otherwise ~/.claude/.credentials.json). It is never written to
-  `settings.json`.
+- **AutoMem API key** — the `AUTOMEM_API_TOKEN` set on your server, local or
+  hosted. Docker Compose falls back to `test-token`. Leave empty only if an
+  AutoMem v0.16.3 or older server has no token. Claude Code keeps the key in
+  its own credential store (the system keychain where there is one, otherwise
+  ~/.claude/.credentials.json). It is never written to `settings.json`.
 
 `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` override the saved values, whether
 exported in your shell or set in the project's `.env`. When `AUTOMEM_API_URL`

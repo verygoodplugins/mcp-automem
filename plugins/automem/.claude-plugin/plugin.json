@@ -28,7 +28,7 @@
     "api_key": {
       "type": "string",
       "title": "AutoMem API key",
-      "description": "API key if your AutoMem deployment requires auth. When an API URL is saved, the key is sent only to that URL. AUTOMEM_API_KEY in your environment or a project .env overrides the saved value. Leave empty for unauthenticated local instances.",
+      "description": "The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token. When an API URL is saved, the key is sent only to that URL. AUTOMEM_API_KEY in your environment or a project .env overrides the saved value.",
       "sensitive": true
     }
   }
