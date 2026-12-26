@@ -2,7 +2,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execSync } from 'child_process';
+import { isDeepStrictEqual } from 'node:util';
+import { describeNonHttpUrl } from '../endpoint-classifier.js';
 import { normalizeAutoMemEndpoint, sameAutoMemEndpoint } from '../env.js';
+import { normalizeMcpUrl } from './connection.js';
+import { InstallError } from './install-error.js';
+import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
 
 export interface CommonOptions {
   dryRun?: boolean;
@@ -10,6 +15,11 @@ export interface CommonOptions {
   targetDir?: string;
   projectName?: string;
   yes?: boolean;
+  /**
+   * The run names no server, so a remote entry that the host has stays. Set by the host
+   * commands; the guided installer always knows which server the user chose.
+   */
+  keepRemote?: boolean;
 }
 
 export function log(message: string, quiet?: boolean): void {
@@ -27,6 +37,27 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Whether two paths name the same file. Resolves symlinks: a home folder or a rules file can
+ * be one, and the same file is then spelled in two ways. A file that does not exist yet, the
+ * normal case on a first install, is found by its folder, so that a symlinked `~/.grok` still
+ * matches a path through its real directory.
+ */
+export function sameFile(a: string, b: string): boolean {
+  const real = (file: string): string => {
+    try {
+      return fs.realpathSync(file);
+    } catch {
+      try {
+        return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+      } catch {
+        return path.resolve(file);
+      }
+    }
+  };
+  return real(a) === real(b);
+}
+
 export function normalizeEndpoint(value: string): string {
   return normalizeAutoMemEndpoint(value);
 }
@@ -40,6 +71,65 @@ export function normalizeEndpoint(value: string): string {
  */
 export function sameEndpoint(a?: string, b?: string): boolean {
   return sameAutoMemEndpoint(a ?? '', b ?? '');
+}
+
+/**
+ * Whether two addresses name the same MCP bridge. A bridge also answers with a trailing
+ * slash and at /mcp/sse, and a hand-written entry may use either. Never throws: an
+ * address that no bridge can have equals only itself.
+ */
+export function sameMcpUrl(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a === b) return true;
+  try {
+    return normalizeMcpUrl(a) === normalizeMcpUrl(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a server entry connects to this MCP bridge, also with a query or a fragment behind
+ * the address. Only for finding the user's own entries: the installer never writes such an
+ * address, so one is no proof that an entry is the installer's. Use sameMcpUrl for that.
+ */
+export const isForMcpBridge = (entry: unknown, url: string | undefined): boolean =>
+  url !== undefined &&
+  isRecord(entry) &&
+  typeof entry.url === 'string' &&
+  (sameMcpUrl(entry.url, url) || sameMcpUrl(entry.url.split(/[?#]/)[0], url));
+
+const CREDENTIAL_NAME = /authorization|token|key|secret|cookie/i;
+const withoutVariables = (value: string): string => value.replace(/\$\{[^}]*\}/g, '');
+
+/**
+ * A sentence with a space behind it when the entry itself holds what may be a key or a token,
+ * and not the name of a variable for it. Never a part of the value. Else an empty text.
+ */
+export function inlineTokenNote(entry: unknown): string {
+  if (!isRecord(entry)) return '';
+  if (typeof entry.url === 'string') {
+    const query = withoutVariables(entry.url).split(/[?#]/).slice(1);
+    if (query.some((part) => /=[^&]|^[^=&]+$/.test(part)))
+      return 'The address in it has a query, which may hold a working token. ';
+  }
+  const inHeaders = [entry.headers, entry.http_headers].some(
+    (headers) =>
+      isRecord(headers) &&
+      Object.entries(headers).some(
+        ([name, value]) =>
+          CREDENTIAL_NAME.test(name) &&
+          typeof value === 'string' &&
+          withoutVariables(value)
+            .replace(/^\s*(bearer|basic)\b/i, '')
+            .trim() !== ''
+      )
+  );
+  const holds =
+    inHeaders ||
+    (typeof entry.bearer_token === 'string' && entry.bearer_token !== '') ||
+    (isRecord(entry.env) && readApiKeyFrom(entry.env) !== undefined);
+  return holds ? 'It may still hold a working token. ' : '';
 }
 
 /**
@@ -138,6 +228,67 @@ export function resolveInheritedApiKey(inputs: InheritedApiKeyInputs): string | 
 }
 
 /**
+ * Refuses an `--endpoint` that is no http or https URL, such as a placeholder that was pasted
+ * unchanged. For the start of a setup, before it reads or writes anything.
+ */
+export function assertEndpointFlag(endpoint: string | undefined): void {
+  const problem = endpoint?.trim() ? describeNonHttpUrl(endpoint) : undefined;
+  if (problem) throw new InstallError(problem);
+}
+
+/** The API URL and key that one entry in a host's config holds. */
+export interface SavedApi {
+  endpoint?: string;
+  apiKey?: string;
+  /** The entry is switched off, so its values were not in use. */
+  off?: boolean;
+}
+
+/** What an entry with its connection in `env` holds. */
+export function readSavedApi(entry: unknown): SavedApi {
+  const env = isRecord(entry) && isRecord(entry.env) ? entry.env : undefined;
+  return { endpoint: readEndpointFrom(env), apiKey: readApiKeyFrom(env) };
+}
+
+/**
+ * The API URL and key for a local server: from this run, else from the entry that it
+ * replaces, else from the entries that it removes. `saved` holds the last two in that
+ * order. A saved key counts only for its own URL. Two saved entries that disagree stop a
+ * run that has to choose between them. One that is switched off never does, and its values
+ * are used only when nothing else has any. `known` is false when only the default is left.
+ */
+export function resolveLocalApi(options: {
+  endpoint?: string;
+  apiKey?: string;
+  configPath: string;
+  saved: readonly SavedApi[];
+}): { endpoint: string; apiKey?: string; known: boolean } {
+  const all = options.saved.filter((it) => it.endpoint);
+  const on = all.filter((it) => !it.off);
+  const saved = on.length > 0 ? on : all.slice(0, 1);
+  const assertAgree = (agree: boolean) => {
+    if (agree) return;
+    throw new InstallError(
+      `The AutoMem servers saved for ${options.configPath} have different API URLs or keys, and this run would keep only one. ` +
+        'Set AUTOMEM_API_URL and AUTOMEM_API_KEY to the ones to use, or remove the other server, then re-run.'
+    );
+  };
+  const given = options.endpoint?.trim() || readEndpointFrom(process.env);
+  if (!given) assertAgree(saved.every((it) => sameEndpoint(it.endpoint, saved[0].endpoint)));
+  const chosen = given || saved[0]?.endpoint;
+  const endpoint = chosen || DEFAULT_AUTOMEM_API_URL;
+  const known = Boolean(chosen);
+  const apiKey = resolveInheritedApiKey({ endpoint, explicitKey: options.apiKey });
+  if (apiKey) return { endpoint, apiKey, known };
+  const keys = new Set(
+    saved.filter((it) => sameEndpoint(it.endpoint, endpoint)).flatMap((it) => it.apiKey ?? [])
+  );
+  assertAgree(keys.size <= 1);
+  const last = all.find((it) => it.apiKey && sameEndpoint(it.endpoint, endpoint));
+  return { endpoint, apiKey: [...keys][0] ?? last?.apiKey, known };
+}
+
+/**
  * Whether an MCP server entry is AutoMem's, and therefore ours to replace or remove.
  *
  * Matched on identity, never on free text: an earlier version serialized the whole
@@ -156,6 +307,10 @@ export function resolveInheritedApiKey(inputs: InheritedApiKeyInputs): string | 
  *  - AutoMem's own env var *names*. Hand-written entries legitimately vary the
  *    command, and a foreign server that sets `AUTOMEM_API_URL` itself is
  *    indistinguishable from AutoMem anyway. Names only — never values.
+ *
+ * A remote entry is a bare URL and has neither. It is ours only when `ownership`
+ * says so: the entry's `name` and URL both equal the record the installer keeps
+ * beside the host's config (`readOwnedEntry` in ownership.ts).
  */
 const AUTOMEM_PACKAGE_SEGMENT = /(^|[/\\])(@verygoodplugins[/\\])?mcp-automem(@[^/\\]+)?([/\\]|$)/;
 
@@ -166,7 +321,10 @@ const AUTOMEM_ENV_KEYS: readonly string[] = [
   'AUTOMEM_PROCESS_TAG',
 ];
 
-export function isAutoMemServerEntry(entry: unknown): boolean {
+export function isAutoMemServerEntry(
+  entry: unknown,
+  ownership?: { name: string; owned?: { server: string; url: string } }
+): boolean {
   if (!isRecord(entry)) return false;
   const record = entry;
 
@@ -180,10 +338,171 @@ export function isAutoMemServerEntry(entry: unknown): boolean {
   if (candidates.some((value) => AUTOMEM_PACKAGE_SEGMENT.test(value))) return true;
 
   const env = record.env;
-  if (isRecord(env)) {
-    return AUTOMEM_ENV_KEYS.some((name) => Object.prototype.hasOwnProperty.call(env, name));
+  if (
+    isRecord(env) &&
+    AUTOMEM_ENV_KEYS.some((name) => Object.prototype.hasOwnProperty.call(env, name))
+  ) {
+    return true;
   }
-  return false;
+
+  const owned = ownership?.owned;
+  return (
+    owned !== undefined && ownership?.name === owned.server && sameMcpUrl(record.url, owned.url)
+  );
+}
+
+/**
+ * Whether an entry is exactly what the installer writes for a local server, whatever its
+ * API URL and key are. `shape` is such an entry. Anything a user added makes it theirs.
+ */
+export function hasInstallerShape(entry: unknown, shape: unknown): boolean {
+  const comparable = (value: unknown): unknown => {
+    if (!isRecord(value) || !isRecord(value.env)) return undefined;
+    const env = { ...value.env };
+    if (typeof env.AUTOMEM_API_URL === 'string') env.AUTOMEM_API_URL = 'url';
+    if (typeof env.AUTOMEM_API_KEY === 'string' && env.AUTOMEM_API_KEY) env.AUTOMEM_API_KEY = 'key';
+    // Through JSON, because a parser may give its objects another prototype.
+    return JSON.parse(JSON.stringify({ ...value, env }));
+  };
+  const own = comparable(shape);
+  return own !== undefined && isDeepStrictEqual(comparable(entry), own);
+}
+
+/**
+ * The names of the AutoMem servers that have to go when AutoMem is written under `name`,
+ * because each one would load the same tools again. Those are the installer's own. Any
+ * other is the user's to remove, so it stops the run. Call this before any change.
+ */
+export function findDoubledAutoMemServers(
+  servers: Record<string, unknown>,
+  options: {
+    configPath: string;
+    /** The name that AutoMem is written under. */
+    name: string;
+    owned?: { server: string; url: string };
+    /** The MCP bridge being connected. */
+    mcpUrl?: string;
+    /** Whether the installer provably wrote this entry, beside what its record says. */
+    isOwn(name: string, entry: unknown): boolean;
+    /**
+     * Whether this host does not start the server, by a key in this file that the host is
+     * known to read. Most have none: Claude Code, Cursor and Copilot start a server with
+     * `disabled: true` or `enabled: false`, and keep their own switch elsewhere.
+     */
+    isOff?(name: string, entry: unknown): boolean;
+  }
+): string[] {
+  const { owned, mcpUrl } = options;
+  // The record names one entry. Another one for the same bridge, also the recorded one
+  // under a new name, looks like any that the user wrote, so it counts as the user's.
+  const isInstallers = (name: string, entry: unknown): boolean =>
+    (name === owned?.server && isRecord(entry) && sameMcpUrl(entry.url, owned.url)) ||
+    options.isOwn(name, entry);
+  // A server that the host does not start loads nothing twice. An entry of the installer
+  // goes all the same.
+  const counts = (name: string, entry: unknown): boolean =>
+    isInstallers(name, entry) || !options.isOff?.(name, entry);
+  const doubled = Object.entries(servers).filter(
+    ([name, entry]) =>
+      name !== options.name &&
+      counts(name, entry) &&
+      (isAutoMemServerEntry(entry, { name, owned }) ||
+        isForMcpBridge(entry, owned?.url) ||
+        isForMcpBridge(entry, mcpUrl) ||
+        options.isOwn(name, entry))
+  );
+  for (const [name, entry] of doubled) {
+    if (isInstallers(name, entry)) continue;
+    const isBridge = isForMcpBridge(entry, owned?.url) || isForMcpBridge(entry, mcpUrl);
+    const whose = isForMcpBridge(entry, owned?.url)
+      ? 'and the installer did not write an entry with that name'
+      : 'which the installer did not write';
+    throw new InstallError(
+      `Refusing to add a second AutoMem server: ${options.configPath} already has one, "${name}", ` +
+        `${whose}. Every memory tool would appear twice. ` +
+        (isBridge ? inlineTokenNote(entry) : '') +
+        'Remove that entry, then re-run.'
+    );
+  }
+  return doubled.map(([name]) => name);
+}
+
+/** What the installer decides on every run: where the server is, and how it signs in. */
+const INSTALLER_KEYS = new Set([
+  'url',
+  'urlTemplate',
+  'type',
+  // Hermes: `sse` is another protocol than the one at /mcp.
+  'transport',
+  'enabled',
+  'disabled',
+  'command',
+  'args',
+  'env',
+  'cwd',
+  // Cursor: a file with more variables, which can name another server.
+  'envFile',
+  'auth',
+  'http_headers_helper',
+  // Codex: rejected without the helper that it is for.
+  'http_headers_helper_env_vars',
+  'bearer_token',
+  'bearer_token_env_var',
+  'bearer_token_file',
+]);
+const HEADER_KEYS = new Set(['headers', 'http_headers', 'env_http_headers']);
+/** Kept only for the same bridge. Codex rejects its whole config when a stdio server has one. */
+const BRIDGE_KEYS = new Set([
+  ...HEADER_KEYS,
+  'oauth',
+  'oauth_resource',
+  'scopes',
+  // Grok Build
+  'oauth_client_id',
+  'oauth_client_secret_env_var',
+  'oauth_scopes',
+  // Hermes: one server's certificate, or that it is not checked.
+  'ssl_verify',
+  'client_cert',
+  'client_key',
+  // Cursor
+  'tls',
+  'headerSecretKeys',
+  'placement',
+  'connectFrom',
+]);
+/** Codex rejects its whole config when a remote server has one. */
+const STDIO_KEYS = new Set(['env_vars']);
+const CREDENTIAL_HEADER = /^(proxy-)?authorization$|^x-api-key$|^cookie$/i;
+
+/**
+ * The entry to write, with what the user added to the one that it replaces: tool filters
+ * and approvals, timeouts, and so on. Losing a filter would switch a tool back on. A header
+ * goes with it only to the same bridge, and never one that signs in. `existing` must be
+ * AutoMem: the settings of another server are not meant for this one.
+ */
+export function withUserSettings<T extends object>(
+  entry: T,
+  existing: unknown
+): T & Record<string, unknown> {
+  const result = { ...entry } as T & Record<string, unknown>;
+  const next: Record<string, unknown> = result;
+  if (!isRecord(existing)) return result;
+  const sameBridge = 'url' in entry && sameMcpUrl(existing.url, entry.url);
+  const bothLocal = !('url' in entry) && typeof existing.command === 'string';
+  for (const [key, value] of Object.entries(existing)) {
+    if (INSTALLER_KEYS.has(key)) continue;
+    if (BRIDGE_KEYS.has(key) && !sameBridge) continue;
+    if (STDIO_KEYS.has(key) && !bothLocal) continue;
+    if (!HEADER_KEYS.has(key) || !isRecord(value)) {
+      next[key] = value;
+      continue;
+    }
+    const headers = Object.entries(value).filter(([name]) => !CREDENTIAL_HEADER.test(name));
+    if (headers.length === 0) continue;
+    next[key] = { ...Object.fromEntries(headers), ...(isRecord(next[key]) ? next[key] : {}) };
+  }
+  return result;
 }
 
 export function backupPath(filePath: string): string {
@@ -194,6 +513,118 @@ export function backupPath(filePath: string): string {
     counter += 1;
   }
   return candidate;
+}
+
+/** Copy a config file before it changes; owner-only when it may hold a credential. */
+export function copyConfigBackup(source: string, destination: string, secret: boolean): void {
+  if (!secret) {
+    fs.copyFileSync(source, destination);
+    return;
+  }
+  // Never create a temporarily world-readable copy of a legacy credential.
+  const fd = fs.openSync(destination, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, fs.readFileSync(source));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// OpenClaw keeps `.last-good` and `.clobbered.<time>` beside its own `.bak` files.
+const BACKUP_SUFFIX = /^\.((bak|backup|removed)(\.\d+)?|last-good|clobbered\.[\w-]+)$/;
+/**
+ * A key or token with a value, in JSON, TOML, YAML or `.env`: ours by its variable, or in any
+ * form that a server entry can carry one. No value are a `${NAME}` and the name of our own
+ * variable, which `env_http_headers` of Codex holds. The other form is `--api-key` among the
+ * arguments, where the value can be the next element, also on the next line.
+ */
+const KEY_WITH_VALUE = new RegExp(
+  [
+    /(?:AUTOMEM_\w*(?:KEY|TOKEN)|X-API-Key|apiKey|Authorization|bearer_?token)["']?[ \t]*[:=][ \t]*/,
+    /["']{0,3}(?!(?:(?:Bearer|Basic|Token)[ \t]+)?\$\{)(?!AUTOMEM_(?:MCP_TOKEN|API_KEY|API_TOKEN)\b)[^\s"',}]/,
+  ]
+    .map((part) => part.source)
+    .join('') +
+    '|' +
+    /--api-key(?:=|["']?(?:\s*,\s*|\s+)(?:-\s+)?)["']?(?!\$\{)[^\s"',}\]-]/.source,
+  'i'
+);
+
+/** Whether a config, or a part of one, holds a credential. */
+export const holdsKey = (text: string): boolean => KEY_WITH_VALUE.test(text);
+
+/** The backups beside these files that may hold an AutoMem key. Reads, and reports no content. */
+export function backupsWithKey(files: readonly string[]): string[] {
+  return files.flatMap((file) => {
+    // The rules files name the variables in their text.
+    if (file.endsWith('.md')) return [];
+    const folder = path.dirname(file);
+    const name = path.basename(file);
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(folder);
+    } catch {
+      return []; // No such folder.
+    }
+    return entries
+      .filter((entry) => entry.startsWith(name) && BACKUP_SUFFIX.test(entry.slice(name.length)))
+      .map((entry) => path.join(folder, entry))
+      .filter((backup) => {
+        try {
+          return holdsKey(fs.readFileSync(backup, 'utf8'));
+        } catch {
+          return false; // Not a readable file.
+        }
+      });
+  });
+}
+
+const backupNote = (backups: readonly string[], until: string): string =>
+  `Backups that may still hold the old key or token: ${backups.join(', ')}. You can delete them ${until}.`;
+
+/**
+ * Names the backups that may hold a key, once there is one that was not there at this call.
+ * `files` are those that may be backed up. A run that `failed` may have to be repeated first.
+ */
+export function watchBackups(
+  files: readonly string[]
+): (outcome?: 'done' | 'failed') => string | undefined {
+  const before = new Set(backupsWithKey(files));
+  return (outcome = 'done') => {
+    const after = backupsWithKey(files);
+    if (after.every((backup) => before.has(backup))) return undefined;
+    return backupNote(
+      after,
+      outcome === 'done'
+        ? 'once the new setup works'
+        : 'once this command has succeeded and the new setup works'
+    );
+  };
+}
+
+/**
+ * Do the work of a command, then name the backups that may hold a key, if it made one, also
+ * when the work fails. An uninstall names old ones too, because it is the last run that can.
+ * `files` are those the command may back up. Not silenced by --quiet: a working key in a file
+ * that nobody knows of is what the user has to hear about.
+ */
+export async function withBackupNote<T>(
+  files: readonly string[],
+  work: () => Promise<T>,
+  uninstall = false
+): Promise<T> {
+  const newBackups = watchBackups(files);
+  let outcome: 'done' | 'failed' = 'failed';
+  try {
+    const result = await work();
+    outcome = 'done';
+    return result;
+  } finally {
+    const left = uninstall ? backupsWithKey(files) : [];
+    const note =
+      left.length > 0 ? backupNote(left, 'when you no longer need them') : newBackups(outcome);
+    if (note) console.error(note);
+  }
 }
 
 export interface WriteResult {
@@ -404,7 +835,7 @@ export interface MarkedBlockScan {
   singlePair: boolean;
 }
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -509,7 +940,7 @@ export function upsertMarkedBlock(
   }
 
   if (!scan.singlePair) {
-    throw new Error(
+    throw new InstallError(
       `${filePath} does not contain exactly one ${markers.start} … ${markers.end} block ` +
         `(${describeMarkedBlockDefect(scan, markers)}). Rewriting it would delete the content ` +
         'between the stray markers. Restore or remove them (or point the rules path ' +
