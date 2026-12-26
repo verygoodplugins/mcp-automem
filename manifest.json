@@ -15,8 +15,11 @@
     "url": "https://github.com/verygoodplugins/mcp-automem"
   },
   "homepage": "https://automem.ai",
-  "documentation": "https://github.com/verygoodplugins/mcp-automem/blob/main/INSTALLATION.md",
+  "documentation": "https://automem.ai/docs/",
   "support": "https://github.com/verygoodplugins/mcp-automem/issues",
+  "privacy_policies": [
+    "https://automem.ai/privacy/"
+  ],
   "icon": "assets/icon.png",
   "license": "MIT",
   "keywords": [
@@ -70,7 +73,7 @@
     "automem_api_url": {
       "type": "string",
       "title": "AutoMem API URL",
-      "description": "URL of your AutoMem service (e.g., http://127.0.0.1:8001 for local, or https://your-app.railway.app for cloud)",
+      "description": "Base URL of your AutoMem REST API (for example http://127.0.0.1:8001 for local, or https://your-app.railway.app for hosted), not the MCP bridge /mcp URL.",
       "required": true,
       "default": "http://127.0.0.1:8001"
     },

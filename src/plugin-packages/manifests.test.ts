@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  applyDesktopMetadata,
   renderClaudeManifest,
   renderClaudeMarketplace,
   renderCodexManifest,
@@ -395,5 +397,54 @@ describe('Grok Build package', () => {
         source: { type: 'local', path: './plugins/automem' },
       }),
     ]);
+  });
+});
+
+describe('desktop extension and MCP registry', () => {
+  const readJson = (file: string) =>
+    JSON.parse(fs.readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
+
+  it('gives the desktop extension its links and changes nothing else', () => {
+    const before = readJson('manifest.json');
+    const after = applyDesktopMetadata(before);
+    expect(after).toMatchObject({
+      homepage: 'https://automem.ai',
+      documentation: 'https://automem.ai/docs/',
+      support: 'https://github.com/verygoodplugins/mcp-automem/issues',
+      privacy_policies: ['https://automem.ai/privacy/'],
+      icon: 'assets/icon.png',
+    });
+    expect(after.tools).toEqual(before.tools);
+    // The committed file is already in sync, key order included.
+    expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+    expect(before.user_config.automem_api_url.description).toMatch(/REST.*\/mcp/);
+  });
+
+  it('puts a missing privacy link after support and keeps every other key', () => {
+    const { privacy_policies: _removed, ...without } = readJson('manifest.json');
+    const keys = Object.keys(applyDesktopMetadata({ ...without, version: '9.9.9' }));
+    expect(keys[keys.indexOf('support') + 1]).toBe('privacy_policies');
+    expect(keys.filter((key) => key !== 'privacy_policies')).toEqual(Object.keys(without));
+    expect(applyDesktopMetadata({ ...without, version: '9.9.9' }).version).toBe('9.9.9');
+  });
+
+  it('requires a registry header only where OAuth does not apply', () => {
+    const [http, sse] = readJson('server.json').remotes;
+    expect(http.type).toBe('streamable-http');
+    expect(http.headers[0]).toMatchObject({
+      name: 'Authorization',
+      isRequired: false,
+      isSecret: true,
+    });
+    expect(http.headers[0].description).toMatch(/OAuth/);
+    // The bridge's OAuth covers /mcp only; the legacy SSE route needs a static header.
+    expect(sse).toMatchObject({
+      type: 'sse',
+      headers: [{ name: 'Authorization', isRequired: true, isSecret: true }],
+    });
+    for (const remote of [http, sse]) {
+      expect(remote.headers[0].description).toMatch(/never in the URL/);
+      expect(remote.variables.endpoint.description).toMatch(/MCP bridge/);
+    }
   });
 });

@@ -161,7 +161,7 @@ describe('syncPackageFiles', () => {
 
   beforeEach(() => {
     copy = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-packages-'));
-    for (const entry of ['package.json', 'assets', 'plugins']) {
+    for (const entry of ['package.json', 'manifest.json', 'assets', 'plugins']) {
       fs.cpSync(path.join(ROOT, entry), path.join(copy, entry), { recursive: true });
     }
     // The copy leaves the root catalogs out, so the first run also proves they can be
