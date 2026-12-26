@@ -98,6 +98,7 @@ describe('optional AutoMem welcome', () => {
         PATH: '/bin',
         AUTOMEM_API_KEY: 'test-key',
         AUTOMEM_API_TOKEN: 'test-token',
+        AUTOMEM_MCP_TOKEN: 'test-token',
         CLAUDE_PLUGIN_OPTION_API_KEY: 'plugin-test-key',
         OTHER_SETTING: 'kept',
       },
