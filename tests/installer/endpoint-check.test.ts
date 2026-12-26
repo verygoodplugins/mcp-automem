@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isPortAvailable } from '../../src/cli/local-docker.js';
+import { startFakeBridge, type FakeBridge } from '../helpers/fake-bridge.js';
 import { StdioMcpClient, startFakeAutoMemApi } from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -17,6 +18,7 @@ type Reply = { status: number; body: unknown; headers?: Record<string, string> }
 describe('install --yes against servers that need setup, and a host that fills in nothing', () => {
   let root: string;
   let server: http.Server | undefined;
+  let mcpBridge: FakeBridge | undefined;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-endpoint-check-'));
@@ -24,6 +26,8 @@ describe('install --yes against servers that need setup, and a host that fills i
   afterEach(async () => {
     if (server) await new Promise((resolve) => server!.close(resolve));
     server = undefined;
+    await mcpBridge?.close();
+    mcpBridge = undefined;
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -46,10 +50,11 @@ describe('install --yes against servers that need setup, and a host that fills i
   }
 
   function runInstaller(args: string[], env: NodeJS.ProcessEnv = {}) {
+    const tools = args.includes('--clients') ? [] : ['--no-agent-install'];
     return new Promise<{ code: number; output: string }>((resolve) => {
       execFile(
         process.execPath,
-        [...CLI, 'install', '--no-agent-install', '--no-welcome', ...args],
+        [...CLI, 'install', ...tools, '--no-welcome', ...args],
         {
           cwd: root,
           env: { PATH: process.env.PATH, HOME: root, NO_COLOR: '1', TERM: 'dumb', ...env },
@@ -85,15 +90,24 @@ describe('install --yes against servers that need setup, and a host that fills i
   }, 30_000);
 
   // Fake docker and git; PATH leaves out every folder that could hold the real docker.
-  async function localInstall(reply: (pathname: string) => Reply, storedToken?: string) {
+  // `withBridge` leaves the folder to the installer and connects a tool to that bridge.
+  async function localInstall(
+    reply: (pathname: string) => Reply,
+    storedToken?: string,
+    withBridge?: { mcpUrl: string; start?: () => Promise<unknown> }
+  ) {
     const bin = path.join(root, 'bin');
     const started = path.join(root, 'compose-started');
-    const localDir = path.join(root, 'server');
+    const localDir = path.join(root, ...(withBridge ? ['.automem', 'server'] : ['server']));
+    const flags = withBridge
+      ? ['--clients', 'grok', '--mcp-url', withBridge.mcpUrl]
+      : ['--local-dir', localDir];
     fs.mkdirSync(bin);
     const script = (name: string, body: string) =>
       fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\nexit 0\n`, { mode: 0o755 });
     script('docker', `[ "$1" = compose ] && : > "${started}"`);
     script('git', '[ "$1" = clone ] && mkdir -p "$3/.git"');
+    script('npm', '');
     if (storedToken) {
       fs.mkdirSync(path.join(localDir, '.git'), { recursive: true });
       fs.writeFileSync(path.join(localDir, '.env'), `AUTOMEM_API_TOKEN=${storedToken}\n`);
@@ -113,23 +127,21 @@ describe('install --yes against servers that need setup, and a host that fills i
         res.end(JSON.stringify(body));
       });
       // The API port has to be free until Compose starts the server.
-      const poll = setInterval(() => {
+      const poll = setInterval(async () => {
         if (!fs.existsSync(started)) return;
         clearInterval(poll);
+        await withBridge?.start?.();
         server = api.listen(ports[4], '127.0.0.1');
       }, 50);
       try {
-        const { code, output } = await runInstaller(
-          ['--yes', '--target', 'local', '--local-dir', localDir],
-          {
-            PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
-            FALKORDB_HOST_PORT: String(ports[0]),
-            FALKORDB_BROWSER_HOST_PORT: String(ports[1]),
-            QDRANT_HOST_PORT: String(ports[2]),
-            QDRANT_GRPC_HOST_PORT: String(ports[3]),
-            AUTOMEM_API_HOST_PORT: String(ports[4]),
-          }
-        );
+        const { code, output } = await runInstaller(['--yes', '--target', 'local', ...flags], {
+          PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+          FALKORDB_HOST_PORT: String(ports[0]),
+          FALKORDB_BROWSER_HOST_PORT: String(ports[1]),
+          QDRANT_HOST_PORT: String(ports[2]),
+          QDRANT_GRPC_HOST_PORT: String(ports[3]),
+          AUTOMEM_API_HOST_PORT: String(ports[4]),
+        });
         if (attempt < 3 && /port \d+ is unavailable/.test(output)) continue;
         const envFile = path.join(localDir, '.env');
         expect(fs.existsSync(envFile), `installer exit ${code}:\n${output}`).toBe(true);
@@ -215,7 +227,11 @@ describe('install --yes against servers that need setup, and a host that fills i
   );
 
   // A fake docker that reports one running AutoMem container, answered by `reply`.
-  async function runningLocalInstall(reply: (pathname: string) => Reply, token: string) {
+  async function runningLocalInstall(
+    reply: (pathname: string) => Reply,
+    token: string,
+    flags: string[] = []
+  ) {
     server = http.createServer((req, res) => {
       const { status, body } = reply(new URL(req.url ?? '/', 'http://x').pathname);
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -246,7 +262,8 @@ describe('install --yes against servers that need setup, and a host that fills i
       `#!/bin/sh\n[ "$1" = ps ] && echo abc\n[ "$1" = inspect ] && cat "${inspected}"\nexit 0\n`,
       { mode: 0o755 }
     );
-    return runInstaller(['--yes', '--target', 'local'], {
+    fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    return runInstaller(['--yes', '--target', 'local', ...flags], {
       PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
       AUTOMEM_API_HOST_PORT: String(port),
     });
@@ -264,6 +281,41 @@ describe('install --yes against servers that need setup, and a host that fills i
       expect(wroteEnv()).toBe(false);
     },
     30_000
+  );
+
+  it
+    .skipIf(process.platform === 'win32')
+    .each(['comes up with a new server', 'was there before', 'is beside a running server'])(
+    'says where the token for the sign-in page is, for a bridge on this computer that %s',
+    async (bridgeState) => {
+      const works = (pathname: string): Reply =>
+        pathname === '/health' ? healthy : { status: 200, body: { results: [], count: 0 } };
+      mcpBridge = await startFakeBridge();
+      const { mcpUrl } = mcpBridge;
+      let run: { code: number; output: string };
+      let folder = '~/.automem/server';
+      if (bridgeState === 'is beside a running server') {
+        folder = '~/running';
+        const flags = ['--clients', 'grok', '--mcp-url', mcpUrl];
+        run = await runningLocalInstall(works, 'fake-running-token', flags);
+      } else if (bridgeState === 'was there before') {
+        run = await localInstall(works, undefined, { mcpUrl });
+      } else {
+        await mcpBridge.close();
+        mcpBridge = undefined;
+        const start = async () =>
+          (mcpBridge = await startFakeBridge({ port: Number(new URL(mcpUrl).port) }));
+        run = await localInstall(works, undefined, { mcpUrl, start });
+      }
+      expect(run).toMatchObject({ code: 0 });
+      const text = run.output.replace(/[│\s]+/g, ' ');
+      expect(text).toContain(
+        bridgeState === 'comes up with a new server'
+          ? `API token. It is AUTOMEM_API_TOKEN in ${folder}/.env.`
+          : `If this bridge belongs to your local server, it is AUTOMEM_API_TOKEN in ${folder}/.env. Otherwise`
+      );
+    },
+    60_000
   );
 
   it.skipIf(process.platform === 'win32')(

@@ -47,10 +47,27 @@ import {
   decideCursorDoubling,
 } from './cursor-doubling.js';
 import { InstallError, printableCause } from './install-error.js';
-import { bridgeCandidates, deploysToCloud } from './client-connections.js';
+import {
+  assertRemoteRequest,
+  bridgeCandidates,
+  chooseBridge,
+  deploysToCloud,
+  resolveClientConnections,
+} from './client-connections.js';
 import type { ClientConnections } from './client-connections.js';
+import { isLoopbackBridge, normalizeMcpUrl } from './connection.js';
 import type { PluginCommandRunner, RemoteConnection } from './connection.js';
-import { asksForRemote, claudeConnectorLink, type ConnectionOptions } from './connection-input.js';
+import {
+  asksForRemote,
+  bridgeGapNote,
+  claudeConnectorLink,
+  expandConnectionArgs,
+  readConnectionOptions,
+  resolveBridgeToken,
+  type ConnectionOptions,
+} from './connection-input.js';
+import { checkMcpBridge, readBridgeHint } from './bridge-check.js';
+import { verifyBridgeRecall } from './bridge-verify.js';
 import {
   applyRemoteClient,
   approveRemoteClaudeTools,
@@ -58,6 +75,7 @@ import {
   doubledConnectorNote,
   remoteClaudePluginSteps,
   signInSteps,
+  signInTokenNote,
 } from './remote-install.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { resolveCodexPaths } from './codex-config.js';
@@ -143,6 +161,7 @@ export { formatEnvValue } from './host-toolkit.js';
 export type { PluginCommandResult, PluginCommandRunner } from './connection.js';
 export { defaultPluginCommand } from './plugin-command.js';
 export { InstallError } from './install-error.js';
+export { clientNeedsRest, resolveClientConnections } from './client-connections.js';
 export {
   CLAUDE_CODE_MARKETPLACE_NAME,
   CLAUDE_CODE_MARKETPLACE_SOURCE,
@@ -1236,9 +1255,11 @@ function parseClients(value: string | undefined): AgentClient[] | undefined {
 }
 
 export function parseInstallArgs(
-  args: string[] = [],
+  argv: string[] = [],
   env: NodeJS.ProcessEnv = process.env
 ): ParsedInstallOptions {
+  const args = expandConnectionArgs(argv);
+  const connection: { transport?: string; auth?: string; mcpUrl?: string } = {};
   let target = parseTarget(env.AUTOMEM_INSTALL_TARGET);
   let cloudProvider = parseCloudProvider(env.AUTOMEM_CLOUD_PROVIDER);
   let clients = parseClients(env.AUTOMEM_CLIENTS);
@@ -1305,6 +1326,18 @@ export function parseInstallArgs(
         cursorMode = parseCursorMode(assertValue(args, i, arg));
         i += 1;
         break;
+      case '--transport':
+        connection.transport = assertValue(args, i, arg);
+        i += 1;
+        break;
+      case '--auth':
+        connection.auth = assertValue(args, i, arg);
+        i += 1;
+        break;
+      case '--mcp-url':
+        connection.mcpUrl = assertValue(args, i, arg);
+        i += 1;
+        break;
       case '--dry-run':
         dryRun = true;
         break;
@@ -1355,6 +1388,7 @@ export function parseInstallArgs(
     noAgentInstall,
     ...(noWelcome ? { noWelcome: true } : {}),
     ...(installDocker ? { installDocker: true } : {}),
+    ...readConnectionOptions(connection, env),
     endpointFromFlag,
     apiKeyFromFlag,
   };
@@ -1362,12 +1396,13 @@ export function parseInstallArgs(
 
 /**
  * Local Docker is the default: no account, nothing leaves the computer. A named
- * endpoint means the user already has a server, so that wins.
+ * endpoint, or a request for a remote connection, means the user already has a
+ * server, so that wins.
  */
 export function defaultInstallTarget(
-  options: Pick<ParsedInstallOptions, 'target' | 'endpoint'>
+  options: Pick<ParsedInstallOptions, 'target' | 'endpoint'> & ConnectionOptions
 ): InstallTarget {
-  return options.target ?? (options.endpoint ? 'existing' : 'local');
+  return options.target ?? (options.endpoint || asksForRemote(options) ? 'existing' : 'local');
 }
 
 function defaultCommandExists(command: string): boolean {
@@ -1827,6 +1862,20 @@ export function buildInstallPlan(params: {
     ].join('; ');
   }
 
+  // Known now only if this run leaves Claude Code alone.
+  const claudeCopy =
+    !pending &&
+    !options.noAgentInstall &&
+    options.clients.includes('cursor') &&
+    !options.clients.includes('claude-code') &&
+    !params.cursorBlocked
+      ? claudeCopyStep({
+          homeDir: environment.homeDir,
+          cursorMode: options.cursorMode,
+          connection: connections?.remote.get('cursor'),
+        })
+      : undefined;
+
   return {
     target: options.target,
     needsRest,
@@ -1840,7 +1889,7 @@ export function buildInstallPlan(params: {
     ),
     dryRun: options.dryRun,
     noAgentInstall: Boolean(options.noAgentInstall),
-    notes: connections?.notes ?? [],
+    notes: [...(connections?.notes ?? []), ...(claudeCopy ? [claudeCopy.hint] : [])],
     actions,
   };
 }
@@ -2047,6 +2096,8 @@ export function validateInstallPrerequisites(
   return missing;
 }
 
+const BRIDGE_FLAG_HINT = 'To connect AI tools to the bridge itself, pass its URL with --mcp-url.';
+
 export async function verifyAutoMemEndpoint(
   options: VerifyEndpointOptions
 ): Promise<VerifyEndpointResult> {
@@ -2067,7 +2118,7 @@ export async function verifyAutoMemEndpoint(
     return {
       ok: false,
       reason: 'mcp-bridge',
-      message: `This URL ends in /mcp, which is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
+      message: `This URL ends in /mcp, which is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}. ${BRIDGE_FLAG_HINT}`,
     };
   }
 
@@ -2097,7 +2148,7 @@ export async function verifyAutoMemEndpoint(
       return {
         ok: false,
         reason: 'mcp-bridge',
-        message: `This URL is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
+        message: `This URL is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}. ${BRIDGE_FLAG_HINT}`,
       };
     case 'rest-api-no-token':
       return {
@@ -2204,6 +2255,8 @@ export async function verifyAutoMemEndpoint(
 
 const CLOUD_MACHINE_STATE =
   'Your cloud deployment exists — no AutoMem files were written on this machine yet.';
+
+const NO_TOOL_CHANGED = 'No AI tool was changed.';
 
 const LOCAL_NOTHING_WRITTEN = 'No project .env or agent files were changed.';
 
@@ -3318,6 +3371,31 @@ async function askApiKey(): Promise<string | undefined> {
   return entered.trim() || undefined;
 }
 
+async function askBridgeUrl(): Promise<string> {
+  promptCaption('With a bridge, your AI tools sign in to AutoMem and store no API key.');
+  return cancelable(
+    promptText({
+      message: 'MCP bridge URL (leave blank for a local connection)',
+      validate: (value) => {
+        try {
+          return !value.trim() || Boolean(normalizeMcpUrl(value));
+        } catch (error) {
+          return (error as Error).message;
+        }
+      },
+    })
+  );
+}
+
+/** The bridge that the AutoMem API names. A preview does not contact the server. */
+async function findBridgeHint(
+  options: Pick<ResolvedInstallOptions, 'dryRun' | 'endpoint'>
+): Promise<string | undefined> {
+  if (options.dryRun || !options.endpoint) return undefined;
+  const answer = await classifyAutoMemEndpoint(options.endpoint);
+  return answer.kind === 'rest-api' ? readBridgeHint(answer.health) : undefined;
+}
+
 async function resolveInteractiveOptions(
   parsed: ParsedInstallOptions,
   environment: InstallEnvironment,
@@ -3357,8 +3435,18 @@ async function resolveInteractiveOptions(
 
   // Before more questions, or Docker. A local install does not use an inherited URL
   // or the key that belongs to it, so only an explicit key counts there.
-  if (target !== 'local') assertUsableConnection(parsed);
-  else if (parsed.apiKeyFromFlag) assertUsableConnection({ apiKey: parsed.apiKey });
+  // Nor does a remote connection, which may need neither: that is checked later.
+  if (target !== 'local') {
+    if (!asksForRemote(parsed)) assertUsableConnection(parsed);
+  } else if (parsed.apiKeyFromFlag) {
+    assertUsableConnection({ apiKey: parsed.apiKey });
+  }
+
+  const toolsKnown = clientsExplicit && (hermesModeExplicit || !parsed.clients.includes('hermes'));
+  assertRemoteRequest(
+    { ...parsed, target, clients: toolsKnown ? parsed.clients : undefined },
+    !parsed.yes
+  );
 
   let endpoint = parsed.endpoint;
   let localDir = parsed.localDir ?? defaultLocalDir(environment.homeDir);
@@ -3555,6 +3643,189 @@ function collectsServerDetails(
   );
 }
 
+/** Whether the server has to run before the installer can tell how the tools connect. */
+async function connectionsWaitForServer(
+  options: ResolvedInstallOptions,
+  interactive: boolean
+): Promise<boolean> {
+  if (bridgeCandidates(options).length === 0) return false;
+  const remoteAsked = asksForRemote(options);
+  if (options.target === 'local') {
+    if (!remoteAsked || !options.mcpUrl) return remoteAsked;
+    // A bridge on this computer may be part of the server that this run starts.
+    if (!isLoopbackBridge(options.mcpUrl)) return false;
+    const { status } = await checkMcpBridge(options.mcpUrl);
+    return status === 'unreachable' || status === 'not-a-bridge';
+  }
+  if (options.endpoint || collectsServerDetails(options)) return false;
+  // A new deployment. Only Railway tells the installer the address of its bridge.
+  if (remoteAsked) {
+    return !options.mcpUrlFromFlag && (interactive || options.cloudProvider === 'railway');
+  }
+  return interactive;
+}
+
+/** Reads the token of a bridge once, however many tools use it. */
+function bridgeTokenReader(
+  interactive: boolean
+): (mcpUrl: string | undefined, restKey?: string) => Promise<string> {
+  const tokens = new Map<string | undefined, Promise<string>>();
+  return (mcpUrl, restKey) => {
+    const known = tokens.get(mcpUrl);
+    if (known) return known;
+    const token = resolveBridgeToken({
+      env: process.env,
+      mcpUrl,
+      restKey,
+      prompts: interactive
+        ? {
+            confirmReuseRestKey: () =>
+              cancelable(
+                promptConfirm({
+                  message: 'Send your AutoMem API key to the MCP bridge as its token?',
+                  initialValue: false,
+                })
+              ),
+            askToken: () => cancelable(promptPassword({ message: 'MCP bridge token' })),
+          }
+        : undefined,
+    }).catch((error: Error) => {
+      throw new InstallError(
+        'The MCP bridge needs a token.',
+        `${NO_TOOL_CHANGED}\n${error.message}`
+      );
+    });
+    tokens.set(mcpUrl, token);
+    return token;
+  };
+}
+
+/**
+ * Choose each tool's connection, then ask for what those connections need. When every
+ * tool uses the MCP bridge, the address and key of the AutoMem API are dropped, so that
+ * nothing later in the run checks, stores or prints them.
+ */
+async function settleConnections(
+  options: ResolvedInstallOptions,
+  run: {
+    tty: boolean;
+    bridgeToken: (mcpUrl: string | undefined, restKey?: string) => Promise<string>;
+    /** The bridge of a server that this run deployed. */
+    provisioned?: string;
+  }
+): Promise<{ options: ResolvedInstallOptions; connections: ClientConnections }> {
+  const remoteAsked = asksForRemote(options);
+  const interactive = run.tty && !options.yes;
+  // Without a remote flag the user has already answered both.
+  const asksDetails = run.tty && remoteAsked && collectsServerDetails(options);
+  const choice = await chooseBridge({
+    options,
+    interactive,
+    provisioned: run.provisioned,
+    readHint: () => findBridgeHint(options),
+    confirm: (mcpUrl) =>
+      cancelable(
+        promptConfirm({
+          message: `Connect through the MCP bridge at ${mcpUrl}?`,
+          initialValue: true,
+        })
+      ),
+    askUrl: askBridgeUrl,
+  });
+  options = { ...options, ...choice.options };
+  if (choice.bridge && (interactive || remoteAsked)) writeStatus('Checking the MCP bridge…');
+  const connections = await resolveClientConnections({
+    options,
+    interactive,
+    bridge: choice.bridge,
+    // Without the API: that run asks for its URL and key if a tool needs them.
+    laterCommand: equivalentInstallCommand({
+      ...options,
+      target: 'existing',
+      cloudProvider: undefined,
+      endpoint: undefined,
+      clients: bridgeCandidates(options),
+      transport: undefined,
+      mcpUrl: choice.bridge?.url,
+      mcpUrlFromFlag: true,
+      apiKeyProvided: false,
+    }),
+    // A preview connects nothing, so it does not need the token either.
+    token: async (mcpUrl) =>
+      options.dryRun ? 'not read for a preview' : run.bridgeToken(mcpUrl, options.apiKey),
+  });
+  if (choice.bridge && connections.remote.size > 0) {
+    // A command that repeats this run names the bridge, wherever its address came from.
+    options = { ...options, mcpUrl: choice.bridge.url, mcpUrlFromFlag: true };
+  } else if (interactive && (choice.bridge || remoteAsked)) {
+    // The user approves a local plan now. A command that repeats it must not ask again for
+    // a bridge that was refused.
+    options = {
+      ...options,
+      transport: 'stdio',
+      auth: undefined,
+      mcpUrl: undefined,
+      mcpUrlFromFlag: undefined,
+    };
+  }
+  // A local server is set up all the same, with the key that was given for it.
+  if (!connections.needsRest && options.target !== 'local') {
+    // Without its address, a server that exists would look like one to deploy.
+    const exists =
+      collectsServerDetails(options) || (options.target === 'cloud' && options.endpoint);
+    return {
+      options: {
+        ...options,
+        target: exists ? 'existing' : options.target,
+        cloudProvider: exists ? undefined : options.cloudProvider,
+        endpoint: undefined,
+        apiKey: undefined,
+      },
+      connections,
+    };
+  }
+  const settled = { ...options };
+  if (asksDetails) {
+    settled.endpoint ||= await askApiUrl();
+    settled.apiKey ||= await askApiKey();
+  }
+  if (!settled.endpoint && remoteAsked && collectsServerDetails(options)) {
+    throw new InstallError(
+      'An AutoMem API URL is required.',
+      [
+        NO_TOOL_CHANGED,
+        ...connections.notes,
+        'A local connection uses the AutoMem API. Pass its URL with --endpoint and set AUTOMEM_API_KEY.',
+      ].join('\n')
+    );
+  }
+  return { options: settled, connections };
+}
+
+/**
+ * Prove the token with one recall before any tool is set up. Returns whether this
+ * bridge can do less than the local MCP server. An OAuth connection sends nothing here:
+ * the user signs in from the tool itself.
+ */
+async function verifyBridgeToken(
+  connections: ClientConnections,
+  retryCommand: string
+): Promise<boolean> {
+  const connection = [...connections.remote.values()].find((item) => item.auth === 'header');
+  if (connection?.auth !== 'header') return false;
+  const spin = startSpinner('Checking the MCP bridge with one recall…');
+  const result = await verifyBridgeRecall(connection);
+  if (!result.ok) {
+    spin.error('The MCP bridge cannot be used yet');
+    throw new InstallError(
+      'The MCP bridge did not answer a test recall.',
+      `${NO_TOOL_CHANGED}\n${result.message}\nThen re-run:\n  ${retryCommand}`
+    );
+  }
+  spin.stop('The MCP bridge answers');
+  return result.hasGap;
+}
+
 async function applyAgentInstall(
   client: AgentClient,
   params: {
@@ -3699,19 +3970,28 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     process.stdout.write(renderBrandHeader(process.stdout, { compact: true }));
   }
 
-  const connections: ClientConnections = { remote: new Map(), notes: [], needsRest: true };
   if (shouldUseNonInteractivePreview({ interactive, yes: parsed.yes, dryRun: parsed.dryRun })) {
-    const fallback: ResolvedInstallOptions = await resolveLocalDockerOptions(
-      pinLocalInstallOptions({
-        ...parsed,
-        target: defaultInstallTarget(parsed),
-        dryRun: true,
-      }),
-      environment,
-      false
-    );
+    let fallback = pinLocalInstallOptions({
+      ...parsed,
+      target: defaultInstallTarget(parsed),
+      dryRun: true,
+    });
+    assertRemoteRequest(fallback, false);
+    let connections: ClientConnections | 'pending' = 'pending';
+    if (!(await connectionsWaitForServer(fallback, false))) {
+      const bridgeToken = bridgeTokenReader(false);
+      const settled = await settleConnections(fallback, { tty: false, bridgeToken });
+      fallback = settled.options;
+      connections = settled.connections;
+    }
+    fallback = await resolveLocalDockerOptions(fallback, environment, false);
     assertUsableConnection(fallback);
-    const doubling = planCursorDoubling(fallback, environment, connections, {});
+    const doubling = planCursorDoubling(
+      fallback,
+      environment,
+      connections === 'pending' ? undefined : connections,
+      {}
+    );
     const plan = buildInstallPlan({
       options: fallback,
       environment,
@@ -3735,6 +4015,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         `  ${theme.style.dim('About 2 minutes. Your AutoMem setup is applied after you approve the plan.')}\n`
       );
     }
+    const unattended = !interactive || parsed.yes;
     let resolved = pinLocalInstallOptions(
       interactive
         ? await resolveInteractiveOptions(parsed, environment, clientsExplicit, hermesModeExplicit)
@@ -3750,6 +4031,29 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         '--endpoint is not supported with --target local.',
         'Choose an API port during local setup, or use --target existing for another endpoint.'
       );
+    }
+    assertRemoteRequest(resolved, !unattended);
+    const bridgeToken = bridgeTokenReader(!unattended);
+    let connections: ClientConnections | undefined;
+    const settle = async () => {
+      ({ options: resolved, connections } = await settleConnections(resolved, {
+        tty: interactive,
+        bridgeToken,
+      }));
+    };
+    const waitForServer = await connectionsWaitForServer(resolved, !unattended);
+    // A bridge on this computer that answers only once the server runs belongs to it.
+    const bridgeWasDown =
+      waitForServer && resolved.target === 'local' && resolved.mcpUrl !== undefined;
+    // Without a remote flag the question about a bridge is the last one, so that the
+    // others keep the order they always had.
+    const settleLast = !waitForServer && !asksForRemote(resolved);
+    if (!waitForServer && !settleLast) {
+      await settle();
+    } else if (waitForServer && resolved.auth === 'header' && unattended) {
+      // Before a server is set up for a run that then stops for want of a token. An
+      // interactive run asks later: a new server brings its own key.
+      if (!resolved.dryRun) await bridgeToken(resolved.mcpUrl, resolved.apiKey);
     }
     assertUsableConnection(resolved);
     // A redundant explicit default endpoint must not prevent a later port choice.
@@ -3792,7 +4096,10 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         })
       );
     }
-    const doubling = planCursorDoubling(resolved, environment, connections, {
+    if (settleLast) await settle();
+    // Detected again, because the bridge may be in Cursor already, which only its address
+    // tells.
+    let doubling = planCursorDoubling(resolved, environment, connections, {
       answered,
       quiet: true,
     });
@@ -3802,7 +4109,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       cursorFileInstall: doubling.files,
       cursorLocalPlugin: doubling.plugin,
       cursorBlocked: doubling.blocked,
-      connections,
+      connections: connections ?? 'pending',
     });
     // Deliberate, typed reveal: prose types in a word at a time, rules/tables snap
     // in whole. Slower than a dump so the review reads as it builds.
@@ -3882,6 +4189,12 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     process.stdout.write(`\n${sectionTitle('Applying', theme)}\n`);
 
     newBackups = watchBackups(keyFiles(resolved, environment));
+    const retryCommand = () =>
+      equivalentInstallCommand({ ...resolved, apiKeyProvided: Boolean(resolved.apiKey) });
+    let bridgeHasGap = connections ? await verifyBridgeToken(connections, retryCommand()) : false;
+
+    let provisionedBridge: string | undefined;
+    let deployedOn: CloudProviderId | undefined;
     let endpoint = resolved.endpoint ?? plan.endpoint;
     let apiKey = resolved.apiKey;
     // Reconnects to a server that already exists. The key's value is never printed.
@@ -3891,6 +4204,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         target: 'existing',
         cloudProvider: undefined,
         endpoint: url,
+        mcpUrl: resolved.mcpUrl ?? provisionedBridge,
         apiKeyProvided: Boolean(key),
       });
 
@@ -4031,6 +4345,12 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           : await provisionViaInstaPodsLink({ interactive });
       endpoint = provisioned.endpoint;
       apiKey = provisioned.apiKey;
+      provisionedBridge = provisioned.mcpUrl;
+      deployedOn = resolved.cloudProvider;
+      if (!resolved.mcpUrlFromFlag) {
+        // AUTOMEM_MCP_URL names a server that existed before this one.
+        resolved = { ...resolved, mcpUrl: undefined, mcpUrlFromFlag: undefined };
+      }
 
       // A freshly provisioned cloud deploy isn't reachable the instant the CLI
       // returns — a Railway/InstaPods multi-service app cold-starts (build done !=
@@ -4077,24 +4397,62 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       }
     }
 
-    if (!endpoint) {
+    // Asked before the checklist, whose redraws would overwrite a prompt. Without a remote
+    // flag it also comes before the question about a bridge, which shows what is typed: a
+    // user who has just read that the server needs a key would give it there.
+    const askNeededKey = async () => {
+      if (!endpoint || apiKey || resolved.target === 'local') return;
+      if (!interactive || resolved.yes) return;
+      const probe = await verifyAutoMemEndpoint({ endpoint, verifyRecall: true });
+      if (probe.ok || probe.reason !== 'api-key-required') return;
+      promptCaption('This AutoMem server requires an API key.');
+      const entered = await cancelable(
+        promptPassword({ message: 'AutoMem API key', validate: validateApiKeyAnswer })
+      );
+      apiKey = entered.trim() || undefined;
+    };
+    const keySettled = !connections && !asksForRemote(resolved);
+    if (keySettled) await askNeededKey();
+
+    if (!connections || (provisionedBridge && connections.remote.size === 0)) {
+      // The server exists by now, so a second run has to connect to it.
+      const again = () =>
+        resolved.target === 'cloud' && endpoint ? retryExisting(endpoint, apiKey) : retryCommand();
+      try {
+        const settled = await settleConnections(
+          { ...resolved, endpoint, apiKey },
+          { tty: interactive, bridgeToken, provisioned: provisionedBridge }
+        );
+        connections = settled.connections;
+        resolved = settled.options;
+      } catch (error) {
+        if (!(error instanceof InstallError)) throw error;
+        throw new InstallError(
+          error.message,
+          `${error.hint ?? NO_TOOL_CHANGED}\nThen re-run:\n  ${again()}`
+        );
+      }
+      doubling = planCursorDoubling(resolved, environment, connections, {
+        answered,
+        quiet: true,
+        installCommand: equivalentInstallCommand({
+          ...resolved,
+          target: endpoint ? 'existing' : resolved.target,
+          cloudProvider: endpoint ? undefined : resolved.cloudProvider,
+          endpoint,
+          clients: ['cursor'],
+          apiKeyProvided: Boolean(apiKey),
+        }),
+      });
+      bridgeHasGap = await verifyBridgeToken(connections, again());
+    }
+    const { remote, needsRest } = connections;
+
+    if (!endpoint && needsRest) {
       throw new InstallError('An AutoMem endpoint is required to continue.');
     }
 
-    // Ask here, not from the checklist below, whose redraws would overwrite a prompt.
-    if (resolved.target !== 'local' && !apiKey && interactive && !resolved.yes) {
-      const probe = await verifyAutoMemEndpoint({ endpoint, verifyRecall: true });
-      if (!probe.ok && probe.reason === 'api-key-required') {
-        promptCaption('This AutoMem server requires an API key.');
-        apiKey =
-          (
-            await cancelable(
-              promptPassword({ message: 'AutoMem API key', validate: validateApiKeyAnswer })
-            )
-          ).trim() || undefined;
-      }
-    }
-    const { remote, needsRest } = connections;
+    if (needsRest && !keySettled) await askNeededKey();
 
     const agentSteps = resolved.noAgentInstall
       ? []
@@ -4515,6 +4873,10 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               });
             }
           }
+          if (client === 'cursor' && pushClaudeCopyStep()) {
+            list.fail(key, `${clientGlyph(client, theme)} Cursor needs a manual step`);
+            continue;
+          }
           list.done(
             key,
             client === 'cursor' && resolved.cursorMode === 'plugin'
@@ -4585,6 +4947,30 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       (client) => remote.get(client)?.auth === 'oauth' && installedClients.includes(client)
     );
     nextSteps.push(...signInSteps(awaitingSignIn, remote, resolved));
+    // Only a match makes the two one server: the user can name any bridge.
+    const sameServer = Boolean(
+      bridge &&
+      (bridge.mcpUrl === provisionedBridge ||
+        bridge.mcpUrl === (await findBridgeHint({ endpoint, dryRun: false })))
+    );
+    if (bridge?.auth === 'oauth') {
+      const { localDocker } = resolved;
+      const localDir = localDocker?.mode === 'reuse' ? localDocker.localDir : plan.localDir;
+      const envFile =
+        resolved.target === 'local' && isLoopbackBridge(bridge.mcpUrl) && localDir
+          ? tildify(path.join(localDir, '.env'))
+          : undefined;
+      const ownBridge = localDocker?.mode === 'new' && (sameServer || bridgeWasDown);
+      nextSteps.push(
+        signInTokenNote(
+          sameServer && deployedOn === 'railway'
+            ? { kind: 'railway' }
+            : envFile
+              ? { kind: 'local', envFile, ownBridge }
+              : undefined
+        )
+      );
+    }
     if (installedClients.length > 0) nextSteps.push('Try it: ask "what do you remember about me?"');
     nextSteps.push(`Docs: ${theme.link('https://automem.ai')}`);
     if (claudePluginIsManual) {
@@ -4617,6 +5003,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }
     if (installedClients.includes('grok') && !remote.has('grok')) {
       nextSteps.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
+    }
+    if (bridge && (bridge.auth === 'oauth' || bridgeHasGap)) {
+      installNotes.push(bridgeGapNote(bridge.auth));
     }
     if (!needsRest) {
       installNotes.push(unusedEnvNote(path.join(environment.cwd, '.env'), endpoint));
@@ -4678,7 +5067,17 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // The picture closes the questions, ahead of the welcome chat, which may take
     // over the terminal.
     process.stdout.write(
-      `\n${renderConnectionMap({ clients: installedClients, endpoint, local: resolved.target === 'local', theme })}\n`
+      `\n${renderConnectionMap({
+        clients: installedClients.filter((client) => !remote.has(client)),
+        endpoint,
+        local: resolved.target === 'local',
+        bridge: bridge && {
+          clients: installedClients.filter((client) => remote.has(client)),
+          url: bridge.mcpUrl,
+          sameServer,
+        },
+        theme,
+      })}\n`
     );
 
     // The tour is an ordinary user message, offered once after a successful
