@@ -39,6 +39,8 @@ export interface RemoteInstallContext {
   apiKey?: string;
   /** What the user agreed to remove, so that Cursor does not load AutoMem twice. */
   removeCursorFiles?: boolean;
+  /** Project files that stay all the same. */
+  keepCursorFiles?: string[];
   removeCursorPlugin?: boolean;
   runCommand: PluginCommandRunner;
 }
@@ -82,13 +84,12 @@ export async function applyRemoteClient(
     }
     case 'cursor':
       if (context.cursorMode === 'plugin') {
+        const removal = { projectDir: cwd, quiet, keep: context.keepCursorFiles };
         // Before any change: a file that the removal cannot read would leave both servers.
-        if (context.removeCursorFiles) {
-          removeCursorFileInstall({ projectDir: cwd, quiet, dryRun: true });
-        }
+        if (context.removeCursorFiles) removeCursorFileInstall({ ...removal, dryRun: true });
         // Plugin first: if the copy fails, the file install keeps working.
         installCursorPlugin({ homeDir, connection, quiet });
-        if (context.removeCursorFiles) removeCursorFileInstall({ projectDir: cwd, quiet });
+        if (context.removeCursorFiles) removeCursorFileInstall(removal);
         return { stepsToDo: [] };
       }
       {

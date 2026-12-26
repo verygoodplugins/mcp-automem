@@ -121,9 +121,15 @@ export interface CursorDoubling {
   plugin?: CursorLocalPluginPlan;
   /** Set when nothing of Cursor may be changed in this run. */
   blocked?: CursorBlock;
-  /** Said once the other registration is gone. */
+  /** Said once the other registration is gone. Names also the project files that stay. */
   removalNote?: string;
 }
+
+/** For a sentence. Of hooks.json only the entry is meant. */
+export const nameCursorFiles = (files: readonly string[]): string =>
+  files
+    .map((file) => (path.basename(file) === 'hooks.json' ? `the AutoMem entry in ${file}` : file))
+    .join(' and ');
 
 export function decideCursorDoubling(params: {
   files?: CursorFileInstallPlan;
@@ -138,10 +144,21 @@ export function decideCursorDoubling(params: {
 }): CursorDoubling {
   const { toBridge, asked, installCommand } = params;
   let { files, plugin } = params;
+  const changed = files?.changed ?? [];
+  // Who agrees to the removal sees every file in the plan, and a copy of each stays.
+  if (files && asked && files.remove) {
+    files = { ...files, paths: [...new Set([...files.paths, ...changed])] };
+  }
   if (!toBridge && !files?.bridge && !plugin?.bridge) return { files, plugin };
 
   // Unasked, only what the installer provably wrote goes.
-  if (files && !asked) files = { ...files, remove: files.own === true };
+  if (files && !asked) {
+    files = { ...files, remove: files.own === true };
+    if (files.remove && changed.length > 0) {
+      const paths = files.paths.filter((file) => !changed.includes(file));
+      files = { ...files, paths, keep: changed };
+    }
+  }
   if (plugin && !asked) plugin = { ...plugin, remove: true };
 
   const byHand = files?.projectRegistrations ?? [];
@@ -165,13 +182,19 @@ export function decideCursorDoubling(params: {
   if (blocked) return { files, plugin, blocked };
 
   const removed = [...(files?.remove ? files.paths : []), ...(plugin?.remove ? [plugin.path] : [])];
-  return {
-    files,
-    plugin,
+  const keep = files?.keep ?? [];
+  const notes = [
     ...(removed.length > 0
-      ? {
-          removalNote: `Cursor: removed the earlier AutoMem setup from ${removed.join(' and ')}, so that AutoMem loads once.`,
-        }
-      : {}),
-  };
+      ? [
+          `Cursor: removed the earlier AutoMem setup from ${removed.join(' and ')}, so that AutoMem loads once.`,
+        ]
+      : []),
+    ...(keep.length > 0
+      ? [
+          `Cursor: left ${nameCursorFiles(keep)} in place. That is not exactly what this version of the installer writes: ` +
+            'you may have changed it, or another version wrote it. Cursor still uses it beside the plugin. If you do not need it, remove it by hand.',
+        ]
+      : []),
+  ];
+  return { files, plugin, ...(notes.length > 0 ? { removalNote: notes.join(' ') } : {}) };
 }
