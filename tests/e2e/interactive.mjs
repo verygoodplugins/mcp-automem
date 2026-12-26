@@ -16,10 +16,20 @@
 //
 // Requires a build first (uses dist/index.js) and node-pty (devDependency).
 
-import { chmodSync, mkdtempSync, rmSync, existsSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { childEnv } from './child-env.mjs';
+import { createBridgeMock } from './mock-bridge.mjs';
 
 const DIST = path.resolve(fileURLToPath(new URL('../../dist/index.js', import.meta.url)));
 if (!existsSync(DIST)) {
@@ -64,23 +74,41 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const ENDPOINT = 'http://127.0.0.1:8001';
 
+const BRIDGE_URL = (await createBridgeMock()).mcpUrl;
+
+// The answers to each question, so that a changed order is one change below.
+const downs = (count) => Array.from({ length: count }, () => ({ send: KEY.down }));
+const pick = (waitFor, index) => [{ waitFor }, ...downs(index), { send: KEY.enter }];
+// The menu lists local first, then cloud, then existing.
+const target = (index) => pick(/Where should AutoMem keep your memories/, index);
+const LOCAL = [
+  ...target(0),
+  { waitFor: /Local AutoMem server directory/, send: KEY.enter }, // accept default
+];
+const cloud = (index) => [...target(1), ...pick(/set up your hosted AutoMem/, index)];
+const EXISTING = target(2);
+const API_URL = [{ waitFor: /AutoMem API URL/, send: ENDPOINT }, { send: KEY.enter }];
+// The last question, asked when a chosen tool can use a bridge. Blank keeps the connection local.
+const NO_BRIDGE = [{ waitFor: /MCP bridge URL/, send: KEY.enter }];
+const BLANK_KEY_PROMPT = [{ waitFor: /AutoMem API key/, send: KEY.enter }]; // blank
+// `index` follows AGENT_CLIENTS: codex, claude-code, cursor, openclaw, hermes, grok.
+const tool = (index) => [
+  { waitFor: /to which AI tools/ },
+  ...downs(index),
+  { send: KEY.space },
+  { send: KEY.enter },
+];
+const NO_TOOLS = [
+  { waitFor: /to which AI tools/, send: KEY.enter }, // submit empty
+  { waitFor: /Continue anyway/, send: 'y' }, // zero-agent guard confirm
+  { send: KEY.enter },
+];
+
 const SCENARIOS = [
   {
     name: 'existing-cursor',
-    description: 'existing endpoint, full interactive: target select → URL → key → agents (cursor)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down }, // cloud → local
-      { send: KEY.down }, // local → existing
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter }, // blank
-      { waitFor: /which AI tools/, send: KEY.down }, // codex → claude-code
-      { send: KEY.down }, // claude-code → cursor
-      { send: KEY.space }, // check cursor
-      { send: KEY.enter },
-      { waitFor: /integrate with Cursor/, send: KEY.enter }, // plugin (default)
-    ],
+    description: 'existing endpoint, full interactive (cursor plugin, the default)',
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(2), ...NO_BRIDGE],
     expect: [
       /Install review/,
       /Install the Cursor plugin/,
@@ -97,21 +125,9 @@ const SCENARIOS = [
   },
   {
     name: 'existing-cursor-files',
-    description: 'existing + Cursor → files sub-prompt (mcp.json + project rule and hook)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down },
-      { send: KEY.down },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter },
-      { waitFor: /which AI tools/, send: KEY.down }, // codex → claude-code
-      { send: KEY.down }, // claude-code → cursor
-      { send: KEY.space }, // check cursor
-      { send: KEY.enter },
-      { waitFor: /integrate with Cursor/, send: KEY.down }, // plugin → files
-      { send: KEY.enter },
-    ],
+    description: 'existing + Cursor in files mode (mcp.json + project rule and hook)',
+    args: ['--cursor-mode', 'files'],
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(2), ...NO_BRIDGE],
     expect: [
       /Install review/,
       /Cursor integration/,
@@ -122,51 +138,23 @@ const SCENARIOS = [
   },
   {
     name: 'existing-claude-plugin',
-    description: 'existing + Claude Code → plugin sub-prompt (manual step, no settings write)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down },
-      { send: KEY.down },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter },
-      { waitFor: /which AI tools/, send: KEY.down }, // codex → claude-code
-      { send: KEY.space }, // check claude-code
-      { send: KEY.enter },
-      { waitFor: /integrate with Claude Code/, send: KEY.enter }, // plugin (default)
-    ],
+    description: 'existing + Claude Code plugin without the claude CLI (manual step, no write)',
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(1), ...NO_BRIDGE],
     expect: [/Install the Claude Code plugin/, /recommended/, /Dry run only/],
     notExpect: [/settings\.json/],
   },
   {
     name: 'existing-claude-settings',
-    description: 'existing + Claude Code → settings sub-prompt (writes settings.json)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down },
-      { send: KEY.down },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter },
-      { waitFor: /which AI tools/, send: KEY.down },
-      { send: KEY.space },
-      { send: KEY.enter },
-      { waitFor: /integrate with Claude Code/, send: KEY.down }, // plugin → settings
-      { send: KEY.enter },
-    ],
+    description: 'existing + Claude Code in settings mode (writes settings.json)',
+    args: ['--claude-code-mode', 'settings'],
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(1), ...NO_BRIDGE],
     expect: [/Install Claude Code integration/, /settings\.json/, /Dry run only/],
     notExpect: [/Install the Claude Code plugin/],
   },
   {
     name: 'cloud-instapods',
     description: 'hosted cloud → InstaPods: provider select → no resolve paste → setup-page plan',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.enter }, // cloud (default)
-      { waitFor: /set up your hosted AutoMem/, send: KEY.enter }, // InstaPods (default)
-      { waitFor: /which AI tools/, send: KEY.enter }, // none selected
-      { waitFor: /Continue anyway/, send: 'y' }, // zero-agent guard confirm
-      { send: KEY.enter },
-    ],
+    steps: [...cloud(0), ...NO_TOOLS],
     // InstaPods opens the setup page + pastes during apply, so dry-run shows the
     // provision step and never prompts for a URL/token in resolve.
     expect: [
@@ -180,18 +168,7 @@ const SCENARIOS = [
   {
     name: 'cloud-other',
     description: 'hosted cloud → Other: provider select → paste URL + key up front',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.enter }, // cloud (default)
-      { waitFor: /set up your hosted AutoMem/, send: KEY.down }, // InstaPods → Railway
-      { send: KEY.down }, // Railway → Other
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter }, // blank
-      { waitFor: /which AI tools/, send: KEY.enter }, // none selected
-      { waitFor: /Continue anyway/, send: 'y' }, // zero-agent guard confirm
-      { send: KEY.enter },
-    ],
+    steps: [...cloud(2), ...API_URL, ...BLANK_KEY_PROMPT, ...NO_TOOLS],
     // 'other' pastes up front like an existing endpoint — verify, no provision step.
     expect: [/Verify AutoMem endpoint/, /Install review/, /setup\s+hosted cloud/, /Dry run only/],
     notExpect: [
@@ -203,14 +180,7 @@ const SCENARIOS = [
   {
     name: 'cloud-railway',
     description: 'hosted cloud → Railway (guided): provider select → no paste → provision plan',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.enter }, // cloud (default)
-      { waitFor: /set up your hosted AutoMem/, send: KEY.down }, // InstaPods → Railway
-      { send: KEY.enter },
-      { waitFor: /which AI tools/, send: KEY.enter }, // none selected
-      { waitFor: /Continue anyway/, send: 'y' }, // zero-agent guard confirm
-      { send: KEY.enter },
-    ],
+    steps: [...cloud(1), ...NO_TOOLS],
     // Railway provisions endpoint+token during apply (via the railway CLI), so
     // dry-run shows the provision step and never prompts for a URL/token.
     expect: [/Deploy AutoMem on Railway/, /Install review/, /setup\s+hosted cloud/, /Dry run only/],
@@ -219,36 +189,14 @@ const SCENARIOS = [
   {
     name: 'local',
     description: 'local docker: target → dir prompt → no agents (dry-run, no docker)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down }, // cloud → local
-      { send: KEY.enter },
-      { waitFor: /Local AutoMem server directory/, send: KEY.enter }, // accept default
-      { waitFor: /which AI tools/, send: KEY.enter }, // none
-      { waitFor: /Continue anyway/, send: 'y' }, // zero-agent guard confirm
-      { send: KEY.enter },
-    ],
+    steps: [...LOCAL, ...NO_TOOLS],
     expect: [/Prepare local AutoMem server/, /setup\s+local docker/, /Dry run only/],
     notExpect: [/AutoMem install canceled/],
   },
   {
     name: 'existing-grok',
-    description:
-      'existing endpoint, full interactive: target -> URL -> key -> agents (grok, last in the list)',
-    steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down }, // cloud → local
-      { send: KEY.down }, // local → existing
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter }, // blank
-      { waitFor: /which AI tools/, send: KEY.down }, // codex → claude-code
-      { send: KEY.down }, // claude-code → cursor
-      { send: KEY.down }, // cursor → openclaw
-      { send: KEY.down }, // openclaw → hermes
-      { send: KEY.down }, // hermes → grok (last entry in AGENT_CLIENTS)
-      { send: KEY.space }, // check grok — it has no follow-up sub-prompt
-      { send: KEY.enter },
-    ],
+    description: 'existing endpoint, full interactive (grok, last in the list)',
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(5), ...NO_BRIDGE],
     expect: [
       /Install review/,
       /Grok Build integration/,
@@ -271,19 +219,23 @@ const SCENARIOS = [
     ],
   },
   {
-    name: 'existing-none',
-    description: 'zero-agent guard: empty multiselect -> explicit confirm -> review says no agents',
+    name: 'existing-bridge',
+    description: 'existing endpoint + MCP bridge: OAuth, so the key is dropped and no .env',
     steps: [
-      { waitFor: /Where should AutoMem run/, send: KEY.down }, // cloud → local
-      { send: KEY.down }, // local → existing
-      { send: KEY.enter },
-      { waitFor: /AutoMem API URL/, send: ENDPOINT },
-      { send: KEY.enter },
-      { waitFor: /AutoMem API key/, send: KEY.enter }, // blank
-      { waitFor: /which AI tools/, send: KEY.enter }, // submit empty
-      { waitFor: /Continue anyway/, send: 'y' },
+      ...EXISTING,
+      ...API_URL,
+      ...BLANK_KEY_PROMPT,
+      ...tool(5),
+      { waitFor: /MCP bridge URL/, send: BRIDGE_URL },
       { send: KEY.enter },
     ],
+    expect: [/mcp bridge/, /connection: MCP bridge at .*sign in with OAuth/, /Dry run only/],
+    notExpect: [/Write AutoMem environment/, /AutoMem install canceled/],
+  },
+  {
+    name: 'existing-none',
+    description: 'zero-agent guard: empty multiselect -> explicit confirm -> review says no agents',
+    steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...NO_TOOLS],
     expect: [
       /No AI tools selected/,
       /Install review/,
@@ -298,32 +250,24 @@ const SCENARIOS = [
 async function run(scenario) {
   const home = mkdtempSync(path.join(os.tmpdir(), 'automem-itest-home-'));
   const cwd = mkdtempSync(path.join(os.tmpdir(), 'automem-itest-cwd-'));
-  const env = { ...process.env, HOME: home, CI: '1', AUTOMEM_NO_ANIM: '1', FORCE_COLOR: '1' };
-  delete env.NO_COLOR;
-  delete env.CLAUDE_CODE;
-  delete env.CODEX;
-  delete env.CODEX_HOME;
-  // Client detection is path-based, and the hermes/grok roots are overridable by
-  // env (HERMES_HOME / GROK_HOME in detectInstallEnvironment). Inheriting either
-  // would point detection at the operator's REAL home, pre-check that agent in the
-  // multiselect, and desync every route's keystroke choreography.
-  delete env.HERMES_HOME;
-  delete env.GROK_HOME;
-  delete env.AUTOMEM_API_URL;
-  delete env.AUTOMEM_ENDPOINT;
-  delete env.AUTOMEM_API_KEY;
-  delete env.AUTOMEM_API_TOKEN;
-  delete env.AUTOMEM_INSTALL_TARGET;
-  delete env.AUTOMEM_CLOUD_PROVIDER;
-  delete env.AUTOMEM_CLIENTS;
-  delete env.AUTOMEM_LOCAL_DIR;
-  delete env.AUTOMEM_CLAUDE_CODE_MODE;
-  delete env.AUTOMEM_HERMES_MODE;
-  delete env.AUTOMEM_DRY_RUN;
-  delete env.AUTOMEM_YES;
-  delete env.AUTOMEM_NO_AGENT_INSTALL;
+  // Stand-ins that hide a real docker and claude, whose state would change the prompts
+  // and the plan.
+  const bin = path.join(home, '.e2e-bin');
+  mkdirSync(bin);
+  for (const name of ['docker', 'claude']) {
+    writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+  }
+  // Client detection follows host variables such as HERMES_HOME, and every AutoMem setting
+  // answers a question or changes a default. Neither is passed on.
+  const env = childEnv({
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: home,
+    CI: '1',
+    AUTOMEM_NO_ANIM: '1',
+    FORCE_COLOR: '1',
+  });
 
-  const term = spawn(process.execPath, [DIST, 'install', '--dry-run'], {
+  const term = spawn(process.execPath, [DIST, 'install', '--dry-run', ...(scenario.args ?? [])], {
     name: 'xterm-color',
     cols: 100,
     rows: 40,
