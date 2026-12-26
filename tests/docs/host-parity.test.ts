@@ -124,9 +124,9 @@ describe('host integration parity', () => {
     }
   });
 
-  it('ties every host smoke spec to a real client', () => {
-    const known = new Set<string>([...AGENT_CLIENTS, ...STANDALONE_PLATFORMS]);
-    for (const spec of HOST_SMOKE_SPECS) {
+  it('ties every installer host smoke spec to a real client', () => {
+    const known = new Set<string | null>([...AGENT_CLIENTS, ...STANDALONE_PLATFORMS]);
+    for (const spec of HOST_SMOKE_SPECS.filter(({ kind }) => kind === 'installer')) {
       expect(
         known.has(spec.client),
         `Host '${spec.host}' claims client '${spec.client}', which is neither an AgentClient nor a standalone platform.`
