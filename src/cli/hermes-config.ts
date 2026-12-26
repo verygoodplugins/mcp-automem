@@ -229,7 +229,7 @@ function readCredentialsFromConfig(configPath: string): HermesCredentials {
  * endpoint and a same-endpoint re-run deleted a valid key. Both deprecated aliases are
  * still honoured on read via the shared both-name readers.
  */
-function readCredentialsFromEnvFile(envPath: string): HermesCredentials {
+export function readCredentialsFromEnvFile(envPath: string): HermesCredentials {
   if (!fs.existsSync(envPath)) return {};
   const values = parseDotenv(fs.readFileSync(envPath, 'utf8'));
   return { endpoint: readEndpointFrom(values), apiKey: readApiKeyFrom(values) };

@@ -39,6 +39,7 @@ import {
   isOwnLocalHermesServer,
   type HermesRun,
   planHermesTokenLine,
+  readCredentialsFromEnvFile,
   readExistingHermesCredentials,
   readHermesMemoryProvider,
   readHermesServers,
@@ -277,7 +278,10 @@ function planProviderKey(
         'Nothing was changed. Leave the key out, add --mode both to set up the provider too, or add --endpoint YOUR_API_URL to use a local server instead.'
     );
   }
-  if (readExistingHermesCredentials(paths).endpoint) return { AUTOMEM_API_KEY: apiKey };
+  // Only `.env` counts: the provider does not read the environment of an MCP entry.
+  if (readCredentialsFromEnvFile(path.join(paths.home, '.env')).endpoint) {
+    return { AUTOMEM_API_KEY: apiKey };
+  }
   const endpoint = readEndpointFrom(process.env);
   if (!endpoint) throw unknownApiError('The Hermes memory provider');
   return { AUTOMEM_API_URL: endpoint, AUTOMEM_API_KEY: apiKey };
