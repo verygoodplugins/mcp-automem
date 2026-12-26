@@ -12,7 +12,7 @@ import { runCursorSetup } from './cli/cursor.js';
 import { CODEX_USAGE, runCodexSetup } from './cli/codex.js';
 import { runOpenClawSetup } from './cli/openclaw.js';
 import { COPILOT_USAGE, runCopilotSetup } from './cli/copilot.js';
-import { runHermesSetup } from './cli/hermes.js';
+import { HERMES_USAGE, runHermesSetup } from './cli/hermes.js';
 import { runGrokSetup } from './cli/grok.js';
 import { InstallError } from './cli/install-error.js';
 import { runMigrateCommand } from './cli/migrate.js';
@@ -255,18 +255,7 @@ RECALL:
 
 ${CODEX_USAGE}
 
-HERMES SETUP:
-  ${AUTOMEM_NPX_COMMAND} hermes [options]
-
-  Options:
-    --dir <path>          Hermes home directory (default: $HERMES_HOME or ~/.hermes)
-    --name <name>         Project name (auto-detected if not provided)
-    --endpoint <url>      AutoMem endpoint (default: $AUTOMEM_API_URL or http://127.0.0.1:8001)
-    --api-key <key>       Your server's AUTOMEM_API_TOKEN (local or hosted)
-    --mode <mode>         Install mode: mcp, provider, or both (default: mcp)
-    --rules <path>        Target rules file (default: <hermes-home>/AGENTS.md)
-    --dry-run             Show what would be changed
-    --quiet               Suppress output
+${HERMES_USAGE}
 
 GROK SETUP:
   ${AUTOMEM_NPX_COMMAND} grok [options]
