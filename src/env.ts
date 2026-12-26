@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // CLAUDE_PLUGIN_OPTION_* vars carry the Claude Code plugin's userConfig
 // answers. Claude Code does not pass plugin options to a stdio MCP server by
@@ -295,8 +297,13 @@ export function describeUnexpandedSettings(
       env.AUTOMEM_REQUIRE_API_URL === '1'
         ? ', or a Remote MCP URL there to use an MCP bridge instead, or export AUTOMEM_API_URL and AUTOMEM_API_KEY together'
         : '';
+    // Only Cursor's manifest sets this. A copy that comes from Claude Code has no form there.
+    const fromClaudeCode =
+      env.AUTOMEM_FALLBACK_CONNECTION === 'cursor'
+        ? ' If Cursor has its own copy of the plugin and this one comes from Claude Code, you can switch the plugin off in Claude Code instead. That also removes AutoMem from Claude Code.'
+        : '';
     return {
-      endpoint: `${describeLostUrl(env, lost)}. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Set the AutoMem API URL (and API key) in the plugin settings${otherWays}, then fully restart the host.`,
+      endpoint: `${describeLostUrl(env, lost)}. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Set the AutoMem API URL (and API key) in the plugin settings${otherWays}, then fully restart the host.${fromClaudeCode}`,
       refuseCalls: true,
     };
   }
@@ -445,6 +452,25 @@ export function hasMcpSidecarPath(url: string): boolean {
   }
   return /\/mcp(\/sse)?\/*$/i.test(pathname);
 }
+
+function parseConnection(content: string): { endpoint: string; apiKey?: string } {
+  const parsed: unknown = JSON.parse(content);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+  const record = parsed as Record<string, unknown>;
+  if (
+    typeof record.endpoint !== 'string' ||
+    !record.endpoint.trim() ||
+    (record.apiKey !== undefined && typeof record.apiKey !== 'string')
+  )
+    throw new Error();
+  const url = new URL(record.endpoint);
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
+  return {
+    endpoint: record.endpoint,
+    apiKey: typeof record.apiKey === 'string' && record.apiKey ? record.apiKey : undefined,
+  };
+}
+
 /** Local plugin connection stored separately from the MCP manifest and process env. */
 export function readAutoMemConnectionFile(
   env: NodeJS.ProcessEnv = process.env
@@ -452,25 +478,80 @@ export function readAutoMemConnectionFile(
   const file = env.AUTOMEM_CONNECTION_FILE;
   if (!file) return undefined;
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
-    const record = parsed as Record<string, unknown>;
-    if (
-      typeof record.endpoint !== 'string' ||
-      !record.endpoint.trim() ||
-      (record.apiKey !== undefined && typeof record.apiKey !== 'string')
-    )
-      throw new Error();
-    const url = new URL(record.endpoint);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
-    return {
-      endpoint: record.endpoint,
-      apiKey: typeof record.apiKey === 'string' && record.apiKey ? record.apiKey : undefined,
-    };
+    return parseConnection(fs.readFileSync(file, 'utf8'));
   } catch {
     // Never include the file contents or parser errors, which can contain secrets.
     throw new Error(
       'The AutoMem connection file is missing or invalid. Re-run the AutoMem installer.'
     );
+  }
+}
+
+/** Where the installer saves the connection of its Cursor plugin copy. */
+export function cursorConnectionPath(homeDir: string): string {
+  return path.join(homeDir, '.cursor', 'plugins', 'local', 'automem', 'cursor', 'connection.json');
+}
+
+/**
+ * The connection the installer saved for Cursor, for a server that would otherwise
+ * refuse every call.
+ *
+ * Cursor prefers a plugin that is enabled in Claude Code over the installer's copy of
+ * it. That one has no form in Cursor, so the server it starts gets no URL. The Cursor
+ * manifest sets AUTOMEM_FALLBACK_CONNECTION=cursor to allow this file then. Only the
+ * host can ask for it, so pass the environment from before the project .env was read.
+ *
+ * The caller uses URL and key of the file together, or neither. A file that is there
+ * but cannot be used gives `unused` instead, which says why without repeating any of it.
+ *
+ * `homeDir` is the home folder as the host gave it, taken before the .env was read too.
+ * Anything but an absolute path counts as unknown, because it would lead into the folder
+ * the server starts in, which can be a project of someone else.
+ */
+export function readCursorFallbackConnection(
+  hostEnv: NodeJS.ProcessEnv,
+  notes: UnexpandedSettingNotes,
+  homeDir: string | undefined
+): { connection?: { endpoint: string; apiKey?: string }; unused?: string } {
+  if (hostEnv.AUTOMEM_FALLBACK_CONNECTION !== 'cursor' || !notes.refuseCalls) return {};
+  // The form has a URL, and an empty export hides it. That one is meant, not this file.
+  if (firstNonBlank([hostEnv.AUTOMEM_FORM_API_URL])) return {};
+  if (!homeDir || !path.isAbsolute(homeDir)) return {};
+  const unused = (why: string) => ({
+    unused: `A connection is saved for Cursor in ${cursorConnectionPath('~')}, but it was not used, because ${why}. Run the AutoMem installer for Cursor again.`,
+  });
+  const file = cursorConnectionPath(homeDir);
+  let content: string;
+  let fd: number | undefined;
+  try {
+    if (!fs.lstatSync(file).isFile()) return unused('it is a link or not a file');
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return unused('it is a link or not a file');
+    // Windows has no such modes; the file is in the user's profile there.
+    const uid = process.getuid?.();
+    if (uid !== undefined && stat.uid !== uid) return unused('it belongs to another user');
+    if (uid !== undefined && (stat.mode & 0o077) !== 0) return unused('other users can read it');
+    content = fs.readFileSync(fd, 'utf8');
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? {} : unused('it cannot be read');
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  try {
+    return { connection: parseConnection(content) };
+  } catch {
+    // Never the parser's error, which can contain the key.
+    return unused('it is damaged');
+  }
+}
+
+/** The user's home folder, or undefined where the system does not know it. */
+export function readHomeDir(): string | undefined {
+  try {
+    return os.homedir();
+  } catch {
+    return undefined;
   }
 }
