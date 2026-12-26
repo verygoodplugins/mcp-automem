@@ -59,6 +59,46 @@ function automem(args: string[], env: NodeJS.ProcessEnv = {}, cwd = root) {
   });
 }
 
+const pty = await import('node-pty').catch(() => undefined);
+
+/** Run it in a terminal without --yes, and answer each question when it is on the screen. */
+async function answerInstall(args: string[], answers: Array<[question: string, answer: string]>) {
+  // npm can leave out the executable bit of this helper, and no process starts then.
+  const prebuilt = `node_modules/node-pty/prebuilds/${process.platform}-${process.arch}`;
+  const helper = path.join(REPO_ROOT, prebuilt, 'spawn-helper');
+  if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+
+  const PATH = [bin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+  const env = { PATH, HOME: root, NO_COLOR: '1', TERM: 'xterm', CI: '1', AUTOMEM_NO_ANIM: '1' };
+  const terminal = pty!.spawn(process.execPath, [...CLI, 'install', '--no-welcome', ...args], {
+    cwd: root,
+    env,
+    cols: 200,
+    rows: 50,
+  });
+  const left = [...answers];
+  let output = '';
+  let unread = '';
+  terminal.onData((data) => {
+    output += data;
+    unread += data;
+    if (left.length === 0 || !unread.includes(left[0][0])) return;
+    const [, answer] = left.shift()!;
+    unread = '';
+    // The prompt draws its question just before it reads the keyboard.
+    setTimeout(() => terminal.write(answer), 200);
+    setTimeout(() => terminal.write('\r'), 400);
+  });
+  const code = await new Promise<number>((resolve) => {
+    const limit = setTimeout(() => terminal.kill(), 45_000);
+    terminal.onExit(({ exitCode }) => {
+      clearTimeout(limit);
+      resolve(exitCode);
+    });
+  });
+  return { code, output, unanswered: left.map(([question]) => question) };
+}
+
 const REST_KEY = 'fake-rest-key';
 const BRIDGE_TOKEN = 'fake-bridge-token';
 const TIMEOUT = 60_000;
@@ -224,6 +264,52 @@ it(
     expect(read('.grok', 'config.toml')).toContain('/mcp"');
     expect(read('.env')).toContain('AUTOMEM_API_URL');
     expect(sentToBridge()).not.toContain(REST_KEY);
+  },
+  TIMEOUT
+);
+
+it.skipIf(!pty).each<[string, string[], boolean]>([
+  ['Grok Build', ['--clients', 'grok'], false],
+  ['the Hermes provider', ['--clients', 'grok,hermes', '--hermes-mode', 'provider'], true],
+  ['OpenClaw', ['--clients', 'grok,openclaw'], true],
+])(
+  'in a terminal, asks for the API only when a tool needs it: %s',
+  async (_name, clients, needsApi) => {
+    const mcpUrl = await startBridge();
+    const endpoint = await startApi();
+    const run = await answerInstall(
+      ['--target', 'existing', '--mcp-url', mcpUrl, ...clients],
+      [
+        ...(needsApi
+          ? ([
+              ['AutoMem API URL', endpoint],
+              ['AutoMem API key', REST_KEY],
+            ] as Array<[string, string]>)
+          : []),
+        ['Apply this AutoMem install plan?', 'y'],
+      ]
+    );
+    expect(run.unanswered, run.output).toEqual([]);
+    expect(run.output).not.toContain('An AutoMem endpoint is required');
+    expect(run.output).not.toContain(REST_KEY);
+    // The connection of each tool is settled first.
+    const [beforeApi, ...asked] = run.output.split('AutoMem API URL');
+    expect(asked.length > 0).toBe(needsApi);
+    expect(beforeApi).toContain('Checking the MCP bridge');
+
+    expect(read('.grok', 'config.toml')).toContain(`url = "${mcpUrl}"`);
+    expect(sentToBridge()).not.toContain(REST_KEY);
+    if (needsApi) {
+      expect(JSON.stringify(api?.requests)).toContain(REST_KEY);
+      expect(liveFilesContaining(root, REST_KEY)).not.toEqual([]);
+    } else {
+      expect(run.code).toBe(0);
+      expect(api?.requests).toEqual([]);
+    }
+    if (clients.includes('provider')) {
+      expect(run.code).toBe(0);
+      expect(read('.hermes', '.env')).toContain(`AUTOMEM_API_URL=${endpoint}`);
+    }
   },
   TIMEOUT
 );
