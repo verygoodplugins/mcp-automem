@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { AGENT_CLIENTS, type AgentClient } from './clients.js';
+import { AGENT_CLIENTS, CLIENT_LABELS, type AgentClient } from './clients.js';
+import { defaultPluginCommand } from './plugin-command.js';
 import { promptSelect } from './ui/prompts.js';
 
 /** A user-visible first message, never a hook or a hidden system instruction. */
@@ -23,15 +24,6 @@ export type WelcomeTarget = {
   method: 'cursor' | 'terminal' | 'copy';
 };
 
-const LABELS: Record<AgentClient, string> = {
-  codex: 'Codex',
-  'claude-code': 'Claude Code',
-  cursor: 'Cursor',
-  openclaw: 'OpenClaw',
-  hermes: 'Hermes',
-  grok: 'Grok Build',
-};
-
 const TERMINAL_COMMANDS: Partial<Record<AgentClient, string>> = {
   codex: 'codex',
   'claude-code': 'claude',
@@ -45,6 +37,7 @@ function welcomeEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const key of [
     'AUTOMEM_API_KEY',
     'AUTOMEM_API_TOKEN',
+    'AUTOMEM_MCP_TOKEN',
     'CLAUDE_PLUGIN_OPTION_API_KEY',
     'CLAUDE_PLUGIN_OPTION_api_key',
     'CLAUDE_PLUGIN_OPTION_API_TOKEN',
@@ -96,7 +89,7 @@ export function welcomeTargets(params: {
   const exists =
     params.commandExists ??
     ((command: string) =>
-      run(command, ['--version'], { timeout: 5_000, env: welcomeEnvironment(process.env) }));
+      defaultPluginCommand(command, ['--version'], { timeoutMs: 5_000 }).code === 0);
   return params.clients.map((client) => {
     const command = TERMINAL_COMMANDS[client];
     // Do not run .cmd shims through a shell with a multi-line prompt on Windows.
@@ -110,7 +103,9 @@ export function welcomeTargets(params: {
     return {
       client,
       label:
-        method === 'copy' ? `Copy the prompt for ${LABELS[client]}` : `Start in ${LABELS[client]}`,
+        method === 'copy'
+          ? `Copy the prompt for ${CLIENT_LABELS[client]}`
+          : `Start in ${CLIENT_LABELS[client]}`,
       hint:
         method === 'cursor'
           ? 'opens a prefilled chat for you to review'
@@ -211,7 +206,7 @@ export function startWelcome(params: {
   const runner = params.runCommand ?? run;
   const env = params.env ?? process.env;
   const cleanEnv = welcomeEnvironment(env);
-  const name = LABELS[params.target.client];
+  const name = CLIENT_LABELS[params.target.client];
   if (
     params.target.method === 'cursor' &&
     openCursor(cursorWelcomeUrl(params.cwd), platform, runner, cleanEnv)
