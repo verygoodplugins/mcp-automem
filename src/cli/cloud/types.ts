@@ -42,6 +42,8 @@ export interface CloudDeployment {
 export interface CloudCredentials {
   endpoint: string;
   apiKey: string;
+  /** The deployment's MCP bridge, as normalizeMcpUrl returns it, if it has one. */
+  mcpUrl?: string;
 }
 
 export interface AuthorizeOptions {
@@ -102,6 +104,7 @@ export type CloudIntent =
 export interface CloudProvisionResult {
   endpoint: string;
   apiKey: string;
+  mcpUrl?: string;
   /** True when we attached to an existing deployment (no new charge). */
   reused: boolean;
   deploymentName: string;
