@@ -88,13 +88,13 @@ export function claudeCopyStep(params: {
 
   const claude = claudeForCursor(homeDir);
   const update = `update it with  ${claude} plugin update ${CLAUDE_CODE_PLUGIN_REF} --scope user  (Cursor needs version 0.20.0 or newer of it)`;
-  const switchOff = `witch that plugin off with  ${claude} plugin disable ${CLAUDE_CODE_PLUGIN_REF} --scope user , which also takes AutoMem out of Claude Code.`;
+  const switchOff = `witch that plugin off with  ${claude} plugin disable ${CLAUDE_CODE_PLUGIN_REF} --scope user , which also takes AutoMem out of Claude Code. If Cursor still uses it, reload its window.`;
   if (replaces && !connection) {
     return {
       replaces,
       hint:
         "Cursor loads Claude Code's copy of the AutoMem plugin instead of this one. That copy is too old to use the connection saved for Cursor. Depending on its version, memory calls in Cursor are refused or go to http://127.0.0.1:8001. " +
-        `In Claude Code, ${update}, and restart Cursor. Or s${switchOff}`,
+        `In Claude Code, ${update}. Or s${switchOff}`,
     };
   }
   const problem = replaces
@@ -102,8 +102,8 @@ export function claudeCopyStep(params: {
     : "Cursor also loads Claude Code's copy of the AutoMem plugin, so every memory tool appears twice.";
   const signIn =
     replaces && connection?.auth === 'oauth'
-      ? ` Then restart Cursor and sign in: ${signInStep('cursor', { claudeCodeMode: 'plugin', cursorMode })}.`
-      : ' Then restart Cursor.';
+      ? ` Then sign in: ${signInStep('cursor', { claudeCodeMode: 'plugin', cursorMode })}.`
+      : '';
   // The installer replaces its own bridge entry by itself, but leaves local files in place.
   const first = replaces || connection ? '' : `${AUTOMEM_NPX_COMMAND} uninstall cursor && `;
   return {

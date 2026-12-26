@@ -213,7 +213,7 @@ async function run({ args, remote, stops }) {
         (remote ? /AutoMem is online/ : /Endpoint verified|Verify endpoint/).test(out) &&
           !/Couldn't verify/.test(out),
       ],
-      ['wrote .env', remote ? /No \.env was written/.test(out) : /Wrote /.test(out)],
+      ['wrote .env only for a local connection', /Wrote /.test(out) === !remote],
       ...(args.includes('grok')
         ? [
             ['grok entry', grokConfig(home).includes(remote ? bridge.mcpUrl : 'command = "npx"')],

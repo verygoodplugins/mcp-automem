@@ -972,19 +972,25 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
   mergeSettingsFile(targetDir, options);
   removeRetiredFiles(targetDir, options);
 
-  log('', options.quiet);
-  log(
-    options.profile === 'nudged'
-      ? '✓ Hook scripts installed (session recall, store tracking, opt-in stop nudge)'
-      : '✓ Hook scripts installed (session recall, store tracking; Stop nudge is opt-in)',
-    options.quiet
-  );
-  log('✓ MCP permissions and hooks added to settings.json', options.quiet);
+  if (!options.dryRun) {
+    log('', options.quiet);
+    log(
+      options.profile === 'nudged'
+        ? '✓ Hook scripts installed (session recall, store tracking, opt-in stop nudge)'
+        : '✓ Hook scripts installed (session recall, store tracking; Stop nudge is opt-in)',
+      options.quiet
+    );
+    log('✓ MCP permissions and hooks added to settings.json', options.quiet);
+  }
   if (project !== undefined && !kept && !options.remote) {
     log(
       `This run did not approve the tool that deletes memories, because the project ${project} has a remote MCP server named "memory".`,
       options.quiet
     );
+  }
+  if (options.dryRun) {
+    log('\nDry run: no files were changed.', options.quiet);
+    return;
   }
   // A local server, or the local plugin, would be a second one beside a remote server, or
   // beside that plugin. A file that cannot be read may have one.

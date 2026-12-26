@@ -14,6 +14,8 @@ export interface Finish {
   steps: readonly FinishStep[];
   /** What this run found that the user has to know of. Never general advice. */
   notes?: readonly string[];
+  /** Of a server that this run set up, which the user may see nowhere else. */
+  addresses?: ReadonlyArray<{ label: string; url: string }>;
   guides?: ReadonlyArray<{ label: string; url: string }>;
 }
 
@@ -39,7 +41,7 @@ function wrap(line: string, width: number): string[] {
 
 /** It has no border, which would end up in every command or link that is copied from it. */
 export function renderFinish(
-  { title, steps, notes = [], guides = [] }: Finish,
+  { title, steps, notes = [], addresses = [], guides = [] }: Finish,
   stream: NodeJS.WriteStream = process.stdout
 ): string {
   const theme = makeTheme(stream);
@@ -57,6 +59,9 @@ export function renderFinish(
   });
   if (notes.length > 0) {
     out.push('', '  Note:', ...notes.flatMap((note) => row(`  ${theme.symbol.bullet} `, note)));
+  }
+  if (addresses.length > 0) {
+    out.push('', ...addresses.map(({ label, url }) => `  ${label}: ${theme.link(url)}`));
   }
   if (guides.length === 1) {
     out.push('', `  Guide: ${theme.link(guides[0].url)}`);

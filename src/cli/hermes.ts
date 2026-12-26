@@ -587,6 +587,16 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
 
   writeFileWithBackup(rulesPath, finalContent, cliOptions);
 
+  if (usesRest && !apiKey) {
+    log(
+      '\n⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
+      cliOptions.quiet
+    );
+  }
+  if (cliOptions.dryRun) {
+    log('\n📊 Dry run — no files were changed.', cliOptions.quiet);
+    return { stepsToDo: [] };
+  }
   log('\n📊 Configuration Status:', cliOptions.quiet);
   if (!kept && (mode === 'mcp' || mode === 'both')) {
     log(
@@ -599,12 +609,6 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     log(`  ✅ Hermes provider installed in plugins/${HERMES_PROVIDER_NAME}`, cliOptions.quiet);
   }
   log(`  ✅ AutoMem rules installed in ${path.basename(rulesPath)}`, cliOptions.quiet);
-  if (usesRest && !apiKey) {
-    log(
-      '  ⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
-      cliOptions.quiet
-    );
-  }
 
   log(
     renderFinish({

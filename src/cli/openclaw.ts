@@ -1385,6 +1385,10 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
     cleanOldAgentsBlock(workspaceDir, cliOptions);
   }
 
+  if (cliOptions.dryRun) {
+    log('\nDry run: no files were changed.', cliOptions.quiet);
+    return;
+  }
   log(
     renderFinish({
       title: 'OpenClaw is set up. To finish:',

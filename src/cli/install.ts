@@ -5094,6 +5094,14 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         title: finishTitle,
         steps: finishSteps,
         notes: installNotes,
+        addresses:
+          // Not the target of `resolved`: a deployment turns that into an existing server.
+          resolved.target !== 'local' && !deployedOn
+            ? []
+            : [
+                ...(endpoint ? [{ label: 'Your server', url: endpoint }] : []),
+                ...(bridge ? [{ label: 'MCP bridge', url: bridge.mcpUrl }] : []),
+              ],
         guides: chosenClients.map((client) => ({
           label: clientLabel(client),
           url: CLIENT_GUIDES[client],

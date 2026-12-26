@@ -51,6 +51,17 @@ describe('ui/finish', () => {
     expect(text).toContain('    Claude Code  https://guide.example/claude-code/\n');
   });
 
+  it('names a server that this run created', () => {
+    const addresses = [
+      { label: 'Your server', url: 'https://new.example' },
+      { label: 'MCP bridge', url: 'https://bridge.example/mcp' },
+    ];
+    const text = renderFinish({ title: 'Done', steps: [], addresses }, pipe);
+    expect(text).toContain(
+      '\n\n  Your server: https://new.example\n  MCP bridge: https://bridge.example/mcp\n'
+    );
+  });
+
   it('leaves out what is not there', () => {
     expect(renderFinish({ title: 'Done', steps: [] }, pipe).trim()).toMatch(/^\S+ Done$/);
   });

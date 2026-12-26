@@ -309,6 +309,7 @@ describe('install --yes against servers that need setup, and a host that fills i
       }
       expect(run).toMatchObject({ code: 0 });
       const text = run.output.replace(/[│\s]+/g, ' ');
+      expect(text).toContain('Your server: http://127.0.0.1:');
       expect(text).toContain(
         bridgeState === 'comes up with a new server'
           ? `API token. It is AUTOMEM_API_TOKEN in ${folder}/.env.`

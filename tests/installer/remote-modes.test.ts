@@ -947,6 +947,26 @@ it(
 );
 
 it.each([
+  ['codex'],
+  ['grok'],
+  ['hermes'],
+  ['copilot'],
+  ['claude-code'],
+  ['cursor'],
+  ['openclaw', '--mode', 'mcp', '--workspace', '.'],
+])(
+  'a preview of the %s command never says that the tool is set up',
+  async (...command) => {
+    const env = { AUTOMEM_API_URL: 'http://127.0.0.1:9', AUTOMEM_API_KEY: REST_KEY };
+    const { code, output } = await automem([...command, '--yes', '--dry-run'], env);
+    expect(code).toBe(0);
+    expect(output).toMatch(/dry.run|preview/i);
+    expect(output).not.toMatch(/ set up\.|Guide: |✓ |written to|What do you remember/);
+  },
+  TIMEOUT
+);
+
+it.each([
   ['.codex/config.toml', ['uninstall', 'codex']],
   ['.grok/config.toml', ['uninstall', 'grok']],
   ['.hermes/config.yaml', ['uninstall', 'hermes']],
