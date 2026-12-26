@@ -3,8 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isAutoMemServerEntry, isRecord, log } from './host-toolkit.js';
-import { readCursorDocument } from './cursor-config.js';
+import { cursorConnectionPath } from '../env.js';
+import { isAutoMemServerEntry, isRecord, log, sameFile } from './host-toolkit.js';
+import { checkRemoteConnection, normalizeMcpUrl, type RemoteConnection } from './connection.js';
+import { findDoubledCursorServers, readCursorDocument } from './cursor-config.js';
+import { type OwnedEntry, readOwnedEntry } from './ownership.js';
+import { InstallError } from './install-error.js';
 
 /** The `name` in plugins/automem/.cursor-plugin/plugin.json, and the local folder name. */
 export const CURSOR_PLUGIN_NAME = 'automem';
@@ -59,14 +63,37 @@ export function readCursorPluginName(dir: string): string | undefined {
   return typeof name === 'string' ? name : undefined;
 }
 
+/**
+ * How the installed copy reaches AutoMem. A copy with its variables form can be either, and
+ * counts as local: a blank form is.
+ */
+export function readCursorPluginConnection(homeDir: string): 'local' | 'bridge' | undefined {
+  const dir = cursorLocalPluginDir(homeDir);
+  if (readCursorPluginName(dir) !== CURSOR_PLUGIN_NAME) return undefined;
+  const servers = readManifest(dir)?.mcpServers;
+  const memory = isRecord(servers) ? servers.memory : undefined;
+  return isRecord(memory) && typeof memory.url === 'string' && memory.command === undefined
+    ? 'bridge'
+    : 'local';
+}
+
 export interface CursorPluginInstallOptions {
   homeDir?: string;
   /** Override the bundled plugin directory (tests). */
   sourceDir?: string;
   dryRun?: boolean;
   quiet?: boolean;
-  /** Configure the local copy without placing credentials in its public manifest. */
-  connection?: { endpoint: string; apiKey?: string };
+  /**
+   * Configure the installed copy. A REST key goes into a private file beside the
+   * manifest. A bridge token goes into the manifest, which is then owner-only,
+   * because a plugin has no other place for the headers of a remote server.
+   */
+  connection?: LocalPluginConnection | RemoteConnection;
+}
+
+interface LocalPluginConnection {
+  endpoint: string;
+  apiKey?: string;
 }
 
 export interface CursorPluginInstallResult {
@@ -77,22 +104,49 @@ export interface CursorPluginInstallResult {
   dryRun: boolean;
 }
 
-/** Credentials are removed with the local plugin and never copied into its manifest. */
+/** Holds the REST URL and key of a local install. Removed with the plugin. */
 export function cursorPluginConnectionPath(homeDir: string = os.homedir()): string {
-  return path.join(cursorLocalPluginDir(homeDir), 'cursor', 'connection.json');
+  return cursorConnectionPath(homeDir);
+}
+
+/** Exclusive creation refuses a file or symlink that is already there. */
+function createOwnerOnly(file: string, content: string): void {
+  const fd = fs.openSync(file, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function configureStagedPlugin(
   staging: string,
-  connection: { endpoint: string; apiKey?: string }
+  connection: LocalPluginConnection | RemoteConnection
 ): void {
   const manifestPath = path.join(staging, '.cursor-plugin', 'plugin.json');
   const manifest = readManifest(staging);
   if (!manifest || !isRecord(manifest.mcpServers) || !isRecord(manifest.mcpServers.memory)) {
-    throw new Error('The bundled Cursor plugin has no AutoMem MCP server.');
+    throw new InstallError('The bundled Cursor plugin has no AutoMem MCP server.');
+  }
+  if ('transport' in connection) {
+    // Nothing of the bundled entry stays but its tool list: with no command, no
+    // environment and no form, neither a REST key nor a saved value can come in.
+    const { enabledTools } = manifest.mcpServers.memory;
+    const memory = {
+      url: connection.mcpUrl,
+      ...(connection.auth === 'header' ? { headers: { 'X-API-Key': connection.token } } : {}),
+      enabledTools,
+    };
+    delete manifest.variables;
+    manifest.mcpServers = { ...manifest.mcpServers, memory };
+    // Created anew: the copy has the bundle's permissions, which let anyone read it.
+    fs.unlinkSync(manifestPath);
+    createOwnerOnly(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    return;
   }
   if (!connection.endpoint) {
-    throw new Error('The Cursor plugin connection is missing.');
+    throw new InstallError('The Cursor plugin connection is missing.');
   }
   const server = { ...manifest.mcpServers.memory };
   // The local copy loads a private file instead of asking Cursor's variables form.
@@ -122,32 +176,31 @@ function configureStagedPlugin(
   manifest.mcpServers = { ...manifest.mcpServers, memory: server };
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-  const connectionPath = path.join(staging, 'cursor', 'connection.json');
-  // Exclusive creation refuses an unexpected file or symlink in the bundle.
-  const fd = fs.openSync(connectionPath, 'wx', 0o600);
-  try {
-    fs.writeFileSync(
-      fd,
-      `${JSON.stringify({ endpoint: connection.endpoint, apiKey: connection.apiKey ?? '' })}\n`,
-      'utf8'
-    );
-    if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
-  } finally {
-    fs.closeSync(fd);
-  }
+  createOwnerOnly(
+    path.join(staging, 'cursor', 'connection.json'),
+    `${JSON.stringify({ endpoint: connection.endpoint, apiKey: connection.apiKey ?? '' })}\n`
+  );
 }
 
-function sweepSwapLeftovers(pluginsRoot: string): void {
+/** Delete the folders of an interrupted install. Each can hold a key or a token. */
+function sweepSwapLeftovers(
+  pluginsRoot: string,
+  options: { dryRun?: boolean; quiet?: boolean } = {}
+): void {
   let entries: string[];
   try {
     entries = fs.readdirSync(pluginsRoot);
   } catch {
     return;
   }
-  for (const entry of entries) {
-    if (SWAP_PREFIX.test(entry)) {
-      fs.rmSync(path.join(pluginsRoot, entry), { recursive: true, force: true });
+  for (const entry of entries.filter((name) => SWAP_PREFIX.test(name))) {
+    const leftover = path.join(pluginsRoot, entry);
+    if (options.dryRun) {
+      log(`[DRY RUN] Would remove directory: ${leftover}`, options.quiet);
+      continue;
     }
+    fs.rmSync(leftover, { recursive: true, force: true });
+    log(`🗑️  Removed what an interrupted install left: ${leftover}`, options.quiet);
   }
 }
 
@@ -163,6 +216,10 @@ function sweepSwapLeftovers(pluginsRoot: string): void {
 export function installCursorPlugin(
   options: CursorPluginInstallOptions = {}
 ): CursorPluginInstallResult {
+  const connection =
+    options.connection && 'transport' in options.connection
+      ? checkRemoteConnection(options.connection)
+      : options.connection;
   const sourceDir = options.sourceDir ?? bundledCursorPluginRoot();
   const pluginDir = cursorLocalPluginDir(options.homeDir);
   const localRoot = path.dirname(pluginDir);
@@ -170,23 +227,23 @@ export function installCursorPlugin(
 
   const manifest = readManifest(sourceDir);
   if (manifest?.name !== CURSOR_PLUGIN_NAME) {
-    throw new Error(`The bundled AutoMem plugin is missing or invalid at ${sourceDir}.`);
+    throw new InstallError(`The bundled AutoMem plugin is missing or invalid at ${sourceDir}.`);
   }
   const version = typeof manifest.version === 'string' ? manifest.version : undefined;
 
   const existing = lstatOrUndefined(pluginDir);
   if (existing?.isSymbolicLink()) {
-    throw new Error(
+    throw new InstallError(
       `${pluginDir} is a symlink. Cursor only loads real directories, and the installer will not replace a link it did not create. Remove it and re-run.`
     );
   }
   if (existing && !existing.isDirectory()) {
-    throw new Error(`${pluginDir} exists and is not a directory. Remove it and re-run.`);
+    throw new InstallError(`${pluginDir} exists and is not a directory. Remove it and re-run.`);
   }
   // Only ever replace our own copy: a foreign plugin or user folder at this path
   // would otherwise be renamed aside and deleted with no backup.
   if (existing && readCursorPluginName(pluginDir) !== CURSOR_PLUGIN_NAME) {
-    throw new Error(
+    throw new InstallError(
       `${pluginDir} exists but is not the AutoMem plugin (no .cursor-plugin/plugin.json named "${CURSOR_PLUGIN_NAME}"). Move it aside and re-run.`
     );
   }
@@ -197,13 +254,13 @@ export function installCursorPlugin(
   }
 
   fs.mkdirSync(localRoot, { recursive: true });
-  sweepSwapLeftovers(pluginsRoot);
+  sweepSwapLeftovers(pluginsRoot, options);
   const stamp = `${process.pid}-${Date.now()}`;
   const staging = path.join(pluginsRoot, `.automem-staging-${stamp}`);
   const retired = path.join(pluginsRoot, `.automem-old-${stamp}`);
   try {
     fs.cpSync(sourceDir, staging, { recursive: true, dereference: true });
-    if (options.connection) configureStagedPlugin(staging, options.connection);
+    if (connection) configureStagedPlugin(staging, connection);
     if (existing) fs.renameSync(pluginDir, retired);
     try {
       fs.renameSync(staging, pluginDir);
@@ -227,12 +284,14 @@ export function installCursorPlugin(
 /**
  * Remove `~/.cursor/plugins/local/automem`, but only when it is a real directory whose
  * manifest names `automem`. A symlink (a developer checkout) or a foreign plugin is left
- * alone. Returns true when the plugin was (or, in dry-run mode, would be) removed.
+ * alone. Returns true when the plugin was (or, in dry-run mode, would be) removed. What an
+ * interrupted install left beside it goes in every case.
  */
 export function removeCursorLocalPlugin(
   options: { homeDir?: string; dryRun?: boolean; quiet?: boolean } = {}
 ): boolean {
   const pluginDir = cursorLocalPluginDir(options.homeDir);
+  sweepSwapLeftovers(path.dirname(path.dirname(pluginDir)), options);
   const stat = lstatOrUndefined(pluginDir);
   if (!stat) return false;
   if (stat.isSymbolicLink()) {
@@ -266,12 +325,45 @@ export interface CursorFileInstall {
   projectRegistrations: string[];
   /** Files that could not be parsed, so their state is unknown. */
   unreadable: string[];
+  /** Whether the installer provably wrote every AutoMem server in `paths`. */
+  own: boolean;
+  /** Whether one of the servers is the MCP bridge that the installer recorded. */
+  bridge: boolean;
 }
 
-function hasAutoMemServer(mcpPath: string): boolean {
-  const doc = readCursorDocument(mcpPath, 'mcpServers');
-  const servers = (doc.mcpServers ?? {}) as Record<string, unknown>;
-  return Object.values(servers).some((entry) => isAutoMemServerEntry(entry));
+function hasAutoMemServer(mcpPath: string, owned: OwnedEntry | undefined): boolean {
+  return Object.entries(cursorServers(mcpPath)).some(([name, entry]) =>
+    isAutoMemServerEntry(entry, { name, owned })
+  );
+}
+
+function cursorServers(mcpPath: string): Record<string, unknown> {
+  return (readCursorDocument(mcpPath, 'mcpServers').mcpServers ?? {}) as Record<string, unknown>;
+}
+
+/** An entry for this bridge, whoever wrote it. */
+function hasBridgeServer(mcpPath: string, mcpUrl: string | undefined): boolean {
+  return Object.values(cursorServers(mcpPath)).some((entry) => {
+    if (!mcpUrl || !isRecord(entry) || typeof entry.url !== 'string') return false;
+    try {
+      return normalizeMcpUrl(entry.url) === mcpUrl;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function isOwnFileInstall(
+  configPath: string,
+  owned: OwnedEntry | undefined,
+  mcpUrl: string | undefined
+): boolean {
+  try {
+    findDoubledCursorServers(cursorServers(configPath), { configPath, owned, mcpUrl });
+    return true;
+  } catch {
+    return false; // It names an entry that is the user's.
+  }
 }
 
 /**
@@ -280,28 +372,46 @@ function hasAutoMemServer(mcpPath: string): boolean {
  * `<projectDir>/.cursor/rules/automem.mdc`. Running it next to the plugin would
  * register AutoMem twice. A project `.cursor/mcp.json` AutoMem server is reported
  * separately in `projectRegistrations`. Never throws: an unparseable mcp.json is reported as
- * unreadable, since plugin mode never needs to write it.
+ * unreadable, since plugin mode never needs to write it. With `mcpUrl`, an entry that
+ * someone added by hand for that MCP bridge is reported too, as one to remove by hand.
  */
 export function detectCursorFileInstall(params: {
   homeDir: string;
   projectDir: string;
+  /** The bridge the plugin is about to use, normalized. */
+  mcpUrl?: string;
 }): CursorFileInstall {
   const paths: string[] = [];
   const projectRegistrations: string[] = [];
   const unreadable: string[] = [];
+  let own = true;
+  let bridge = false;
 
   const mcpPath = path.join(params.homeDir, '.cursor', 'mcp.json');
+  let owned: OwnedEntry | undefined;
   try {
-    if (hasAutoMemServer(mcpPath)) paths.push(mcpPath);
+    owned = readOwnedEntry(path.dirname(mcpPath));
+    bridge = hasBridgeServer(mcpPath, owned?.url);
+    if (hasAutoMemServer(mcpPath, owned)) {
+      paths.push(mcpPath);
+      own = isOwnFileInstall(mcpPath, owned, params.mcpUrl);
+    } else if (bridge || hasBridgeServer(mcpPath, params.mcpUrl)) {
+      projectRegistrations.push(mcpPath);
+    }
   } catch {
     unreadable.push(mcpPath);
   }
 
   const projectMcpPath = path.join(params.projectDir, '.cursor', 'mcp.json');
   // When the project is the home directory this is the global file, already checked.
-  if (path.resolve(projectMcpPath) !== path.resolve(mcpPath)) {
+  if (!sameFile(projectMcpPath, mcpPath)) {
     try {
-      if (hasAutoMemServer(projectMcpPath)) projectRegistrations.push(projectMcpPath);
+      if (
+        hasAutoMemServer(projectMcpPath, owned) ||
+        hasBridgeServer(projectMcpPath, params.mcpUrl)
+      ) {
+        projectRegistrations.push(projectMcpPath);
+      }
     } catch {
       unreadable.push(projectMcpPath);
     }
@@ -314,5 +424,5 @@ export function detectCursorFileInstall(params: {
     // Missing rule: nothing to report.
   }
 
-  return { paths, projectRegistrations, unreadable };
+  return { paths, projectRegistrations, unreadable, own, bridge };
 }
