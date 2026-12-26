@@ -36,6 +36,7 @@ describe('interactive install against a server that needs a key', () => {
   beforeEach(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-install-prompts-'));
     recalls.length = 0;
+    for (const prompt of Object.values(prompts)) prompt.mockClear();
     server = http.createServer((req, res) => {
       const isHealth = req.url === '/health';
       if (!isHealth) recalls.push(req.headers.authorization);
@@ -96,5 +97,19 @@ describe('interactive install against a server that needs a key', () => {
     expect(fs.readFileSync(path.join(root, '.env'), 'utf8')).toContain(`AUTOMEM_API_KEY=${KEY}`);
     expect(output).toContain('AutoMem is installed');
     expect(output).not.toContain(KEY);
+  });
+
+  it('names a command that can be pasted when no tool was connected', async () => {
+    const { port } = server.address() as { port: number };
+    prompts.promptText.mockResolvedValueOnce(`http://127.0.0.1:${port}`);
+    prompts.promptPassword.mockResolvedValueOnce(KEY);
+    prompts.promptMultiselect.mockResolvedValueOnce([]);
+    prompts.promptConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+
+    await runInstallCommand(['--target', 'existing', '--no-welcome']);
+
+    expect(output).toMatch(
+      /Connect one, here Claude Code: npx \S+ install --clients claude-code\s*\n/
+    );
   });
 });

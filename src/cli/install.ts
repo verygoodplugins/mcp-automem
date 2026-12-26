@@ -21,8 +21,11 @@ import {
   readClaudePluginOptions,
   updateClaudeMarketplace,
 } from './claude-plugin.js';
-import { InstallError } from './install-error.js';
+import { claudeUserConfigPath } from './claude-remote.js';
+import { InstallError, printableCause } from './install-error.js';
+import { deploysToCloud } from './client-connections.js';
 import type { PluginCommandRunner } from './connection.js';
+import { asksForRemote, type ConnectionOptions } from './connection-input.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { resolveCodexPaths } from './codex-config.js';
 import { applyCursorSetup } from './cursor.js';
@@ -59,6 +62,7 @@ import {
 } from '../endpoint-classifier.js';
 import {
   AUTOMEM_API_KEY_NAMES,
+  watchBackups,
   mergeEnvContent,
   isRecord,
   removeEnvContentKeys,
@@ -396,7 +400,7 @@ export type InstallActionKind =
   | 'install-agent'
   | 'manual-step';
 
-export type ParsedInstallOptions = {
+export type ParsedInstallOptions = ConnectionOptions & {
   target?: InstallTarget;
   cloudProvider?: CloudProviderId;
   clients: AgentClient[];
@@ -689,22 +693,24 @@ export function localRetryHasExplicitApiKey(explicitApiKey: string | undefined):
 // Reconstruct the non-interactive command equivalent to a set of resolved wizard
 // answers. Shown when a run stops without applying (declined confirm, failed
 // verify) so the user's prompt answers survive as something they can paste. The
-// API key is always the literal placeholder <your key> — never the value.
-export function equivalentInstallCommand(options: {
-  target: InstallTarget;
-  endpoint?: string;
-  cloudProvider?: CloudProviderId;
-  clients: AgentClient[];
-  claudeCodeMode?: ClaudeCodeMode;
-  cursorMode?: CursorMode;
-  hermesMode?: HermesInstallMode;
-  localDir?: string;
-  noAgentInstall?: boolean;
-  noWelcome?: boolean;
-  yes?: boolean;
-  apiKeyProvided: boolean;
-  localDocker?: LocalDockerPlan;
-}): string {
+// API key is always the literal placeholder YOUR_KEY_HERE — never the value.
+export function equivalentInstallCommand(
+  options: ConnectionOptions & {
+    target: InstallTarget;
+    endpoint?: string;
+    cloudProvider?: CloudProviderId;
+    clients: AgentClient[];
+    claudeCodeMode?: ClaudeCodeMode;
+    cursorMode?: CursorMode;
+    hermesMode?: HermesInstallMode;
+    localDir?: string;
+    noAgentInstall?: boolean;
+    noWelcome?: boolean;
+    yes?: boolean;
+    apiKeyProvided: boolean;
+    localDocker?: LocalDockerPlan;
+  }
+): string {
   const parts = [`${AUTOMEM_NPX_COMMAND} install`, `--target ${options.target}`];
   if (
     options.target === 'local' &&
@@ -722,16 +728,24 @@ export function equivalentInstallCommand(options: {
     parts.push(`--endpoint ${shellQuote(options.endpoint)}`);
   if (options.target === 'cloud' && options.cloudProvider)
     parts.push(`--cloud-provider ${options.cloudProvider}`);
-  // YOUR_KEY_HERE (no shell metacharacters): '<your key>' would be parsed as
+  // No shell metacharacters in a placeholder: '<your key>' would be parsed as
   // redirections when pasted, silently creating a file named 'key'.
   if (options.apiKeyProvided) parts.push('--api-key YOUR_KEY_HERE');
+  const connectsTools = !options.noAgentInstall && options.clients.length > 0;
+  if (options.transport && connectsTools) parts.push(`--transport ${options.transport}`);
+  if (options.auth && connectsTools) parts.push(`--auth ${options.auth}`);
+  if (connectsTools && asksForRemote(options)) {
+    if (options.mcpUrl) parts.push(`--mcp-url ${shellQuote(options.mcpUrl)}`);
+    // Without the address the same command fails again. A deployment brings its own.
+    else if (!deploysToCloud(options)) parts.push('--mcp-url YOUR_BRIDGE_URL');
+  }
   if (options.target === 'local' && options.localDir)
     parts.push(`--local-dir ${shellQuote(options.localDir)}`);
   // clients [] with noAgentInstall unset is a CONFIRMED zero-tool selection
   // (the wizard's guard asked). Emitting neither flag would reopen the wizard —
   // or restore the headless default set — on re-run, so both map to the same
   // explicit flag.
-  if (options.noAgentInstall || options.clients.length === 0) parts.push('--no-agent-install');
+  if (!connectsTools) parts.push('--no-agent-install');
   else parts.push(`--clients ${options.clients.join(',')}`);
   if (options.noWelcome) parts.push('--no-welcome');
   if (!options.noAgentInstall && options.clients.includes('claude-code') && options.claudeCodeMode)
@@ -1439,6 +1453,17 @@ function agentPaths(
   }
 }
 
+/** Every file that a run may back up and that can hold a key or a token. */
+function keyFiles(options: ResolvedInstallOptions, environment: InstallEnvironment): string[] {
+  const clients = options.noAgentInstall ? [] : options.clients;
+  return [
+    path.join(environment.cwd, '.env'),
+    path.join(options.localDir ?? defaultLocalDir(environment.homeDir), '.env'),
+    ...clients.flatMap((client) => agentPaths(client, environment, { hermesMode: 'both' })),
+    ...(clients.includes('claude-code') ? [claudeUserConfigPath(environment.homeDir)] : []),
+  ];
+}
+
 function displayKey(apiKey: string | undefined): string | undefined {
   return apiKey ? REDACTED : undefined;
 }
@@ -1509,7 +1534,7 @@ export function buildInstallPlan(params: {
       paths: reuse ? [] : [localDir, path.join(localDir, '.env')],
       command: reuse
         ? undefined
-        : `git clone ${AUTOMEM_REPO} ${localDir} && docker compose up -d --build`,
+        : `git clone ${AUTOMEM_REPO} ${shellQuote(localDir)} && docker compose up -d --build`,
       secret: !reuse,
     });
   } else if (options.target === 'cloud' && !options.endpoint && options.cloudProvider !== 'other') {
@@ -1982,13 +2007,14 @@ export function endpointSetupError(params: {
 /** The final error for a cloud deploy that never passed the check while we waited. */
 export function cloudNotReadyError(params: {
   endpoint: string;
-  apiKey?: string;
+  /** Connects to this deployment. Repeating the first command would make another one. */
+  retryCommand: string;
   message: string;
 }): InstallError {
-  const { endpoint, apiKey, message } = params;
+  const { endpoint, retryCommand, message } = params;
   return new InstallError(
     `AutoMem deployed, but ${endpoint} isn't ready yet.`,
-    `A multi-service deploy can take a few minutes. Check the provider's logs (e.g. \`railway logs\`), then finish with:\n  ${AUTOMEM_NPX_COMMAND} install --target existing --endpoint ${endpoint}${apiKey ? ' --api-key YOUR_KEY_HERE' : ''}\n` +
+    `A multi-service deploy can take a few minutes. Check the provider's logs (e.g. \`railway logs\`), then finish with:\n  ${retryCommand}\n` +
       `Technical detail: ${message}`
   );
 }
@@ -2781,24 +2807,41 @@ function clientLabel(client: AgentClient): string {
 // with a clear "here's how to finish it by hand" rather than a dead end.
 export function manualFixHint(
   client: AgentClient,
-  modes: { cursorMode?: CursorMode } = {}
+  modes: {
+    cursorMode?: CursorMode;
+    claudeCodeMode?: ClaudeCodeMode;
+    hermesMode?: HermesInstallMode;
+    endpoint?: string;
+  } = {}
 ): string {
+  // Without its mode, the command would set the tool up in the default one.
+  const rerun = (flag?: string, mode?: string) =>
+    `${clientLabel(client)}: re-run  ${AUTOMEM_NPX_COMMAND} install --clients ${client}${mode ? ` ${flag} ${mode}` : ''}`;
   switch (client) {
     case 'openclaw':
-      return 'OpenClaw: run  openclaw plugins install @verygoodplugins/mcp-automem --force';
+      // Installs the plugin, saves the connection for it and shows what OpenClaw says.
+      // With the address, because the command can be run in another folder than this one,
+      // whose .env holds it. The key is not repeated.
+      return (
+        'OpenClaw: run this with AUTOMEM_API_KEY set to the API key of your AutoMem server, if it has one:  ' +
+        `${AUTOMEM_NPX_COMMAND} openclaw --mode plugin --scope shared` +
+        (modes.endpoint ? ` --endpoint ${shellQuote(modes.endpoint)}` : '')
+      );
     case 'hermes':
-      return `Hermes: re-run  ${AUTOMEM_NPX_COMMAND} install --clients hermes`;
+      return rerun('--hermes-mode', modes.hermesMode);
     case 'cursor':
-      return modes.cursorMode
-        ? `Cursor: re-run  ${AUTOMEM_NPX_COMMAND} install --clients cursor --cursor-mode ${modes.cursorMode}`
-        : `Cursor: re-run  ${AUTOMEM_NPX_COMMAND} install --clients cursor`;
-    case 'codex':
-      return `Codex: re-run  ${AUTOMEM_NPX_COMMAND} install --clients codex`;
+      return rerun('--cursor-mode', modes.cursorMode);
     case 'claude-code':
-      return `Claude Code: re-run  ${AUTOMEM_NPX_COMMAND} install --clients claude-code`;
+      return rerun('--claude-code-mode', modes.claudeCodeMode);
+    case 'codex':
     case 'grok':
-      return `Grok: re-run  ${AUTOMEM_NPX_COMMAND} install --clients grok`;
+      return rerun();
   }
+}
+
+/** `Tool: re-run …` with the reason in front of what to do. */
+function withCause(fix: string, cause: string | undefined): string {
+  return cause ? fix.replace(/: (re-)?run /, (run) => `: ${cause} Then${run.slice(1)}`) : fix;
 }
 
 function actionTag(action: InstallAction): string {
@@ -3416,6 +3459,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     return;
   }
 
+  let newBackups: ReturnType<typeof watchBackups> | undefined;
   try {
     if (interactive && !parsed.yes) {
       // Docker can be started earlier with its own explicit confirmation; the
@@ -3560,6 +3604,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     process.stdout.write(renderWorkingMascot(process.stdout));
     process.stdout.write(`\n${sectionTitle('Applying', theme)}\n`);
 
+    newBackups = watchBackups(keyFiles(resolved, environment));
     let endpoint = resolved.endpoint ?? plan.endpoint;
     let apiKey = resolved.apiKey;
     // Reconnects to a server that already exists. The key's value is never printed.
@@ -3746,7 +3791,11 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           });
         } else {
           spin.error('AutoMem is not ready yet');
-          throw cloudNotReadyError({ endpoint, apiKey, message: ready.message });
+          throw cloudNotReadyError({
+            endpoint,
+            message: ready.message,
+            retryCommand: retryExisting(endpoint, apiKey),
+          });
         }
       }
     }
@@ -3986,7 +4035,11 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           );
           agentFailures.push({
             client,
-            message: agentErr instanceof Error ? agentErr.message : String(agentErr),
+            message: `Could not set up ${clientLabel(client)}.`,
+            hint: withCause(
+              manualFixHint(client, { ...resolved, endpoint }),
+              printableCause(agentErr)
+            ),
           });
         }
       }
@@ -4057,6 +4110,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (installedClients.includes('grok')) {
       nextSteps.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
     }
+    const backups = newBackups();
+    if (backups) installNotes.push(backups);
     nextSteps.push(...installNotes);
     if (agentFailures.length > 0) {
       // Count tools, not entries: one tool can carry two follow-ups.
@@ -4068,7 +4123,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       nextSteps.push(subject);
       for (const failure of agentFailures) {
         nextSteps.push(
-          `  ${failure.hint ?? manualFixHint(failure.client, { cursorMode: resolved.cursorMode })}`
+          `  ${failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint })}`
         );
       }
     }
@@ -4087,7 +4142,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       nextSteps.splice(
         1,
         0,
-        `Connect one: ${AUTOMEM_NPX_COMMAND} install --clients claude-code (or your tool).`
+        `Connect one, here Claude Code: ${AUTOMEM_NPX_COMMAND} install --clients claude-code`
       );
     }
     const cardTitle =
@@ -4144,6 +4199,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // Expected failures (bad endpoint, docker port clash, missing prereqs) render
     // as a clean themed line — never a raw Node stack trace. Cancels already exited.
     process.stderr.write(formatInstallError(err));
+    const backups = newBackups?.('failed');
+    if (backups) process.stderr.write(`\n${backups}\n`);
     process.exit(1);
   }
 }
