@@ -1060,6 +1060,11 @@ describe('guided install helpers', () => {
       expect(plan.actions.map((action) => action.kind)).not.toContain('write-env');
       expect(renderInstallPlan(plan)).not.toMatch(/endpoint +not set|api key/);
     });
+
+    it('says so when the choice waits for the server', () => {
+      const text = renderInstallPlan(planFor('pending'));
+      expect(text.match(/connection: chosen after the deployment is checked/g)).toHaveLength(4);
+    });
   });
 
   describe('Cursor plugin mode plan', () => {
