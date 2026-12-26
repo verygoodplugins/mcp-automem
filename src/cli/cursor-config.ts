@@ -163,7 +163,25 @@ export function planCursorMcpSetup(
           }),
         })
       : undefined;
-  if (kept) return { configPath, document, serverName: kept.name, removed: [], kept };
+  // The rule and hook name one server, so the project may not redefine or double it.
+  const checkProject = (name: string, bridges: Array<string | undefined>, advice: string): void => {
+    const projectPath = path.join(projectDir, '.cursor', 'mcp.json');
+    // In the home folder this is the user's own file, which was read above.
+    if (sameFile(projectPath, configPath)) return;
+    const projectServers = readCursorServers(projectPath);
+    const conflicts = (it: [string, unknown]) =>
+      isAutoMem(it) || bridges.some((url) => isForMcpBridge(it[1], url));
+    if (Object.hasOwn(projectServers, name) || Object.entries(projectServers).some(conflicts)) {
+      throw new InstallError(
+        `Project MCP configuration in ${projectPath} overrides or duplicates AutoMem. ${advice} (or rename the conflicting server), then re-run.`
+      );
+    }
+  };
+  if (kept) {
+    const { url } = servers[kept.name] as { url: string };
+    checkProject(kept.name, [owned?.url, url], 'Remove its AutoMem registration');
+    return { configPath, document, serverName: kept.name, removed: [], kept };
+  }
   if (Object.hasOwn(servers, serverName) && !matches.some(([name]) => name === serverName)) {
     throw new InstallError(
       `Refusing to overwrite unrelated server ${serverName} in ${configPath}. ` +
@@ -176,23 +194,11 @@ export function planCursorMcpSetup(
     owned,
     mcpUrl: remote?.mcpUrl,
   });
-  const projectPath = path.join(projectDir, '.cursor', 'mcp.json');
-  // In the home folder this is the user's own file, which was looked at above.
-  const project = sameFile(projectPath, configPath)
-    ? {}
-    : readCursorDocument(projectPath, 'mcpServers');
-  const projectServers = (project.mcpServers ?? {}) as Document;
-  if (
-    Object.hasOwn(projectServers, serverName) ||
-    Object.entries(projectServers).some(
-      (it) =>
-        isAutoMem(it) || isForMcpBridge(it[1], owned?.url) || isForMcpBridge(it[1], remote?.mcpUrl)
-    )
-  ) {
-    throw new InstallError(
-      `Project MCP configuration in ${projectPath} overrides or duplicates AutoMem. Move its AutoMem registration to ${configPath} (or rename the conflicting server), then re-run.`
-    );
-  }
+  checkProject(
+    serverName,
+    [owned?.url, remote?.mcpUrl],
+    `Move its AutoMem registration to ${configPath}`
+  );
   const replaced = [serverName, ...removed].flatMap((name) => servers[name] ?? []);
   const installerEntry = remote
     ? {

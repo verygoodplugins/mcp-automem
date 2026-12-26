@@ -323,6 +323,49 @@ describe('Cursor files mode through the MCP bridge', () => {
     expect(fs.readdirSync(path.dirname(projectConfig))).toEqual(['mcp.json']);
   });
 
+  it.each([
+    ['our name', 'memory', { memory: { command: 'other' } }],
+    ['our name after a rename', 'mine', { mine: { command: 'other' } }],
+    [
+      'a local AutoMem',
+      'memory',
+      { second: { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] } },
+    ],
+    ['the same bridge', 'memory', { second: { url: `${oauth.mcpUrl}/` } }],
+  ])(
+    'a run that keeps the bridge refuses a project mcp.json that has %s',
+    async (_label, name, entries) => {
+      await setup({ connection: oauth, projectDir: path.join(root, 'elsewhere') });
+      seed(configPath, { [name]: servers().memory });
+      const projectConfig = path.join(project, '.cursor', 'mcp.json');
+      seed(projectConfig, { unrelated: { command: 'other' } });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await setup({ keepRemote: true, dryRun: true });
+
+      seed(projectConfig, entries);
+      const before = fs.readFileSync(configPath, 'utf8');
+      await expect(setup({ keepRemote: true })).rejects.toThrow('Project MCP configuration');
+      expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
+      expect(fs.readdirSync(path.dirname(projectConfig))).toEqual(['mcp.json']);
+    }
+  );
+
+  it('a run that keeps a remote server of the user minds the project too', async () => {
+    seed(configPath, { memory: { url: 'https://mine.example/mcp' } });
+    seed(path.join(project, '.cursor', 'mcp.json'), {
+      second: { url: 'https://mine.example/mcp/' },
+    });
+    await expect(setup({ keepRemote: true })).rejects.toThrow('Project MCP configuration');
+  });
+
+  it('a run that keeps the bridge works from the home folder', async () => {
+    await setup({ connection: oauth, projectDir: root });
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await setup({ keepRemote: true, projectDir: root });
+    expect(said.mock.calls.join()).toContain('Kept the MCP bridge connection');
+    expect(servers()).toEqual({ memory: { url: oauth.mcpUrl } });
+  });
+
   it('minds a server in the project with a key that Cursor does not read', async () => {
     const mine = { url: oauth.mcpUrl, disabled: true };
     seed(path.join(project, '.cursor', 'mcp.json'), { mine });
