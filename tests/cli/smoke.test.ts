@@ -102,6 +102,40 @@ describe('CLI Smoke Tests', () => {
     });
   });
 
+  // Ignoring these flags would leave a local server where the user asked for a bridge.
+  describe('host commands without a bridge setup refuse the bridge flags', () => {
+    const url = ['--mcp-url', 'https://fake-value.example/mcp'];
+    const cases = ['codex', 'grok', 'cursor', 'openclaw', 'claude-code'].flatMap((host) =>
+      [
+        url,
+        [url.join('=')],
+        ['--transport', 'remote'],
+        ['--auth=oauth'],
+        ['--token', 'fake-value'],
+        ['--mcp-token=fake-value', '--quiet'],
+      ].map((flags) => [host, ...flags])
+    );
+    it.each(cases)('%s %s %s', (...args) => {
+      const [host, flag] = args.filter((arg): arg is string => typeof arg === 'string');
+      const home = fs.mkdtempSync(path.join(tempDir, 'bridge-flags-'));
+      const env = { HOME: home, USERPROFILE: home, CODEX_HOME: '', GROK_HOME: '' };
+      const result = runCli(
+        args.filter((arg) => typeof arg === 'string'),
+        { cwd: home, env }
+      );
+      expect(result.exitCode).toBe(1);
+      const output = result.stdout + result.stderr;
+      expect(output).toContain(`The ${host} command does not take ${flag.split('=')[0]}.`);
+      expect(output).toContain(
+        host === 'openclaw'
+          ? 'openclaw --endpoint YOUR_API_URL'
+          : `install --clients ${host} --mcp-url YOUR_BRIDGE_URL`
+      );
+      expect(output).not.toMatch(/fake-value|\n\s+at /);
+      expect(fs.readdirSync(home)).toEqual([]);
+    });
+  });
+
   describe('clean output contract', () => {
     // A help request prints a usage block and --quiet is documented as
     // "suppress output"; the dotenv banner is exactly the noise both opt out
@@ -163,7 +197,8 @@ describe('CLI Smoke Tests', () => {
       const copilotHome = fs.mkdtempSync(path.join(tempDir, 'copilot-quiet-home-'));
 
       const result = runCli(['copilot', '--quiet', '--yes'], {
-        env: { COPILOT_HOME: copilotHome },
+        // Setup writes the key of the environment into the config.
+        env: { COPILOT_HOME: copilotHome, AUTOMEM_API_KEY: '', AUTOMEM_API_TOKEN: '' },
       });
 
       expect(result.exitCode).toBe(0);

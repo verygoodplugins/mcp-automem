@@ -1,4 +1,5 @@
 import type { AgentClient } from '../../src/cli/clients.js';
+import type { ConnectionMode } from '../../src/cli/connection.js';
 
 export interface HostSmokeSpec {
   /**
@@ -16,13 +17,26 @@ export interface HostSmokeSpec {
     | 'vscode-copilot'
     | 'grok'
     | 'grok-bot'
-    | 'openclaw';
+    | 'openclaw'
+    | 'chatgpt-web'
+    | 'claude-ai';
   /**
-   * The installer client this surface belongs to, or 'copilot' for the standalone
-   * platform. tests/docs/host-parity.test.ts uses this to prove every client has
-   * smoke coverage.
+   * 'package': the host installs our generated package from its catalog, and `configPath`
+   * is the manifest it reads. 'catalog-only': set up in the host's own pages. The
+   * installer has no part in either.
    */
-  client: AgentClient | 'copilot';
+  kind: 'installer' | 'package' | 'catalog-only';
+  /**
+   * The installer client this surface belongs to, 'copilot' for the standalone
+   * platform, or null for a host the installer has no part in. tests/docs/host-parity.test.ts uses
+   * this to prove every client has smoke coverage.
+   */
+  client: AgentClient | 'copilot' | null;
+  /**
+   * How this surface can reach AutoMem: what the installer or the package can write,
+   * not what has been seen to work in the host.
+   */
+  modes: ConnectionMode[];
   configPath: string;
   /** Additional credential-bearing file owned by this integration, when present. */
   credentialPath?: string;
@@ -56,10 +70,14 @@ const OPENCLAW_AUTOMEM_TOOLS = RAW_AUTOMEM_TOOLS.map((name) =>
   name === 'check_database_health' ? 'automem_check_health' : `automem_${name}`
 );
 
+const ALL_MODES: ConnectionMode[] = ['local', 'remote-oauth', 'remote-header'];
+
 export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   {
     host: 'hermes',
+    kind: 'installer',
     client: 'hermes',
+    modes: ALL_MODES,
     configPath: '$HERMES_HOME/config.yaml',
     installCommand: ['mcp-automem', 'hermes', '--mode', 'mcp'],
     expectedToolNames: HERMES_AUTOMEM_TOOLS.map((name) => `mcp_automem_${name}`).sort(),
@@ -68,7 +86,9 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'codex',
+    kind: 'installer',
     client: 'codex',
+    modes: ALL_MODES,
     configPath: '~/.codex/config.toml',
     credentialPath: '~/.codex/automem/connection.json',
     installCommand: ['mcp-automem', 'codex'],
@@ -79,7 +99,9 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'cursor',
+    kind: 'installer',
     client: 'cursor',
+    modes: ALL_MODES,
     configPath: '~/.cursor/mcp.json',
     installCommand: ['mcp-automem', 'cursor'],
     // Current Cursor discovery reports server-local names; the IDE can defer them through its MCP dispatcher.
@@ -89,7 +111,9 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'cursor-plugin',
+    kind: 'installer',
     client: 'cursor',
+    modes: ALL_MODES,
     configPath: '~/.cursor/plugins/local/automem/.cursor-plugin/plugin.json',
     credentialPath: '~/.cursor/plugins/local/automem/cursor/connection.json',
     installCommand: ['mcp-automem', 'install', '--clients', 'cursor', '--cursor-mode', 'plugin'],
@@ -99,7 +123,9 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'claude-code',
+    kind: 'installer',
     client: 'claude-code',
+    modes: ALL_MODES,
     configPath: '~/.claude.json',
     installCommand: ['mcp-automem', 'claude-code'],
     expectedToolNames: RAW_AUTOMEM_TOOLS.map((name) => `mcp__memory__${name}`).sort(),
@@ -108,7 +134,9 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'copilot-cli',
+    kind: 'installer',
     client: 'copilot',
+    modes: ALL_MODES,
     configPath: '$COPILOT_HOME/mcp-config.json',
     installCommand: ['mcp-automem', 'copilot', '--format', 'cli'],
     expectedToolNames: RAW_AUTOMEM_TOOLS.map((name) => `automem-${name}`).sort(),
@@ -116,15 +144,20 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'vscode-copilot',
+    kind: 'installer',
     client: 'copilot',
-    configPath: '.vscode/mcp.json',
+    modes: ALL_MODES,
+    // VS Code is said to read Copilot CLI's file as well; that is not yet verified.
+    configPath: '$COPILOT_HOME/mcp-config.json',
     installCommand: ['mcp-automem', 'copilot', '--format', 'vscode'],
     expectedToolNames: RAW_AUTOMEM_TOOLS.map((name) => `mcp_automem_${name}`).sort(),
     realHostSmoke: 'config-and-mcp-contract',
   },
   {
     host: 'grok',
+    kind: 'installer',
     client: 'grok',
+    modes: ALL_MODES,
     configPath: '~/.grok/config.toml',
     installCommand: ['mcp-automem', 'grok'],
     expectedToolNames: RAW_AUTOMEM_TOOLS.map((name) => `memory__${name}`).sort(),
@@ -132,7 +165,10 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'grok-bot',
-    client: 'grok',
+    kind: 'package',
+    client: null,
+    // What the manifest's form offers. The remote modes are not yet verified in Grok Bot.
+    modes: ALL_MODES,
     configPath: 'plugins/automem/.cursor-plugin/plugin.json',
     // This surface is installed through a catalog UI, not the Grok Build CLI.
     installCommand: ['Grok Bot', 'Connect apps', 'AutoMem'],
@@ -142,10 +178,35 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
   },
   {
     host: 'openclaw',
+    kind: 'installer',
     client: 'openclaw',
+    modes: ['local'],
     configPath: '~/.openclaw/openclaw.json',
     installCommand: ['mcp-automem', 'openclaw'],
     expectedToolNames: [...OPENCLAW_AUTOMEM_TOOLS].sort(),
+    realHostSmoke: 'config-and-mcp-contract',
+  },
+  {
+    host: 'chatgpt-web',
+    kind: 'catalog-only',
+    client: null,
+    // ChatGPT has no field for a request header.
+    modes: ['remote-oauth'],
+    configPath: 'ChatGPT settings',
+    installCommand: ['ChatGPT', 'custom MCP server'],
+    // Server-local names; what ChatGPT shows its model is not pinned here.
+    expectedToolNames: [...RAW_AUTOMEM_TOOLS].sort(),
+    realHostSmoke: 'config-and-mcp-contract',
+  },
+  {
+    host: 'claude-ai',
+    kind: 'catalog-only',
+    client: null,
+    modes: ['remote-oauth', 'remote-header'],
+    configPath: 'claude.ai connector settings',
+    installCommand: ['claude.ai', 'custom connector'],
+    // Server-local names; what Claude shows its model is not pinned here.
+    expectedToolNames: [...RAW_AUTOMEM_TOOLS].sort(),
     realHostSmoke: 'config-and-mcp-contract',
   },
 ];
