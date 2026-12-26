@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // No test may depend on, or print, what the developer's shell exports.
+    setupFiles: ['tests/helpers/host-variables.ts'],
     // Setting `exclude` REPLACES vitest's defaults, so everything that must stay out of
     // the run has to be listed here — including the recursive `**/` forms, or a nested
     // copy of the repo brings its own node_modules and dist back into scope.
