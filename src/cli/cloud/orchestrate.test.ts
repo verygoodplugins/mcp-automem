@@ -104,6 +104,23 @@ describe('executeCloudIntent', () => {
     expect(result.deploymentName).toBe('pod-existing');
   });
 
+  it.each<[string, CloudIntent]>([
+    ['deploy', { kind: 'deploy' }],
+    ['reuse', { kind: 'reuse', deployment: { name: 'pod-existing' } }],
+  ])('passes on the bridge address, if there is one: %s', async (_kind, intent) => {
+    const mcpUrl = 'https://bridge.example/mcp';
+    const { ui } = makeUI(true);
+    const creds = { endpoint: 'https://api.example', apiKey: 'am-key' };
+    const withBridge = makeFakeProvider({ fetchCredentials: async () => ({ ...creds, mcpUrl }) });
+    const without = makeFakeProvider({ fetchCredentials: async () => creds });
+    expect(
+      await executeCloudIntent({ provider: withBridge.provider, session, intent, ui })
+    ).toHaveProperty('mcpUrl', mcpUrl);
+    expect(
+      await executeCloudIntent({ provider: without.provider, session, intent, ui })
+    ).not.toHaveProperty('mcpUrl');
+  });
+
   it('confirms before a billable deploy and surfaces the price label', async () => {
     const { provider } = makeFakeProvider();
     const { ui, events } = makeUI(true);
