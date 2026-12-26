@@ -14,7 +14,7 @@ import {
   setClaudeUserServer,
   settleLocalClaudePlugin,
 } from './claude-remote.js';
-import type { PluginCommandResult, RemoteConnection } from './connection.js';
+import type { PluginCommandResult, PluginCommandRunner, RemoteConnection } from './connection.js';
 import type { InstallError } from './install-error.js';
 import { runUninstall } from './uninstall.js';
 
@@ -766,6 +766,34 @@ describe('leaving the remote plugin beside a server of the user', () => {
     // With no remote server to compare, there is nothing to say.
     withPlugin({});
     expect(settleLocalClaudePlugin({ ready: true, homeDir, runCommand }).stepsToDo).toEqual([]);
+  });
+
+  it('says so also when the remote plugin moves to another bridge', async () => {
+    withPlugin({ mine });
+    const unreadable: PluginCommandRunner = (command, args, options) => {
+      const result = runCommand(command, args, options);
+      // The plugin can be read once the new address is saved.
+      const early = !verbs().includes('save');
+      return early && verbs().at(-1) === 'read' ? { ...result, stdout: 'prose' } : result;
+    };
+    const connection = other;
+    const run = { connection, homeDir, runCommand: unreadable, dryRun: false };
+    const { stepsToDo } = await installClaudeCodeRemotePlugin(run);
+    expect(stepsToDo).toEqual([expect.stringMatching(/^Claude Code: .* Look at "mine" in/)]);
+    expect(stepsToDo.join()).not.toContain('fake-');
+    expect(readServers()).toEqual({ mine });
+  });
+
+  it('names a recorded entry that the user changed once', async () => {
+    withPlugin({});
+    set(other);
+    plugins[REMOTE] = { enabled: true, options: { mcp_url: mcpUrl } };
+    recordPlugins();
+    writeServers({ memory: mine });
+    const text = said();
+    await uninstall();
+    expect(text().split('"memory" was left in')).toHaveLength(2);
+    expect(readServers()).toEqual({ memory: mine });
   });
 
   it('names an entry of the installer once', async () => {

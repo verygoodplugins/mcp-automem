@@ -1119,6 +1119,8 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
     const keys = [
       { disabled: true },
       ...(configFile.endsWith('.json') ? [{ enabled: false }] : []),
+      // Hermes takes a number as on.
+      ...(configFile.endsWith('.yaml') ? [{ enabled: 0 }] : []),
     ];
     for (const key of keys) {
       writeServers(host, { other: { command: 'other' }, mine: { ...mine, ...key } });
@@ -1393,6 +1395,30 @@ it('the cursor command adds no server beside the installed plugin', async () => 
   const migration = { from: 'none', to: 'cursor', projectDir: project, quiet } as const;
   await expect(runMigration(migration)).rejects.toThrow(refusal);
   expect(snapshot(root)).toEqual(before);
+});
+
+it('cursor stops at a server of the project for the same bridge', async () => {
+  const host = cursorRow();
+  host.seedForeign();
+  const inProject = path.join(project, '.cursor', 'mcp.json');
+  const withServer = (url: string) =>
+    write(inProject, JSON.stringify({ mcpServers: { mine: { url } } }));
+  const refused = async (connection: Connection) => {
+    const before = snapshot(root);
+    await expect((async () => host.apply(connection))()).rejects.toThrow(
+      `Project MCP configuration in ${inProject} overrides or duplicates AutoMem`
+    );
+    expect(snapshot(root)).toEqual(before);
+  };
+  // The bridge that this run connects to, in another spelling.
+  withServer(`${URL}?name=fake`);
+  await refused(OAUTH);
+  // The bridge that this run leaves.
+  fs.rmSync(inProject);
+  await host.apply(OAUTH);
+  withServer(URL);
+  await refused(LOCAL);
+  await refused({ ...OAUTH, mcpUrl: 'https://moved.example/mcp' } as Connection);
 });
 
 it('--clean-all names the backup of the Claude Desktop config', async () => {

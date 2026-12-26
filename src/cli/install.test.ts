@@ -3211,7 +3211,10 @@ describe('claude plugin auto-install', () => {
   });
 
   it('plans a real plugin install (install-agent) when claude is on PATH', () => {
-    const env = detectInstallEnvironment({ commandExists: (c) => c === 'claude' });
+    const env = detectInstallEnvironment({
+      homeDir: '/Users/tester',
+      commandExists: (c) => c === 'claude',
+    });
     const plan = buildInstallPlan({
       options: { ...parseInstallArgs([], {}), target: 'existing', endpoint: 'http://x' },
       environment: env,
