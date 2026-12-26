@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   renderClaudeManifest,
   renderClaudeMarketplace,
+  renderCodexManifest,
+  renderCodexMarketplace,
   renderCursorManifest,
   renderCursorMarketplace,
   renderCursorRemoteManifest,
+  renderGrokManifest,
+  renderGrokMarketplace,
 } from './manifests.js';
 import { PACKAGE_LINKS } from './metadata.js';
 
@@ -303,7 +307,13 @@ describe('form and listing copy', () => {
     }
   });
 
-  it('says what automem-remote connects to', () => {
+  it('names the published package and says what automem-remote connects to', () => {
+    const { interface: listing } = renderCodexManifest('1.2.3') as {
+      interface: { longDescription: string };
+    };
+    expect(listing.longDescription).toContain(
+      '(npx -y @verygoodplugins/mcp-automem@latest install)'
+    );
     expect(renderClaudeManifest('1.2.3', 'automem-remote').description).toBe(
       'Persistent memory across conversations through your remote AutoMem MCP bridge.'
     );
@@ -318,5 +328,72 @@ describe('form and listing copy', () => {
       support: 'https://github.com/verygoodplugins/mcp-automem/issues',
       repository: 'https://github.com/verygoodplugins/mcp-automem',
     });
+  });
+});
+
+describe('Codex and ChatGPT desktop package', () => {
+  it('describes AutoMem to Codex without a server or hooks', () => {
+    const m = renderCodexManifest('1.2.3') as {
+      interface: { shortDescription: string; defaultPrompt: string[] };
+    };
+    expect(m).toMatchObject({ name: 'automem', version: '1.2.3', skills: './skills/' });
+    expect(m.interface).toMatchObject({
+      displayName: 'AutoMem',
+      shortDescription: 'Memory across conversations',
+      developerName: 'Very Good Plugins',
+      category: 'Productivity',
+      websiteURL: 'https://automem.ai',
+      supportURL: 'https://github.com/verygoodplugins/mcp-automem/issues',
+      privacyPolicyURL: 'https://automem.ai/privacy/',
+      composerIcon: './assets/icon.png',
+      logo: './assets/icon.png',
+    });
+    expect(m.interface).not.toHaveProperty('termsOfServiceURL'); // AutoMem has no terms page
+    expect(m.interface.shortDescription.length).toBeLessThanOrEqual(30);
+    expect(m.interface.defaultPrompt.length).toBeLessThanOrEqual(3);
+    for (const prompt of m.interface.defaultPrompt) expect(prompt.length).toBeLessThanOrEqual(128);
+    expect(JSON.stringify(m)).not.toMatch(/user_config|"\.\/\.mcp\.json"/);
+    // Leaving either field out makes Codex load the Claude files at their default paths.
+    expect(m).toMatchObject({ mcpServers: {}, hooks: {} });
+  });
+
+  it('offers only automem, with the policy fields Codex requires', () => {
+    const m = renderCodexMarketplace();
+    expect(m.name).toBe('verygoodplugins-mcp-automem');
+    expect(m.interface).toEqual({ displayName: 'AutoMem' });
+    expect(m.plugins).toEqual([
+      {
+        name: 'automem',
+        source: { source: 'local', path: './plugins/automem' },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        category: 'Productivity',
+      },
+    ]);
+  });
+});
+
+describe('Grok Build package', () => {
+  it('gives Grok Build the listing and content, no server and no hooks', () => {
+    const m = renderGrokManifest('1.2.3');
+    expect(m).toMatchObject({
+      name: 'automem',
+      version: '1.2.3',
+      homepage: 'https://automem.ai',
+      repository: 'https://github.com/verygoodplugins/mcp-automem',
+      license: 'MIT',
+      logo: 'assets/icon.svg',
+    });
+    expect(JSON.stringify(m)).not.toMatch(/user_config|session-start|"\.\/\.mcp\.json"/);
+    // Grok ignores an empty object here and loads .mcp.json; only a path replaces that file.
+    expect(m).toMatchObject({ mcpServers: './grok/mcp.json', hooks: [] });
+  });
+
+  it('lists only automem for Grok Build', () => {
+    expect(renderGrokMarketplace().plugins).toEqual([
+      expect.objectContaining({
+        name: 'automem',
+        source: { type: 'local', path: './plugins/automem' },
+      }),
+    ]);
   });
 });

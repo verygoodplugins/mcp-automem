@@ -3,9 +3,14 @@ import path from 'node:path';
 import {
   renderClaudeManifest,
   renderClaudeMarketplace,
+  renderCodexManifest,
+  renderCodexMarketplace,
   renderCursorManifest,
   renderCursorMarketplace,
   renderCursorRemoteManifest,
+  renderGrokManifest,
+  renderGrokMarketplace,
+  renderGrokServers,
   type JsonObject,
 } from './manifests.js';
 
@@ -96,8 +101,14 @@ export function renderPackageFiles(repoRoot: string): PackageFile[] {
   return [
     manifest(`${LOCAL_PLUGIN}/.claude-plugin/plugin.json`, renderClaudeManifest(version)),
     manifest(`${LOCAL_PLUGIN}/.cursor-plugin/plugin.json`, renderCursorManifest(version)),
+    manifest(`${LOCAL_PLUGIN}/.codex-plugin/plugin.json`, renderCodexManifest(version)),
+    manifest(`${LOCAL_PLUGIN}/.grok-plugin/plugin.json`, renderGrokManifest(version)),
+    // Not a listing, and Release Please never touches it.
+    { ...manifest(`${LOCAL_PLUGIN}/grok/mcp.json`, renderGrokServers()), kind: 'content' },
     manifest('.claude-plugin/marketplace.json', renderClaudeMarketplace(version)),
     manifest('.cursor-plugin/marketplace.json', renderCursorMarketplace()),
+    manifest('.agents/plugins/marketplace.json', renderCodexMarketplace()),
+    manifest('.grok-plugin/marketplace.json', renderGrokMarketplace()),
     ...icons(repoRoot, LOCAL_PLUGIN),
     manifest(
       `${REMOTE_PLUGIN}/.claude-plugin/plugin.json`,

@@ -1,0 +1,42 @@
+{
+  "name": "automem",
+  "version": "0.19.3",
+  "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
+  "author": {
+    "name": "Very Good Plugins",
+    "email": "info@verygoodplugins.com",
+    "url": "https://github.com/verygoodplugins"
+  },
+  "homepage": "https://automem.ai",
+  "repository": "https://github.com/verygoodplugins/mcp-automem",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "context",
+    "automem",
+    "mcp",
+    "persistence",
+    "knowledge-graph"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {},
+  "hooks": {},
+  "interface": {
+    "displayName": "AutoMem",
+    "shortDescription": "Memory across conversations",
+    "longDescription": "AutoMem teaches the assistant to recall preferences, decisions and project context when a session starts, and to store new ones as they settle. This plugin adds the memory instructions, not the connection. Connect AutoMem separately, with the AutoMem installer (npx -y @verygoodplugins/mcp-automem@latest install) or with codex mcp add.",
+    "developerName": "Very Good Plugins",
+    "category": "Productivity",
+    "capabilities": [],
+    "websiteURL": "https://automem.ai",
+    "supportURL": "https://github.com/verygoodplugins/mcp-automem/issues",
+    "privacyPolicyURL": "https://automem.ai/privacy/",
+    "defaultPrompt": [
+      "What do you remember about this project?",
+      "Remember this decision and why we made it.",
+      "Have we fixed an error like this before?"
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

@@ -1,6 +1,7 @@
 import {
   CLAUDE_LOCAL_USER_CONFIG,
   CLAUDE_REMOTE_USER_CONFIG,
+  CODEX_LISTING,
   CURSOR_LOCAL_ONLY_VARIABLES,
   CURSOR_LOCAL_VARIABLES,
   CURSOR_PLUGIN_SHAPE,
@@ -250,5 +251,98 @@ export function renderCursorMarketplace(options: Partial<CursorRenderOptions> = 
       description: 'AutoMem for Cursor and Grok Bot: persistent memory for AI assistants.',
     },
     plugins,
+  };
+}
+
+/**
+ * The `automem` package for Codex and the ChatGPT desktop app: the skill and the listing,
+ * with no server and no hooks. The user connects AutoMem separately. Hooks stay out because
+ * Codex keeps each one inactive until the user trusts it, and the installer's AGENTS.md block
+ * already prompts the recalls.
+ *
+ * Both empty objects are needed. Tested with Codex 0.180.0: without the fields it loads
+ * `.mcp.json` and `hooks/hooks.json`, which belong to Claude Code, while an empty object
+ * gives no server and no hooks. tests/host-smoke/codex-real-host.test.ts pins this.
+ */
+export function renderCodexManifest(version: string): JsonObject {
+  return {
+    ...sharedFields(version),
+    skills: './skills/',
+    mcpServers: {},
+    hooks: {},
+    interface: {
+      displayName: PACKAGE_METADATA.displayName,
+      shortDescription: CODEX_LISTING.shortDescription,
+      longDescription: CODEX_LISTING.longDescription,
+      developerName: PACKAGE_METADATA.author.name,
+      category: CODEX_LISTING.category,
+      capabilities: [],
+      websiteURL: PACKAGE_LINKS.homepage,
+      supportURL: PACKAGE_LINKS.support,
+      privacyPolicyURL: PACKAGE_LINKS.privacy,
+      defaultPrompt: CODEX_LISTING.defaultPrompt,
+      composerIcon: './assets/icon.png',
+      logo: './assets/icon.png',
+    },
+  };
+}
+
+/** Codex reads this catalog before the Claude one, so it never offers `automem-remote`. */
+export function renderCodexMarketplace(): JsonObject {
+  return {
+    name: PACKAGE_METADATA.marketplaceName,
+    interface: { displayName: PACKAGE_METADATA.displayName },
+    plugins: [
+      {
+        name: PACKAGE_METADATA.name,
+        source: { source: 'local', path: './plugins/automem' },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        category: CODEX_LISTING.category,
+      },
+    ],
+  };
+}
+
+/**
+ * The `automem` package for Grok Build: the listing, skill and commands. It has no server
+ * and no hooks, because Grok cannot fill in Claude's configuration form, so the bundled
+ * server would point at localhost. The installer or `grok mcp add` makes the connection.
+ *
+ * Tested with Grok 1.0.77, and pinned by tests/host-smoke/grok-real-host.test.ts:
+ * - `mcpServers` left out, `{}` or `[]` still loads the Claude `.mcp.json`. Only a path
+ *   replaces it, so this names a file with an empty map.
+ * - `hooks` left out loads `hooks/hooks.json`. `{}` and an empty file each leave a blank
+ *   entry in `grok inspect`; an empty list leaves none.
+ */
+export function renderGrokManifest(version: string): JsonObject {
+  return {
+    ...sharedFields(version),
+    logo: 'assets/icon.svg',
+    mcpServers: './grok/mcp.json',
+    hooks: [],
+  };
+}
+
+/** The file `renderGrokManifest` names in place of the Claude `.mcp.json`. */
+export function renderGrokServers(): JsonObject {
+  return { mcpServers: {} };
+}
+
+/** Grok Build reads this catalog before the Claude one, so it never offers `automem-remote`. */
+export function renderGrokMarketplace(): JsonObject {
+  return {
+    name: PACKAGE_METADATA.marketplaceName,
+    description: 'AutoMem for Grok Build: persistent memory for AI assistants.',
+    owner: PACKAGE_METADATA.author,
+    plugins: [
+      {
+        name: PACKAGE_METADATA.name,
+        description: PACKAGE_METADATA.description,
+        category: 'productivity',
+        source: { type: 'local', path: './plugins/automem' },
+        homepage: PACKAGE_LINKS.homepage,
+        keywords: PACKAGE_METADATA.keywords,
+      },
+    ],
   };
 }

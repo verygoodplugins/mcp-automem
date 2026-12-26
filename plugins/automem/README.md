@@ -1,7 +1,7 @@
 # AutoMem Plugin
 
 Persistent memory via the AutoMem MCP server, packaged once for Claude Code,
-Cursor, and Grok Bot. In Claude Code this plugin is the recommended install:
+Cursor, Grok Bot, Codex, and Grok Build. In Claude Code this plugin is the recommended install:
 install and updates are handled by Claude Code itself, configuration is
 prompted at enable time, and uninstall is atomic.
 
@@ -142,6 +142,13 @@ This is about the memory server only. Cursor's loader still returns both copies,
 each with its rule, skill and session-start hook.
 
 For Grok Bot, see [Grok Bot](../../INSTALLATION.md#grok-bot).
+
+### Codex and Grok Build
+
+`.codex-plugin/plugin.json` and `.grok-plugin/plugin.json` give Codex, the
+ChatGPT desktop app, and Grok Build the listing, the skill, and the slash
+commands, which Codex lists as skills. They add no MCP server and no hooks.
+Connect AutoMem separately with the [installer](../../INSTALLATION.md).
 
 ### Slash Commands
 
