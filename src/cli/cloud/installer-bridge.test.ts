@@ -237,6 +237,21 @@ describe('provisionViaRailway routing', () => {
     expect(result).toEqual({ endpoint: 'https://fake.example', apiKey: 'fake-key' });
   });
 
+  it('hands on the address of the MCP bridge that came with the deployment', async () => {
+    const creds = {
+      endpoint: 'https://fake.example',
+      apiKey: 'fake-key',
+      mcpUrl: 'https://bridge.example/mcp',
+    };
+    const result = await provisionViaRailway({
+      interactive: true,
+      provider: fakeProvider(creds),
+      isCliPresent: () => true,
+      log: () => {},
+    });
+    expect(result).toEqual(creds);
+  });
+
   it('does not touch the provider when the CLI is absent and non-interactive', async () => {
     let authorized = 0;
     const provider = fakeProvider();
