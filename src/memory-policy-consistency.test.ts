@@ -4,8 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   AUTOMEM_BARE_TAG_GUIDANCE,
+  AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
   AUTOMEM_IMPORTANCE_GUIDANCE,
+  AUTOMEM_READ_ONLY_GUIDANCE,
   AUTOMEM_RECALL_FAILURE_GUIDANCE,
+  AUTOMEM_TOOL_NAME_GUIDANCE,
   renderClaudeCodeSessionStartPrompt,
 } from './memory-policy/shared.js';
 
@@ -54,19 +57,20 @@ describe('shipped memory policy consistency', () => {
     expect(text).not.toMatch(/\|\s*\*?\*?Pattern\*?\*?\s*\|\s*0\.7\s*\|/);
   });
 
-  it('recall failure guidance covers asked-for recall, missing tools and a rejected key', () => {
+  it('recall failure guidance covers asked-for recall, missing tools and a rejected credential', () => {
     // An explicit "what do you remember" must not be met with silence.
     expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).toContain(
       'Empty recall: continue silently, unless the user asked what you remember.'
     );
     // A host where the tools never appeared gets guidance too.
     expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).toContain('If the AutoMem tools are missing');
-    // /health skips auth, so check_database_health can't diagnose a bad key.
-    expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).toContain(
-      'for a rejected key, suggest checking AUTOMEM_API_KEY'
-    );
+    // /health skips auth, so check_database_health can't diagnose a bad credential. An OAuth
+    // connection has no key to check, so the advice names neither variable nor mode.
+    expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).toContain('sign in again, or check the saved key');
+    expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).not.toContain('AUTOMEM_API_KEY');
     // Must survive the bash heredoc, the PowerShell here-string and JSON embedding.
     expect(AUTOMEM_RECALL_FAILURE_GUIDANCE).not.toMatch(/[`$"'\\]/);
+    expect(AUTOMEM_READ_ONLY_GUIDANCE).not.toMatch(/[`$"'\\]/);
   });
 
   it.each([
@@ -87,6 +91,47 @@ describe('shipped memory policy consistency', () => {
     expect(text).toContain(AUTOMEM_RECALL_FAILURE_GUIDANCE);
     expect(text).not.toMatch(/do not mention the failure/i);
     expect(text).not.toMatch(/continue the task normally/i);
+  });
+
+  const SKILL = read('plugins/automem/skills/memory-management/SKILL.md');
+
+  it('the skill allows the Claude plugin and user-level prefixes and never delete_memory', () => {
+    const allowed = [...SKILL.split('---')[1].matchAll(/^ {2}- (mcp__\S+)$/gm)].map((m) => m[1]);
+    const tools = [
+      'store_memory',
+      'recall_memory',
+      'associate_memories',
+      'update_memory',
+      'check_database_health',
+    ];
+    const prefixes = ['mcp__plugin_automem_memory__', 'mcp__memory__'];
+    expect(allowed.sort()).toEqual(
+      prefixes.flatMap((prefix) => tools.map((tool) => prefix + tool)).sort()
+    );
+  });
+
+  it.each([
+    'templates/codex/memory-rules.md',
+    'templates/CLAUDE_DESKTOP_INSTRUCTIONS.md',
+    'templates/CLAUDE_MD_MEMORY_RULES.md',
+    'plugins/automem/rules/automem.mdc',
+    'plugins/automem/cursor/session-start.mjs',
+  ])('%s calls tools without a fixed prefix', (file) => {
+    const text = read(file);
+    expect(text).not.toMatch(/mcp_{1,2}memory_{1,2}\w+\(/);
+    expect(text).toMatch(/recall_memory\(\{/);
+    expect(text).toContain(AUTOMEM_TOOL_NAME_GUIDANCE);
+  });
+
+  it('plugin commands give advice that works on any connection', () => {
+    expect(read('plugins/automem/commands/memory-health.md')).not.toContain(
+      '`AUTOMEM_API_URL` environment variable'
+    );
+    expect(read('plugins/automem/commands/memory-store.md')).toContain(AUTOMEM_READ_ONLY_GUIDANCE);
+    expect(SKILL).toContain(AUTOMEM_TOOL_NAME_GUIDANCE);
+    expect(SKILL).toContain(AUTOMEM_READ_ONLY_GUIDANCE);
+    expect(SKILL).toContain(AUTOMEM_BRIDGE_COMPAT_GUIDANCE);
+    expect(SKILL).toContain('sign in again, or check the saved key');
   });
 
   it('live repository storage guidance follows the bare-tag policy', () => {
