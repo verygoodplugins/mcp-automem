@@ -4,8 +4,10 @@ import os from 'os';
 import path from 'path';
 import {
   backupPath,
+  backupsWithKey,
   describeMarkedBlockDefect,
   detectProjectName,
+  findDoubledAutoMemServers,
   formatEnvValue,
   isAutoMemServerEntry,
   mergeEnvContent,
@@ -17,9 +19,12 @@ import {
   replaceTemplateVars,
   parseEnvAssignment,
   resolveInheritedApiKey,
+  resolveLocalApi,
+  sameMcpUrl,
   scanMarkedBlock,
   stripMarkedBlock,
   upsertMarkedBlock,
+  withUserSettings,
   writeFileWithBackup,
 } from './host-toolkit.js';
 
@@ -693,6 +698,26 @@ describe('isAutoMemServerEntry', () => {
     expect(isAutoMemServerEntry(['mcp-automem'])).toBe(false);
     expect(isAutoMemServerEntry({ command: 'other', args: ['--start'] })).toBe(false);
   });
+
+  it('owns a remote entry only when name and URL match the record', () => {
+    const url = 'https://automem.example/mcp';
+    const owned = { server: 'memory', url };
+    expect(isAutoMemServerEntry({ url }, { name: 'memory', owned })).toBe(true);
+    expect(
+      isAutoMemServerEntry({ url: 'https://other.example/mcp' }, { name: 'memory', owned })
+    ).toBe(false);
+    expect(isAutoMemServerEntry({ url }, { name: 'other', owned })).toBe(false);
+    expect(isAutoMemServerEntry({ url }, { name: 'memory' })).toBe(false);
+    expect(isAutoMemServerEntry({ url })).toBe(false); // a hostname is no proof
+  });
+
+  it('knows a local entry whatever the record says', () => {
+    const local = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+    const foreign = { command: 'other', env: { TOKEN: 'fake' } };
+    const owned = { server: 'memory', url: 'https://automem.example/mcp' };
+    expect(isAutoMemServerEntry(local, { name: 'other', owned })).toBe(true);
+    expect(isAutoMemServerEntry(foreign, { name: 'memory', owned })).toBe(false);
+  });
 });
 
 describe('removeEnvContentKeys', () => {
@@ -753,5 +778,153 @@ describe('export-prefixed assignments in the writers', () => {
     // Rewritten, not appended — a second assignment would leave the old host named.
     expect(result).not.toContain('https://old.test');
     expect(result.match(/AUTOMEM_API_URL=/g)).toHaveLength(1);
+  });
+});
+
+describe('sameMcpUrl', () => {
+  it('knows one bridge in each spelling, and nothing else', () => {
+    for (const other of [
+      'https://b.example/mcp/',
+      'https://B.example',
+      'https://b.example/mcp/sse',
+    ])
+      expect(sameMcpUrl('https://b.example/mcp', other)).toBe(true);
+    for (const other of ['https://c.example/mcp', 'https://b.example/other', 'nonsense', undefined])
+      expect(sameMcpUrl('https://b.example/mcp', other)).toBe(false);
+    // Not an address a bridge can have, but an entry may hold it.
+    expect(sameMcpUrl('http://b.example/mcp', 'http://b.example/mcp')).toBe(true);
+  });
+});
+
+describe('backupsWithKey', () => {
+  it('finds a key with a value in every format, and nothing else', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-backups-'));
+    try {
+      const file = path.join(dir, 'config');
+      const holding = [
+        'AUTOMEM_API_KEY = "fake-key"',
+        "env = { AUTOMEM_API_URL = 'u', AUTOMEM_API_TOKEN = 'fake-key' }",
+        '{"AUTOMEM_API_KEY": "fake-key"}',
+        '      AUTOMEM_API_KEY: fake-key',
+        'export AUTOMEM_MCP_TOKEN=fake-key',
+        '{"headers":{"X-API-Key":"fake-key"}}',
+        'http_headers = { "x-api-key" = "fake-key" }',
+        'headers = { Authorization = "Bearer fake-key" }',
+        '      authorization: Bearer fake-key',
+        '{"args":["mcp-remote","https://b.example/mcp","--header","Authorization: Bearer fake-key"]}',
+        'bearer_token = "fake-key"',
+        "AUTOMEM_API_KEY = '''fake-key'''",
+        '{"plugins":{"entries":{"automem":{"config":{"apiKey":"fake-key"}}}}}',
+        '{"args":["mcp-automem","--api-key","fake-key"]}',
+        '{"args":[\n  "--api-key",\n  "fake-key"\n]}',
+        "args = ['--api-key=fake-key']",
+        'args = [ "--api-key", "fake-key" ]',
+        '    args:\n      - --api-key\n      - fake-key',
+        '    args:\n    - "--api-key"\n    - "fake-key"',
+        '    args: [--api-key, fake-key]',
+        '      - --api-key=fake-key',
+      ];
+      const empty = [
+        'AUTOMEM_API_KEY = ""',
+        '{"AUTOMEM_API_KEY":"","AUTOMEM_API_TOKEN":""}',
+        'AUTOMEM_API_KEY:\n  other: x',
+        'X-API-Key: ${AUTOMEM_MCP_TOKEN}',
+        'bearer_token_env_var = "AUTOMEM_MCP_TOKEN"',
+        'env_http_headers = { "X-API-Key" = "AUTOMEM_MCP_TOKEN" }',
+        'Authorization: Bearer ${AUTOMEM_MCP_TOKEN}',
+        '{"headers":{"Authorization":"Bearer ${env:AUTOMEM_MCP_TOKEN}"}}',
+        'bearer_token = ""',
+        '{"args":["--api-key",""]}',
+        '{"args":["--api-key="]}',
+        '{"args":["--api-key","${AUTOMEM_API_KEY}"]}',
+        '{"args":["--api-key=${AUTOMEM_API_KEY}", "x"]}',
+        '{"args":["--api-key"]}',
+        '      - --api-key\n      - --verbose',
+        '{"args":["--api-key-file","x"]}',
+      ];
+      const ofOpenClaw = ['last-good', 'clobbered.2026-12-26T02-02-57-239Z'];
+      for (const suffix of ofOpenClaw) fs.writeFileSync(`${file}.${suffix}`, holding[0]);
+      [...holding, ...empty].forEach((text, i) => fs.writeFileSync(`${file}.bak.${i}`, text));
+      fs.writeFileSync(file, holding[0]);
+      expect(backupsWithKey([file, path.join(dir, 'gone', 'x')]).sort()).toEqual(
+        [
+          ...holding.map((_text, i) => `${file}.bak.${i}`),
+          ...ofOpenClaw.map((suffix) => `${file}.${suffix}`),
+        ].sort()
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveLocalApi', () => {
+  beforeEach(() => {
+    for (const name of ['API_URL', 'ENDPOINT', 'API_KEY', 'API_TOKEN']) {
+      vi.stubEnv(`AUTOMEM_${name}`, undefined);
+    }
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const endpoint = 'https://one.example';
+  const resolve = (...saved: Array<{ endpoint?: string; apiKey?: string; off?: boolean }>) =>
+    resolveLocalApi({ configPath: '/fake/config', saved });
+
+  it('stops for two keys of one server, unless one of them is switched off', () => {
+    const [first, second] = ['fake-first', 'fake-second'].map((apiKey) => ({ endpoint, apiKey }));
+    expect(() => resolve(first, second)).toThrow(/have different API URLs or keys/);
+    expect(resolve(first, { ...second, off: true })).toMatchObject({ apiKey: 'fake-first' });
+    expect(resolve({ ...first, off: true }, second)).toMatchObject({ apiKey: 'fake-second' });
+  });
+
+  it('takes the key of a server that is off when nothing else has one for that URL', () => {
+    const off = { endpoint, apiKey: 'fake-key', off: true };
+    expect(resolve({ endpoint }, off)).toEqual({ endpoint, apiKey: 'fake-key', known: true });
+    const elsewhere = { ...off, endpoint: 'https://two.example' };
+    expect(resolve({ endpoint }, elsewhere)).toEqual({ endpoint, apiKey: undefined, known: true });
+  });
+});
+
+describe('findDoubledAutoMemServers', () => {
+  it('names an entry of the installer that is switched off, and not one of the user', () => {
+    const entry = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+    const find = (isOwn: boolean) =>
+      findDoubledAutoMemServers(
+        { mine: entry },
+        { configPath: '/fake/config', name: 'memory', isOwn: () => isOwn, isOff: () => true }
+      );
+    expect(find(true)).toEqual(['mine']);
+    expect(find(false)).toEqual([]);
+  });
+});
+
+describe('withUserSettings', () => {
+  it('keeps what the user added, and lets the installer decide what is its own', () => {
+    const url = 'https://b.example/mcp';
+    const existing = {
+      url,
+      envFile: '/fake/.env',
+      timeout: 5,
+      headers: { 'x-api-key': 'fake-old-token', 'X-Team': 'old', 'X-Mine': 'kept' },
+    };
+    expect(withUserSettings({ url, headers: { 'X-Team': 'new' } }, existing)).toEqual({
+      url,
+      timeout: 5,
+      headers: { 'X-Team': 'new', 'X-Mine': 'kept' },
+    });
+  });
+
+  it('keeps what belongs to one bridge only for that bridge', () => {
+    const url = 'https://b.example/mcp';
+    const ofBridge = {
+      ssl_verify: false,
+      client_cert: '/fake/cert.pem',
+      tls: { caBundle: 'fake' },
+      oauth_client_id: 'fake-client',
+      headerSecretKeys: ['X-Mine'],
+    };
+    const existing = { url: `${url}/sse`, transport: 'sse', tool_timeout_sec: 5, ...ofBridge };
+    expect(withUserSettings({ url }, existing)).toEqual({ url, tool_timeout_sec: 5, ...ofBridge });
+    for (const entry of [{ url: 'https://c.example/mcp' }, { command: 'npx' }])
+      expect(withUserSettings(entry, existing)).toEqual({ ...entry, tool_timeout_sec: 5 });
   });
 });

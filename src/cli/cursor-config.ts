@@ -56,7 +56,7 @@ export function planCursorMcpSetup(
   const projectServers = (project.mcpServers ?? {}) as Document;
   if (
     Object.hasOwn(projectServers, serverName) ||
-    Object.values(projectServers).some(isAutoMemServerEntry)
+    Object.values(projectServers).some((entry) => isAutoMemServerEntry(entry))
   ) {
     throw new Error(
       `Project MCP configuration in ${projectPath} overrides or duplicates AutoMem. Move its AutoMem registration to ${configPath} (or rename the conflicting server), then re-run.`
