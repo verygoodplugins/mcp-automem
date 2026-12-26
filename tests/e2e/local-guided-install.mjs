@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keyFingerprint } from './key-fingerprint.mjs';
+import { childEnv } from './child-env.mjs';
 import { createMock } from './mock-automem.mjs';
 
 const dist = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
@@ -115,8 +116,14 @@ esac
 exit 0`
   );
   // The shared stateful fake (tests/e2e/fake-claude.mjs). It logs argv to
-  // FAKE_CLAUDE_LOG and keeps its state in FAKE_CLAUDE_STATE.
-  write('claude', `exec "${process.execPath}" "${FAKE_CLAUDE}" "$@"`);
+  // FAKE_CLAUDE_LOG and keeps its state in FAKE_CLAUDE_STATE. Both are set here, because
+  // the installer passes a host CLI only the variables that the real one needs.
+  const root = path.dirname(home);
+  write(
+    'claude',
+    `export FAKE_CLAUDE_LOG="${path.join(root, 'calls.log')}" FAKE_CLAUDE_STATE="${path.join(root, 'claude-state.json')}"
+exec "${process.execPath}" "${FAKE_CLAUDE}" "$@"`
+  );
   return bin;
 }
 
@@ -211,7 +218,7 @@ async function scenario(kind) {
     chosenApi = kind === 'race-api' ? await uniquePort() : apiPort;
     chosenQdrant = await uniquePort();
   }
-  const env = {
+  const env = childEnv({
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     HOME: home,
     TMPDIR: os.tmpdir(),
@@ -219,8 +226,6 @@ async function scenario(kind) {
     AUTOMEM_NO_ANIM: '1',
     CI: '1',
     FAKE_LOG: log,
-    FAKE_CLAUDE_LOG: log,
-    FAKE_CLAUDE_STATE: claudeState,
     FAKE_DOCKER_READY: ready,
     FAKE_EXISTING: existing ? '1' : '0',
     FAKE_INSPECT: inspect,
@@ -233,7 +238,7 @@ async function scenario(kind) {
     FAKE_PORTS: portFile,
     FAKE_API_PORT: String(apiPort),
     AUTOMEM_API_HOST_PORT: String(apiPort),
-  };
+  });
   if (!existing) {
     env.FALKORDB_HOST_PORT = String(await uniquePort());
     env.FALKORDB_BROWSER_HOST_PORT = String(await uniquePort());
@@ -526,7 +531,7 @@ function preview() {
       {
         cwd: root,
         encoding: 'utf8',
-        env: {
+        env: childEnv({
           HOME: home,
           PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           TMPDIR: os.tmpdir(),
@@ -536,7 +541,7 @@ function preview() {
           QDRANT_HOST_PORT: '16444',
           FAKE_LOG: log,
           FAKE_DOCKER_READY: path.join(root, 'not-running'),
-        },
+        }),
       }
     );
     assert.match(output, /http:\/\/127\.0\.0\.1:18111/);
@@ -576,7 +581,7 @@ async function headlessRace() {
       {
         cwd: root,
         encoding: 'utf8',
-        env: {
+        env: childEnv({
           HOME: home,
           PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           TMPDIR: os.tmpdir(),
@@ -597,7 +602,7 @@ async function headlessRace() {
           QDRANT_HOST_PORT: String(qdrant),
           QDRANT_GRPC_HOST_PORT: String(grpc),
           AUTOMEM_API_HOST_PORT: String(api),
-        },
+        }),
       }
     );
     assert.equal(failure?.status, 1);
@@ -641,7 +646,7 @@ async function headlessCrash() {
         cwd: root,
         encoding: 'utf8',
         timeout: 60_000,
-        env: {
+        env: childEnv({
           HOME: home,
           PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           TMPDIR: os.tmpdir(),
@@ -664,7 +669,7 @@ async function headlessCrash() {
           QDRANT_GRPC_HOST_PORT: String(grpc),
           // Nothing listens here, so /health never answers.
           AUTOMEM_API_HOST_PORT: String(api),
-        },
+        }),
       }
     );
     const elapsed = Date.now() - started;
@@ -728,7 +733,7 @@ async function headlessSlowBoot() {
       {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
+        env: childEnv({
           HOME: home,
           PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           TMPDIR: os.tmpdir(),
@@ -750,7 +755,7 @@ async function headlessSlowBoot() {
           QDRANT_HOST_PORT: String(qdrant),
           QDRANT_GRPC_HOST_PORT: String(grpc),
           AUTOMEM_API_HOST_PORT: String(api),
-        },
+        }),
       }
     );
     let out = '';
