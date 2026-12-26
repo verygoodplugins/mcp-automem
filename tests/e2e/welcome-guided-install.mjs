@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { childEnv } from './child-env.mjs';
 import { createMock } from './mock-automem.mjs';
 
 const dist = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
@@ -30,7 +31,7 @@ const runFile = promisify(execFile);
 async function printWelcome() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-welcome-print-'));
   try {
-    const env = { PATH: process.env.PATH, HOME: root, NO_COLOR: '1', TERM: 'dumb' };
+    const env = childEnv({ HOME: root, NO_COLOR: '1', TERM: 'dumb' });
     for (const args of [
       ['welcome', '--print'],
       ['welcome', '--client', 'cursor'],
@@ -87,7 +88,7 @@ fs.writeFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({
   );
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const api = await createMock({ expectToken: TOKEN });
-  const env = {
+  const env = childEnv({
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     HOME: home,
     USERPROFILE: home,
@@ -99,7 +100,7 @@ fs.writeFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({
     FAKE_OPEN_LOG: openLog,
     FAKE_CODEX_LOG: codexLog,
     FAKE_CLIPBOARD_LOG: clipboardLog,
-  };
+  });
   const client = kind === 'codex' ? 'codex' : 'cursor';
   if (kind === 'codex') env.AUTOMEM_API_KEY = 'unrelated-ambient-test-key';
   const args = [
@@ -154,6 +155,9 @@ fs.writeFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({
       }
       throw new Error(`Timed out waiting for ${pattern}`);
     }
+    await waitFor(/MCP bridge URL/);
+    await sleep(150);
+    term.write('\r'); // blank: a local connection
     await waitFor(/Apply this AutoMem install plan/);
     await sleep(150);
     term.write('y\r');
