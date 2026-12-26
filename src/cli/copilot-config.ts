@@ -213,15 +213,15 @@ function serverEntry(connection: Connection): Record<string, unknown> {
 }
 
 /**
- * Remove the `automem` entry when it is AutoMem's, local or as recorded, and the record.
- * With `includeUnrecorded` also anything else named `automem`, and a local AutoMem server
- * under the older name. `keptEntry` says that the entry of a bridge setup was changed
- * since, and stays.
+ * Remove the `automem` entry when it is AutoMem's, local or as recorded, the installer's own
+ * local entry under any name, and the record. With `includeUnrecorded` also anything else
+ * named `automem`, and a local AutoMem server under the older name. `left` holds the servers
+ * that stay. `keptEntry` says that the entry of a bridge setup was changed since, and stays.
  */
 export function removeCopilotServer(
   copilotHome: string,
   options: WriteOptions & { includeUnrecorded?: boolean }
-): { removed: boolean; keptEntry: boolean } {
+): { removed: boolean; keptEntry: boolean; left: Servers } {
   const { includeUnrecorded, ...write } = options;
   const { document, servers } = readConfig(copilotHome);
   const owned = readOwnedEntry(copilotHome);
@@ -229,11 +229,13 @@ export function removeCopilotServer(
   const goes = ([name, entry]: [string, unknown]): boolean => {
     const isOurs = isAutoMemServerEntry(entry, { name, owned });
     if (name === SERVER_NAME) return isOurs || Boolean(includeUnrecorded);
+    if (isInstallersLocalEntry(entry)) return true;
     return name === OLD_SERVER_NAME && isOurs && Boolean(includeUnrecorded);
   };
   const kept = Object.entries(servers).filter((entry) => !goes(entry));
+  const left = Object.fromEntries(kept);
   const removed = kept.length < Object.keys(servers).length;
-  if (removed) writeServers(copilotHome, document, Object.fromEntries(kept), write);
+  if (removed) writeServers(copilotHome, document, left, write);
   removeOwnedFiles(copilotHome, [], { dryRun: write.dryRun, unreadableRecord: true });
-  return { removed, keptEntry: hadOwnedFiles && kept.some(([name]) => name === SERVER_NAME) };
+  return { removed, keptEntry: hadOwnedFiles && Object.hasOwn(left, SERVER_NAME), left };
 }

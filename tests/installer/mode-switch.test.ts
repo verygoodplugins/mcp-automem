@@ -719,6 +719,10 @@ describe.each(ROWS.filter(([name]) => name !== 'copilot'))(
     it('stops when two disagree and the run does not say which', async () => {
       const { first, mine } = twoServers();
       writeServers(host, { other: { command: 'other' }, [host.serverName]: first, mine });
+      if (name === 'codex') {
+        const config = path.join(host.home, 'config.toml');
+        write(config, `disabled_mcp_servers = ["mine"]\n${fs.readFileSync(config, 'utf8')}`);
+      }
       const before = snapshot(root);
       for (const flags of [['--dry-run'], []]) {
         const error = await host.command?.(...flags).catch((it: Error) => it.message);
@@ -766,8 +770,51 @@ it('hermes in provider mode leaves a local server that the user changed', async 
   await host.apply(LOCAL);
   const mine = { ...(host.entries().automem as object), args: ['/fake/mcp-automem'] };
   writeServers(host, { mine });
-  await host.command?.('--mode', 'provider', '--endpoint', 'https://two.example');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const before = snapshot(root);
+  const setProvider = (...flags: string[]) => host.command?.('--mode', 'provider', ...flags);
+  // Without an API URL it stops as the other modes do.
+  for (const flags of [['--dry-run'], []])
+    await expect(setProvider(...flags)).rejects.toThrow(
+      /^Refusing to add a second AutoMem server: .* already has one, "mine"/
+    );
+  const given = ['--endpoint', 'https://two.example'];
+  await setProvider(...given, '--dry-run');
+  expect(snapshot(root)).toEqual(before);
+  expect(warn.mock.calls).toEqual([[expect.stringMatching(/"mine" would be left in .*API key/)]]);
+
+  warn.mockClear();
+  await setProvider(...given);
   expect(host.entries()).toEqual({ mine });
+  expect(warn.mock.calls).toEqual([[expect.stringMatching(/"mine" was left in .*API key/)]]);
+  expect(warn.mock.calls.join()).not.toContain('fake-');
+
+  // The address is saved now, so a run without one goes on too.
+  warn.mockClear();
+  await setProvider();
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it('hermes in provider mode says nothing about a server that is switched off', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(LOCAL);
+  const mine = { ...(host.entries().automem as object), args: ['/fake/mcp-automem'] };
+  writeServers(host, { mine: { ...mine, enabled: false } });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await host.command?.('--mode', 'provider');
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it('hermes in provider mode names the changed server also after a bridge', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(OAUTH);
+  const mine = { command: 'npx', args: ['/fake/mcp-automem'] };
+  writeServers(host, { ...host.entries(), mine });
+  const before = snapshot(root);
+  await expect(host.command?.('--mode', 'provider')).rejects.toThrow(/already has one, "mine"/);
+  expect(snapshot(root)).toEqual(before);
 });
 
 it.each(['mcp', 'both', 'provider'])(
@@ -914,16 +961,17 @@ it('hermes in provider mode leaves another entry for the bridge, and says so', a
 });
 
 // Two entries for AutoMem give a host every memory tool twice.
-describe.each(ROWS.filter(([name]) => /codex|grok|hermes/.test(name)))(
+describe.each(ROWS.filter(([name]) => name !== 'cursor files'))(
   '%s uninstall with the local server under another name',
   (name, make) => {
     let host: HostRow;
     let printed: string[];
-    const uninstall = (isQuiet: boolean) =>
+    const uninstall = (isQuiet: boolean, dryRun = false) =>
       runUninstall({
-        platform: name as 'codex' | 'grok' | 'hermes',
+        platform: name as 'codex' | 'grok' | 'hermes' | 'copilot',
         projectDir: name === 'codex' ? project : host.home,
         yes: true,
+        dryRun,
         quiet: isQuiet,
       });
     beforeEach(async () => {
@@ -955,12 +1003,38 @@ describe.each(ROWS.filter(([name]) => /codex|grok|hermes/.test(name)))(
         const warnings = printed.filter((line) => line.startsWith('Warning'));
         expect(warnings).toEqual([expect.stringMatching(/"mine" was left in .*working API key/)]);
         expect(printed.join('\n')).not.toMatch(
-          /configuration removed|Uninstall complete|fake-rest/
+          /configuration removed|Removed \d|Uninstall complete|fake-rest/
         );
       }
     );
+
+    it('changes nothing in a dry run, and names one that would stay', async () => {
+      const own = host.entries().mine as object;
+      const edited = { ...own, args: ['-y', '/fake/mcp-automem'] };
+      writeServers(host, { mine: own, edited });
+      const before = snapshot(root);
+      await uninstall(true, true);
+      expect(snapshot(root)).toEqual(before);
+      expect(printed).toEqual([expect.stringContaining('server "edited" would be left in')]);
+    });
   }
 );
+
+it('copilot uninstall leaves an AutoMem server named memory without --clean-all', async () => {
+  const host = copilotRow();
+  const memory = { command: 'npx', args: ['-y', '/fake/mcp-automem'], env: {} };
+  write(path.join(host.home, 'mcp-config.json'), JSON.stringify({ mcpServers: { memory } }));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await host.uninstall();
+  expect(host.entries()).toEqual({ memory });
+  expect(warn.mock.calls).toEqual([[expect.stringContaining('server "memory" was left in')]]);
+
+  warn.mockClear();
+  const dir = { projectDir: host.home, yes: true, quiet };
+  await runUninstall({ platform: 'copilot', cleanAll: true, ...dir });
+  expect(host.entries()).toEqual({});
+  expect(warn).not.toHaveBeenCalled();
+});
 
 describe.each(ROWS)('%s ends with one server', (_n, make) => {
   let host: HostRow;
@@ -1052,6 +1126,15 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
       await expect((async () => host.apply(HEADER))()).rejects.toThrow(/^Refusing to add a second/);
       expect(snapshot(root)).toEqual(before);
     }
+    if (!host.home.endsWith('.codex')) return;
+    // A list of Grok Build, which Codex does not read.
+    write(configFile, stringifyToml({ disabled_mcp_servers: ['mine'], mcp_servers: { mine } }));
+    const before = snapshot(root);
+    for (const connection of [HEADER, LOCAL])
+      await expect((async () => host.apply(connection))()).rejects.toThrow(
+        /^Refusing to add a second/
+      );
+    expect(snapshot(root)).toEqual(before);
   });
 
   it('a local setup leaves one server too', async () => {
@@ -1550,6 +1633,28 @@ describe('hermes keeps the API URL and key when a run fails', () => {
     };
     for (const diskFull of [false, true])
       expect(await failEachStep(prepare, run, diskFull)).toBeGreaterThan(3);
+  });
+
+  const command = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem@latest'] };
+  const anchor = stringifyYaml({ x: { automem: { ...command, env: api } } }).replace('x:', 'x: &e');
+  it.each([
+    ['mcp_servers:\n', ['mcp', 'both'], [LOCAL]],
+    ['mcp_servers: [a]\n', ['mcp', 'both'], [LOCAL]],
+    ['mcp_servers: hello\n', ['mcp', 'both'], [LOCAL]],
+    [`${anchor}mcp_servers: *e\n`, ['mcp', 'both'], [LOCAL]],
+    ['mcp_servers:\n', ['mcp', 'both'], [HEADER, OAUTH]],
+    ['memory:\n', ['both', 'provider'], [LOCAL]],
+    ['memory: [a]\n', ['both'], [LOCAL, HEADER, OAUTH]],
+  ] as const)('and changes nothing when it cannot write to %j', async (config, modes, ways) => {
+    write(path.join(host.home, 'config.yaml'), config);
+    const before = snapshot(root);
+    const given = { endpoint: 'https://api.example', apiKey: 'fake-rest-key' };
+    for (const mode of modes)
+      for (const way of ways) {
+        const run = applyHermesSetup({ quiet, mode, connection: way, ...given });
+        await expect(run).rejects.toThrow(/^Expected (YAML collection|a valid index)/);
+        expect(snapshot(root)).toEqual(before);
+      }
   });
 
   it.each(['mcp', 'both'] as const)('and no copy of the key it has written: %s', async (mode) => {

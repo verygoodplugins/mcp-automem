@@ -66,6 +66,7 @@ import {
   sameHostCommand,
   unknownApiError,
   warnAboutOtherBridgeEntries,
+  warnAboutOtherLocalEntries,
 } from './kept-remote.js';
 import {
   readOwnedEntry,
@@ -357,8 +358,8 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
   }
 
   const servers = readHermesServers(paths.configPath);
-  // The installer's own servers under other names. Provider mode does not stop for one that
-  // the user wrote: it adds no server, and leaves that one.
+  // The installer's own servers under other names. Provider mode does not stop here for one
+  // that the user wrote: it adds no server, and leaves that one.
   const doubled =
     mode === 'provider'
       ? Object.keys(servers).filter(
@@ -393,6 +394,9 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
         doubled.map((name) => servers[name])
       )
     : { endpoint: '', apiKey: undefined, known: true };
+  // Only a local server that the user changed may name the address. Provider mode does not
+  // take the default beside one, and stops as the other modes do.
+  if (!known && mode === 'provider') findDoubledHermesServers(paths.configPath, {});
   if (!known && (remote || owned)) {
     // The default is a server on this computer. A bridge setup removes the saved API URL
     // and key, so this would end there without a word.
@@ -416,8 +420,19 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     };
     connectHermesToBridge(paths, remote, replaced, tokenLine, step);
   };
-  // What can still refuse the bridge has to do so before the first write.
-  if (!cliOptions.dryRun) connect({ dryRun: true, quiet: true });
+  const localEntry =
+    !remote && !kept && mode !== 'provider'
+      ? withUserSettings(buildAutoMemServerEntry(endpoint, apiKey), replaced)
+      : undefined;
+  const setsProvider = mode !== 'mcp' && !onlyRefreshes;
+  // What can still stop the run has to do so before the first write: a refusal of the bridge,
+  // or a config.yaml with something other than a map in the place of our settings.
+  if (!cliOptions.dryRun) {
+    const check = { dryRun: true, quiet: true };
+    connect(check);
+    if (localEntry) upsertViaYaml(paths.configPath, HERMES_MCP_SERVER_NAME, localEntry, check);
+    if (setsProvider) upsertHermesMemoryProvider(paths.configPath, HERMES_PROVIDER_NAME, check);
+  }
 
   if (kept) console.error(kept.text);
   else if (remoteThere && !remoteThere.recorded) console.error(remoteThere.text);
@@ -427,14 +442,13 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
   // finished by running it again.
   if (mode === 'provider' || mode === 'both') {
     installHermesProviderFiles(paths, cliOptions);
-    if (!onlyRefreshes) {
+    if (setsProvider) {
       enableHermesProvider(paths, endpoint, apiKey, mode === 'provider', cliOptions);
     }
   }
   connect(cliOptions);
-  if (!remote && !kept && (mode === 'mcp' || mode === 'both')) {
-    const entry = withUserSettings(buildAutoMemServerEntry(endpoint, apiKey), replaced);
-    const result = await upsertMcpServer(paths, HERMES_MCP_SERVER_NAME, entry, {
+  if (localEntry) {
+    const result = await upsertMcpServer(paths, HERMES_MCP_SERVER_NAME, localEntry, {
       dryRun: cliOptions.dryRun,
       quiet: cliOptions.quiet,
       run,
@@ -501,6 +515,19 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
       },
       cliOptions
     );
+  }
+
+  if (mode === 'provider') {
+    // The provider and such a server both give Hermes the memory. One that is off does not.
+    const staying = Object.entries(servers).filter(
+      ([name, entry]) => !doubled.includes(name) && !isHermesServerOff(entry)
+    );
+    warnAboutOtherLocalEntries(Object.fromEntries(staying), {
+      configPath: paths.configPath,
+      name: HERMES_MCP_SERVER_NAME,
+      dryRun: cliOptions.dryRun,
+      isOwn: () => false,
+    });
   }
 
   if (!remote && !kept) {

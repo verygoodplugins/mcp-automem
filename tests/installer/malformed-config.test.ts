@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyOpenClawSetup, runOpenClawSetup } from '../../src/cli/openclaw.js';
 import { snapshot } from '../helpers/file-scan.js';
 import { runUninstall } from '../../src/cli/uninstall.js';
@@ -109,6 +109,23 @@ it('openclaw keeps what a file with comments and trailing commas holds', async (
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toHaveProperty('skills.entries.automem');
 });
 
+// What looks like a trailing comma or a comment inside a text is part of the text.
+const TEXT = 'keep, ] and , } // "all" /* of */ it,';
+it.each([
+  ['plain JSON', JSON.stringify({ note: TEXT, list: [TEXT] })],
+  [
+    'comments and trailing commas',
+    `{ // mine\n"note": ${JSON.stringify(TEXT)}, "list": [${JSON.stringify(TEXT)}, // last\n /* , */ ], }`,
+  ],
+])('openclaw changes no text in a file with %s', async (_form, content) => {
+  const written = [OPENCLAW, MCPORTER].map((name) => path.join(home, ...name));
+  fs.mkdirSync(path.dirname(written[1]), { recursive: true });
+  for (const file of written) fs.writeFileSync(file, content);
+  await applyOpenClawSetup({ mode: 'mcp', scope: 'workspace', endpoint: 'https://api.example' });
+  for (const file of written)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ note: TEXT, list: [TEXT] });
+});
+
 it.each(['plugin', 'mcp', 'skill'] as const)(
   'openclaw --mode %s refuses an --endpoint that is no URL before it writes',
   async (mode) => {
@@ -126,6 +143,44 @@ it.each(['plugin', 'mcp', 'skill'] as const)(
     expect(printed()).not.toContain(endpoint);
   }
 );
+
+describe.each([
+  ['https://user:fake-pw@host.example/api/?token=fake-1#fake-2', 'https://host.example/api'],
+  ['http://host.example/', 'http://host.example/'],
+])('openclaw with the --endpoint %s', (endpoint, shown) => {
+  it.each(['plugin', 'mcp', 'skill'] as const)('prints only its address: %s', async (mode) => {
+    const file = path.join(home, ...OPENCLAW);
+    fs.mkdirSync(path.join(home, '.openclaw', 'workspace'), { recursive: true });
+    // The entries of the other modes, which a run switches off and shows too.
+    const env = { AUTOMEM_API_URL: endpoint, AUTOMEM_ENDPOINT: endpoint };
+    const automem = { config: { endpoint }, env };
+    const entries = { automem };
+    fs.writeFileSync(file, JSON.stringify({ plugins: { entries }, skills: { entries } }));
+    const setup = { mode, scope: 'workspace', endpoint } as const;
+    await applyOpenClawSetup({ ...setup, dryRun: true });
+    expect(printed()).toContain(`Endpoint: ${shown}\n`);
+    expect(printed()).toContain(`"endpoint": "${shown}"`);
+    expect(printed()).toContain(`"AUTOMEM_API_URL": "${shown}"`);
+    expect(printed()).not.toContain('fake-');
+
+    if (mode !== 'plugin') {
+      await applyOpenClawSetup(setup);
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8')).skills.entries.automem.env;
+      expect(saved.AUTOMEM_API_URL).toBe(endpoint);
+      expect(printed()).not.toContain('fake-');
+    }
+
+    vi.mocked(console.error).mockClear();
+    fs.writeFileSync(file, MALFORMED);
+    vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    const args = ['--mode', mode, '--endpoint', endpoint];
+    await expect(runOpenClawSetup(args)).rejects.toThrow('exit');
+    expect(vi.mocked(console.error).mock.calls.join()).toContain(`": "${shown}"`);
+    expect(printed()).not.toContain('fake-');
+  });
+});
 
 it.each([
   ['https://user:fake-token@host.example/a.tgz?token=fake-1#fake-2', 'https://host.example/a.tgz'],
