@@ -6,13 +6,20 @@ import { parse as parseYaml, parseDocument } from 'yaml';
 import {
   AUTOMEM_API_KEY_NAMES,
   backupPath,
+  copyConfigBackup,
+  findDoubledAutoMemServers,
+  hasInstallerShape,
   isAutoMemServerEntry,
   log,
   readApiKeyFrom,
   readEndpointFrom,
   sameEndpoint,
+  sameMcpUrl,
 } from './host-toolkit.js';
+import type { RemoteConnection } from './connection.js';
+import { type OwnedEntry, unusableRecordAdvice } from './ownership.js';
 import { automemNpxArgs } from './templates.js';
+import { InstallError } from './install-error.js';
 
 export interface HermesPaths {
   home: string;
@@ -20,10 +27,7 @@ export interface HermesPaths {
   agentsPath: string;
 }
 
-export interface AutoMemServerEntry {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
+interface AutoMemServerLimits {
   tools: {
     include: string[];
     resources: boolean;
@@ -34,10 +38,36 @@ export interface AutoMemServerEntry {
   };
 }
 
+export interface AutoMemServerEntry extends AutoMemServerLimits {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+export interface RemoteAutoMemServerEntry extends AutoMemServerLimits {
+  url: string;
+  auth?: 'oauth';
+  headers?: Record<string, string>;
+}
+
+/**
+ * What one run has changed. A file is backed up only before the first change that the run
+ * makes to it: a later backup would hold what the run itself has written, maybe a new key.
+ */
+export interface HermesRun {
+  envChanged?: boolean;
+  configChanged?: boolean;
+  /** The backup of config.yaml, once there is one. */
+  configBackup?: string;
+}
+
 export interface UpsertOptions {
+  run?: HermesRun;
   dryRun?: boolean;
   quiet?: boolean;
   onlyIfAutoMem?: boolean;
+  /** The installer's record of its remote entry, read before anything was written. */
+  owned?: OwnedEntry;
 }
 
 export type UpsertMethod = 'yaml' | 'dry-run';
@@ -48,29 +78,45 @@ export interface UpsertResult {
 }
 
 /**
- * Parse a Hermes config document, turning malformed user YAML into an
- * actionable, file-scoped error instead of a corrupted round-trip. `yaml`'s
- * `parseDocument` does not throw — it collects problems in `doc.errors` — so we
- * surface those (and any thrown error, defensively) with a fix-and-re-run hint.
+ * Parse a Hermes config document. Malformed YAML becomes an error that names the file and
+ * the line and nothing else: the parser's own text repeats lines of the file, which can
+ * hold a key. `parseDocument` collects most problems in `doc.errors` and finds a few, such
+ * as an unknown alias, only when the document is read, so both are checked here.
  */
 function parseHermesDocument(raw: string, configPath: string) {
-  let doc;
+  let line: number | undefined;
   try {
-    doc = parseDocument(raw);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Failed to parse Hermes config at ${configPath}: ${reason}. Fix the YAML syntax and re-run.`,
-      { cause: error }
-    );
+    const doc = parseDocument(raw);
+    line = doc.errors[0]?.linePos?.[0].line;
+    if (doc.errors.length === 0) {
+      doc.toJS();
+      return doc;
+    }
+  } catch {
+    // Reported below, without the parser's text.
   }
-  if (doc.errors.length > 0) {
-    const reason = doc.errors.map((err) => err.message).join('; ');
-    throw new Error(
-      `Failed to parse Hermes config at ${configPath}: ${reason}. Fix the YAML syntax and re-run.`
-    );
+  const at = line === undefined ? '' : ` (line ${line})`;
+  throw new InstallError(
+    `Failed to parse Hermes config at ${configPath}${at}. Fix the YAML syntax and re-run.`
+  );
+}
+
+/** Write config.yaml. Returns the backup that it made first, if this run needed one. */
+function saveHermesConfig(
+  configPath: string,
+  content: string,
+  run: HermesRun = {}
+): string | undefined {
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const backup =
+    fs.existsSync(configPath) && !run.configChanged ? backupPath(configPath) : undefined;
+  if (backup) {
+    copyConfigBackup(configPath, backup, true);
+    run.configBackup = backup;
   }
-  return doc;
+  fs.writeFileSync(configPath, content, 'utf8');
+  run.configChanged = true;
+  return backup;
 }
 
 export function resolveHermesPaths(opts: { dir?: string } = {}): HermesPaths {
@@ -79,6 +125,42 @@ export function resolveHermesPaths(opts: { dir?: string } = {}): HermesPaths {
     home,
     configPath: path.join(home, 'config.yaml'),
     agentsPath: path.join(home, 'AGENTS.md'),
+  };
+}
+
+/** The same on every connection. `delete_memory` is left out on purpose. */
+function automemServerLimits(): AutoMemServerLimits {
+  return {
+    tools: {
+      include: [
+        'recall_memory',
+        'store_memory',
+        'associate_memories',
+        'update_memory',
+        'check_database_health',
+      ],
+      resources: false,
+      prompts: false,
+    },
+    sampling: {
+      enabled: false,
+    },
+  };
+}
+
+/** The dotenv name that holds the MCP bridge token. Never the REST key's name. */
+export const HERMES_BRIDGE_TOKEN_NAME = 'AUTOMEM_MCP_TOKEN';
+
+/** An entry for the MCP bridge. Hermes fills the header from its `.env`. */
+export function buildRemoteAutoMemServerEntry(
+  connection: RemoteConnection
+): RemoteAutoMemServerEntry {
+  return {
+    url: connection.mcpUrl,
+    ...(connection.auth === 'oauth'
+      ? { auth: 'oauth' as const }
+      : { headers: { 'X-API-Key': `\${${HERMES_BRIDGE_TOKEN_NAME}}` } }),
+    ...automemServerLimits(),
   };
 }
 
@@ -98,20 +180,7 @@ export function buildAutoMemServerEntry(endpoint: string, apiKey?: string): Auto
     command: 'npx',
     args: automemNpxArgs(),
     env,
-    tools: {
-      include: [
-        'recall_memory',
-        'store_memory',
-        'associate_memories',
-        'update_memory',
-        'check_database_health',
-      ],
-      resources: false,
-      prompts: false,
-    },
-    sampling: {
-      enabled: false,
-    },
+    ...automemServerLimits(),
   };
 }
 
@@ -225,17 +294,150 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-const isAutoMemMcpEntry = isAutoMemServerEntry;
+/** The servers in the config. Fails on YAML that cannot be edited. */
+export function readHermesServers(configPath: string): Record<string, unknown> {
+  if (!fs.existsSync(configPath)) return {};
+  const config: unknown = parseHermesDocument(
+    fs.readFileSync(configPath, 'utf8'),
+    configPath
+  ).toJS();
+  return isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
+}
+
+/** The memory provider that Hermes is set to. */
+export function readHermesMemoryProvider(configPath: string): unknown {
+  if (!fs.existsSync(configPath)) return undefined;
+  const text = fs.readFileSync(configPath, 'utf8');
+  return parseHermesDocument(text, configPath).getIn(['memory', 'provider']);
+}
+
+/** Whether the config has an `automem` entry that is not ours, so that uninstall leaves it. */
+export function hasForeignHermesServer(configPath: string, owned?: OwnedEntry): boolean {
+  const entry = readHermesServers(configPath).automem;
+  return (
+    entry !== undefined &&
+    entry !== null &&
+    !isAutoMemServerEntry(entry, { name: 'automem', owned })
+  );
+}
+
+/**
+ * Whether Hermes does not start this server. It reads `enabled` only, also in these words.
+ * A `0` without quotes is none of them: `hermes mcp list` calls that server disabled, but
+ * the agent starts it.
+ */
+export function isHermesServerOff(entry: unknown): boolean {
+  if (!isRecord(entry)) return false;
+  const { enabled } = entry;
+  return (
+    enabled === false || (typeof enabled === 'string' && /^\s*(false|no|off|0)\s*$/i.test(enabled))
+  );
+}
+
+/** Whether the installer provably wrote this entry for a local server, under any name. */
+export const isOwnLocalHermesServer = (name: string, entry: unknown): boolean =>
+  // Setup used to write under this name, in forms that changed over time.
+  (name === 'memory' && isAutoMemServerEntry(entry)) ||
+  ['key', undefined].some((key) => hasInstallerShape(entry, buildAutoMemServerEntry('url', key)));
+
+/**
+ * The names of the installer's own AutoMem servers beside `automem`, which have to go.
+ * Refuses one that someone else wrote.
+ */
+export function findDoubledHermesServers(
+  configPath: string,
+  opts: { owned?: OwnedEntry; url?: string }
+): string[] {
+  return findDoubledAutoMemServers(readHermesServers(configPath), {
+    configPath,
+    name: 'automem',
+    owned: opts.owned,
+    mcpUrl: opts.url,
+    isOwn: isOwnLocalHermesServer,
+    isOff: (_name, entry) => isHermesServerOff(entry),
+  });
+}
+
+/** The dotenv library of Hermes replaces this in every value, with or without quotes. */
+const EXPANDED_IN_ENV = /\$\{[^}]*\}/;
+
+/**
+ * Whether header mode writes the token line to Hermes' `.env`: false when the line is
+ * there already. Every server in the config can use that one name, so this refuses a run
+ * that would change someone else's line, or send the token to another server.
+ */
+export function planHermesTokenLine(
+  paths: HermesPaths,
+  opts: {
+    owned?: OwnedEntry;
+    /** Undefined in a preview, which does not read it. */
+    token?: string;
+    /** Names of the servers that this run replaces or removes. */
+    replaced: readonly string[];
+  }
+): boolean {
+  const { token } = opts;
+  const name = HERMES_BRIDGE_TOKEN_NAME;
+  if (token && EXPANDED_IN_ENV.test(token)) {
+    throw new InstallError(
+      `Refusing to save the token of the MCP bridge for Hermes: it contains \${...}, which Hermes replaces when it reads its .env file. Use another token, or connect with --auth oauth.`
+    );
+  }
+  const envPath = path.join(paths.home, '.env');
+  const current = fs.existsSync(envPath)
+    ? parseDotenv(fs.readFileSync(envPath, 'utf8'))[name]
+    : undefined;
+  const ours = opts.owned?.env === name;
+  if (current && !ours) {
+    // A preview cannot compare the values, so it cannot say that the run will stop.
+    if (token === undefined || current === token) return false;
+    throw new InstallError(
+      `Refusing to change ${name} in ${envPath}: the installer did not write that line, and it holds another value. ` +
+        'Another program may need it. Rename or remove the line, or connect with --auth oauth, then re-run.'
+    );
+  }
+  if (current && current === token) return true;
+  const user = Object.entries(readHermesServers(paths.configPath)).find(
+    ([server, entry]) => !opts.replaced.includes(server) && JSON.stringify(entry)?.includes(name)
+  );
+  if (user) {
+    throw new InstallError(
+      `Refusing to set ${name} in ${envPath}: the MCP server "${user[0]}" in ${paths.configPath} uses that name, and would be sent the token of this MCP bridge. ` +
+        'Give that server another variable, or connect with --auth oauth, then re-run.'
+    );
+  }
+  return true;
+}
+
+/**
+ * Refuse an entry under `name` that is neither ours nor, for a remote setup, already
+ * set to the same bridge. Also fails on YAML that cannot be edited.
+ */
+export function assertReplaceableMcpServer(
+  configPath: string,
+  name: string,
+  opts: { owned?: OwnedEntry; url?: string }
+): void {
+  const entry = readHermesServers(configPath)[name];
+  if (entry === undefined || entry === null) return;
+  if (opts.url !== undefined && isRecord(entry) && sameMcpUrl(entry.url, opts.url)) return;
+  if (isAutoMemServerEntry(entry, { name, owned: opts.owned })) return;
+  throw new InstallError(
+    `Refusing to overwrite mcp_servers.${name} in ${configPath}: it points at a server that is not AutoMem. ` +
+      (unusableRecordAdvice(path.dirname(configPath), name) ??
+        'Rename or remove that entry, then re-run.')
+  );
+}
 
 /**
  * Merge an MCP server entry into ~/.hermes/config.yaml under `mcp_servers.<name>`,
  * preserving comments and any other servers present. Returns true if the file
  * actually changed on disk.
  */
-function upsertViaYaml(
+export function upsertViaYaml(
   configPath: string,
   name: string,
-  entry: AutoMemServerEntry,
+  entry: AutoMemServerEntry | RemoteAutoMemServerEntry,
   opts: UpsertOptions
 ): boolean {
   const existed = fs.existsSync(configPath);
@@ -275,13 +477,8 @@ function upsertViaYaml(
     return false;
   }
 
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  if (existed) {
-    const backup = backupPath(configPath);
-    fs.copyFileSync(configPath, backup);
-    log(`📦 Backup created: ${backup}`, opts.quiet);
-  }
-  fs.writeFileSync(configPath, serialized, 'utf8');
+  const backup = saveHermesConfig(configPath, serialized, opts.run);
+  if (backup) log(`📦 Backup created: ${backup}`, opts.quiet);
   log(`✅ ${existed ? 'Updated' : 'Created'}: ${path.basename(configPath)}`, opts.quiet);
   return true;
 }
@@ -297,7 +494,7 @@ function upsertViaYaml(
 export async function upsertMcpServer(
   paths: HermesPaths,
   name: string,
-  entry: AutoMemServerEntry,
+  entry: AutoMemServerEntry | RemoteAutoMemServerEntry,
   opts: UpsertOptions = {}
 ): Promise<UpsertResult> {
   if (opts.dryRun) {
@@ -343,13 +540,8 @@ export function upsertHermesMemoryProvider(
     return false;
   }
 
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  if (existed) {
-    const backup = backupPath(configPath);
-    fs.copyFileSync(configPath, backup);
-    log(`📦 Backup created: ${backup}`, opts.quiet);
-  }
-  fs.writeFileSync(configPath, serialized, 'utf8');
+  const backup = saveHermesConfig(configPath, serialized, opts.run);
+  if (backup) log(`📦 Backup created: ${backup}`, opts.quiet);
   log(`✅ ${existed ? 'Updated' : 'Created'}: ${path.basename(configPath)}`, opts.quiet);
   return true;
 }
@@ -375,7 +567,7 @@ export function removeMcpServerEntry(
     parsed?.mcp_servers && typeof parsed.mcp_servers === 'object'
       ? (parsed.mcp_servers as Record<string, unknown>)[name]
       : undefined;
-  if (opts.onlyIfAutoMem && !isAutoMemMcpEntry(entry)) {
+  if (opts.onlyIfAutoMem && !isAutoMemServerEntry(entry, { name, owned: opts.owned })) {
     return false;
   }
 
@@ -385,11 +577,9 @@ export function removeMcpServerEntry(
   }
 
   doc.deleteIn(['mcp_servers', name]);
-  const backup = backupPath(configPath);
-  fs.copyFileSync(configPath, backup);
-  fs.writeFileSync(configPath, doc.toString({ collectionStyle: 'block' }), 'utf8');
+  const backup = saveHermesConfig(configPath, doc.toString({ collectionStyle: 'block' }), opts.run);
   log(`🗑️  Removed mcp_servers.${name} from ${path.basename(configPath)}`, opts.quiet);
-  log(`   Backup: ${backup}`, opts.quiet);
+  if (backup) log(`   Backup: ${backup}`, opts.quiet);
   return true;
 }
 
@@ -412,10 +602,8 @@ export function removeHermesMemoryProvider(
   }
 
   doc.setIn(['memory', 'provider'], '');
-  const backup = backupPath(configPath);
-  fs.copyFileSync(configPath, backup);
-  fs.writeFileSync(configPath, doc.toString({ collectionStyle: 'block' }), 'utf8');
+  const backup = saveHermesConfig(configPath, doc.toString({ collectionStyle: 'block' }), opts.run);
   log(`🗑️  Cleared memory.provider=${provider} from ${path.basename(configPath)}`, opts.quiet);
-  log(`   Backup: ${backup}`, opts.quiet);
+  if (backup) log(`   Backup: ${backup}`, opts.quiet);
   return true;
 }

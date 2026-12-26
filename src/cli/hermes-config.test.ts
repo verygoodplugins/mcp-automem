@@ -312,6 +312,26 @@ describe('hermes-config', () => {
       );
     });
 
+    it.each([
+      [
+        'a syntax error',
+        'env:\n  TOKEN: "fake-other-token\n  url: x\n',
+        /\(line \d+\)\. Fix the YAML/,
+      ],
+      ['an unknown alias', 'env:\n  TOKEN: *fake-other-token\n', /config\.yaml\. Fix the YAML/],
+    ])('names the file, never its text, for %s', (_case, content, expected) => {
+      const configPath = path.join(tmpDir, 'config.yaml');
+      fs.writeFileSync(configPath, content);
+      let failure: Error | undefined;
+      try {
+        removeMcpServerEntry(configPath, 'automem', { quiet: true });
+      } catch (error) {
+        failure = error as Error;
+      }
+      expect(failure?.message).toMatch(expected);
+      expect(`${failure?.message}${String(failure?.cause)}`).not.toMatch(/fake-other-token|TOKEN/);
+    });
+
     it('removeMcpServerEntry throws on malformed YAML instead of corrupting it', () => {
       const configPath = path.join(tmpDir, 'config.yaml');
       fs.writeFileSync(configPath, MALFORMED);
