@@ -3,9 +3,27 @@ import { parse as parseDotenv } from 'dotenv';
 import os from 'os';
 import path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
-import { AGENT_CLIENTS, DEFAULT_AGENT_CLIENTS, type AgentClient } from './clients.js';
+import {
+  AGENT_CLIENTS,
+  CLIENT_LABELS,
+  DEFAULT_AGENT_CLIENTS,
+  type AgentClient,
+} from './clients.js';
 import { applyClaudeCodePluginPermissions, applyClaudeCodeSetup } from './claude-code.js';
 import { applyCodexSetup } from './codex.js';
+import {
+  CLAUDE_CODE_PLUGIN_REF,
+  CLAUDE_QUICK,
+  CLAUDE_SLOW,
+  ensureClaudeMarketplace,
+  isAlreadyPresent,
+  listClaudePlugins,
+  readClaudePluginOptions,
+  updateClaudeMarketplace,
+} from './claude-plugin.js';
+import { InstallError } from './install-error.js';
+import type { PluginCommandRunner } from './connection.js';
+import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { resolveCodexPaths } from './codex-config.js';
 import { applyCursorSetup } from './cursor.js';
 import {
@@ -22,7 +40,6 @@ import { applyHermesSetup, type HermesInstallMode } from './hermes.js';
 import { applyGrokSetup } from './grok.js';
 import { applyOpenClawSetup } from './openclaw.js';
 import { resolveGrokPaths } from './grok-config.js';
-import { InstallError } from './install-error.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import {
   DEFAULT_AUTOMEM_API_URL,
@@ -84,7 +101,15 @@ import {
 } from './local-docker.js';
 // Re-exported so existing importers (and install.test.ts) keep a stable path.
 export { formatEnvValue } from './host-toolkit.js';
+export type { PluginCommandResult, PluginCommandRunner } from './connection.js';
+export { defaultPluginCommand } from './plugin-command.js';
 export { InstallError } from './install-error.js';
+export {
+  CLAUDE_CODE_MARKETPLACE_NAME,
+  CLAUDE_CODE_MARKETPLACE_SOURCE,
+  CLAUDE_CODE_PLUGIN_REF,
+  claudePluginMarketplaceAddArgs,
+} from './claude-plugin.js';
 import { playInstallerSplash, shouldUseInstallerAnimation } from './install-ui.js';
 import { makeTheme } from './ui/theme.js';
 import { keyValueRows, type TableRow } from './ui/table.js';
@@ -134,17 +159,6 @@ export const CLAUDE_CODE_PLUGIN_API_KEY_HINT =
 export const CLAUDE_CODE_PLUGIN_PERMISSIONS_HINT =
   'Claude Code: could not update ~/.claude/settings.json, so AutoMem tools will ask for permission. Fix that file and re-run the installer, or add the five allow rules listed in INSTALLATION.md by hand.';
 
-// Identity for the `claude plugin …` CLI path (the supported, non-interactive way to
-// add the marketplace + install the plugin, distinct from the in-TUI slash commands).
-export const CLAUDE_CODE_MARKETPLACE_SOURCE = 'verygoodplugins/mcp-automem';
-// The name Claude Code gives the marketplace once added (`claude plugin marketplace list`).
-export const CLAUDE_CODE_MARKETPLACE_NAME = 'verygoodplugins-mcp-automem';
-export const CLAUDE_CODE_PLUGIN_REF = 'automem@verygoodplugins-mcp-automem';
-
-export function claudePluginMarketplaceAddArgs(): string[] {
-  return ['plugin', 'marketplace', 'add', CLAUDE_CODE_MARKETPLACE_SOURCE];
-}
-
 // `--config api_url=…` matches the plugin.json userConfig key. The API key never
 // goes in argv, where process inspectors can see it: it is saved afterwards
 // through `claude plugin configure --values-stdin` (see installClaudeCodePlugin).
@@ -175,13 +189,6 @@ export function claudePluginOptionsInput(params: { endpoint: string; apiKey?: st
   return `${JSON.stringify(values)}\n`;
 }
 
-export type PluginCommandResult = { code: number; stdout: string; stderr: string };
-export type PluginCommandRunner = (
-  command: string,
-  args: string[],
-  options?: { input?: string; timeoutMs?: number }
-) => PluginCommandResult;
-
 export type ClaudeCodePluginKeyState =
   /** Key saved, and the installed plugin passes it to the memory server. */
   | 'delivered'
@@ -194,27 +201,6 @@ export type ClaudeCodePluginKeyState =
   /** The installed plugin does not pass its options to the memory server. */
   | 'plugin-outdated';
 export type ClaudeCodePluginInstallResult = { keyState: ClaudeCodePluginKeyState };
-
-// Quick reads and saves vs. calls that may clone or download the plugin.
-const PLUGIN_QUICK_TIMEOUT_MS = 30_000;
-const PLUGIN_SLOW_TIMEOUT_MS = 180_000;
-
-// A re-run that re-adds the marketplace or re-installs the plugin may exit non-zero
-// just because it's already there — tolerate that rather than falling back to the
-// manual commands every time.
-function isAlreadyPresent(result: PluginCommandResult): boolean {
-  return /already (installed|added|exists|registered|enabled)/i.test(
-    `${result.stdout}\n${result.stderr}`
-  );
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
 
 function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -233,30 +219,13 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-// `claude plugin configure <ref> --json` lists option names under `configured`.
-// Sensitive values are never printed, so the name is all there is to check.
-function readKeySaved(result: PluginCommandResult): boolean {
-  if (result.code !== 0) return false;
-  const parsed = parseJson(result.stdout);
-  return (
-    isRecord(parsed) && Array.isArray(parsed.configured) && parsed.configured.includes('api_key')
-  );
-}
-
 // `claude plugin list --json` prints the installed copy's mcpServers as written.
 // A copy whose memory server has the CLAUDE_PLUGIN_OPTION_API_KEY env mapping
 // passes the saved options to it; an older copy does not.
-function readPluginPassesOptions(result: PluginCommandResult): boolean {
-  if (result.code !== 0) return false;
-  const parsed = parseJson(result.stdout);
-  if (!Array.isArray(parsed)) return false;
-  const entry = parsed.find(
-    (item): item is Record<string, unknown> => isRecord(item) && item.id === CLAUDE_CODE_PLUGIN_REF
-  );
-  if (!entry || !isRecord(entry.mcpServers)) return false;
-  const memory = entry.mcpServers.memory;
-  if (!isRecord(memory) || !isRecord(memory.env)) return false;
-  return Object.prototype.hasOwnProperty.call(memory.env, 'CLAUDE_PLUGIN_OPTION_API_KEY');
+function passesOptions(runCommand: PluginCommandRunner): boolean {
+  const plugin = listClaudePlugins(runCommand)?.find(({ id }) => id === CLAUDE_CODE_PLUGIN_REF);
+  const env = plugin?.memory?.env;
+  return isRecord(env) && Object.prototype.hasOwnProperty.call(env, 'CLAUDE_PLUGIN_OPTION_API_KEY');
 }
 
 // Drive `claude plugin …` to add the marketplace, install the plugin, save its
@@ -277,24 +246,10 @@ export async function installClaudeCodePlugin(params: {
   if (params.dryRun) return { keyState: 'not-needed' };
   const { runCommand, endpoint } = params;
   const apiKey = params.apiKey || undefined;
-  const quick = { timeoutMs: PLUGIN_QUICK_TIMEOUT_MS };
-  const slow = { timeoutMs: PLUGIN_SLOW_TIMEOUT_MS };
 
-  const marketplaces = runCommand('claude', ['plugin', 'marketplace', 'list'], quick);
-  const hasMarketplace =
-    marketplaces.stdout.includes(CLAUDE_CODE_MARKETPLACE_SOURCE) ||
-    /verygoodplugins[-/]mcp-automem/.test(marketplaces.stdout);
-  if (!hasMarketplace) {
-    const added = runCommand('claude', claudePluginMarketplaceAddArgs(), slow);
-    if (added.code !== 0 && !isAlreadyPresent(added)) {
-      throw new InstallError(
-        "Couldn't add the AutoMem marketplace via `claude plugin marketplace add`.",
-        'Run the two /plugin commands inside Claude Code instead (shown below).'
-      );
-    }
-  }
+  ensureClaudeMarketplace(runCommand);
 
-  const installed = runCommand('claude', claudePluginInstallArgs({ endpoint }), slow);
+  const installed = runCommand('claude', claudePluginInstallArgs({ endpoint }), CLAUDE_SLOW);
   if (installed.code !== 0 && !isAlreadyPresent(installed)) {
     throw new InstallError(
       "Couldn't install the Claude Code plugin via `claude plugin install`.",
@@ -311,30 +266,28 @@ export async function installClaudeCodePlugin(params: {
   let saved = false;
   if (valuesOk) {
     const save = runCommand('claude', claudePluginConfigureArgs(), {
-      ...quick,
+      ...CLAUDE_QUICK,
       input: claudePluginOptionsInput({ endpoint, apiKey }),
     });
     saved = save.code === 0;
   }
 
   // Read back whether Claude Code holds a key, whatever the save reported.
-  const keySaved = readKeySaved(
-    runCommand('claude', ['plugin', 'configure', CLAUDE_CODE_PLUGIN_REF, '--json'], quick)
-  );
+  const keySaved =
+    readClaudePluginOptions(CLAUDE_CODE_PLUGIN_REF, runCommand)?.configured.includes('api_key') ??
+    false;
   if (apiKey && (!saved || !keySaved)) return { keyState: 'not-saved' };
 
   // The installed copy must pass the options to the memory server whenever
   // there is a key or the endpoint differs from the server's own default.
   const optionsNeeded = Boolean(apiKey) || !sameAutoMemEndpoint(endpoint, DEFAULT_AUTOMEM_API_URL);
   if (optionsNeeded) {
-    const listPlugins = () =>
-      readPluginPassesOptions(runCommand('claude', ['plugin', 'list', '--json'], quick));
-    if (!listPlugins()) {
+    if (!passesOptions(runCommand)) {
       // Refresh the marketplace first so `plugin update` can see a newer
       // version; its result does not matter, the second list decides.
-      runCommand('claude', ['plugin', 'marketplace', 'update', CLAUDE_CODE_MARKETPLACE_NAME], slow);
-      runCommand('claude', ['plugin', 'update', CLAUDE_CODE_PLUGIN_REF], slow);
-      if (!listPlugins()) return { keyState: 'plugin-outdated' };
+      updateClaudeMarketplace(runCommand);
+      runCommand('claude', ['plugin', 'update', CLAUDE_CODE_PLUGIN_REF], CLAUDE_SLOW);
+      if (!passesOptions(runCommand)) return { keyState: 'plugin-outdated' };
     }
   }
 
@@ -1358,10 +1311,14 @@ function defaultCommandExists(command: string): boolean {
     // resolve without a shell, so probing 'npm' directly always throws and the
     // prerequisite check reports it missing. The command list is fixed (node, npm,
     // docker, git — never user input), so enabling the shell on win32 is safe.
-    execFileSync(command, ['--version'], {
-      stdio: 'ignore',
-      shell: process.platform === 'win32',
-    });
+    const probe = (options: { cwd?: string; env?: NodeJS.ProcessEnv }) =>
+      execFileSync(command, ['--version'], {
+        ...options,
+        stdio: 'ignore',
+        shell: process.platform === 'win32',
+      });
+    if (command === 'claude') withHostCommandOptions(probe);
+    else probe({});
     return true;
   } catch {
     return false;
@@ -2644,30 +2601,6 @@ function defaultRunCommand(
   });
 }
 
-// Capturing runner for the `claude plugin …` calls: needs the exit code + output
-// (not inherited stdio) so installClaudeCodePlugin can read marketplace/plugin state
-// and tolerate "already installed". spawnSync (never execFileSync, whose errors
-// carry the output) without a shell. It never throws: a timeout, a spawn error, or
-// a child that exits without reading its stdin is exit code 1 with empty output.
-export function defaultPluginCommand(
-  command: string,
-  args: string[],
-  options: { input?: string; timeoutMs?: number } = {}
-): PluginCommandResult {
-  const failed = { code: 1, stdout: '', stderr: '' };
-  try {
-    const result = spawnSync(command, args, {
-      encoding: 'utf8',
-      ...(options.input !== undefined ? { input: options.input } : {}),
-      ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
-    });
-    if (result.error || typeof result.status !== 'number') return failed;
-    return { code: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  } catch {
-    return failed;
-  }
-}
-
 export function updateExistingLocalServer(params: {
   server: Extract<LocalDockerPlan, { mode: 'reuse' }>;
   runCommand?: CommandRunner;
@@ -2841,20 +2774,7 @@ function clientOffer(
 }
 
 function clientLabel(client: AgentClient): string {
-  switch (client) {
-    case 'codex':
-      return 'Codex';
-    case 'claude-code':
-      return 'Claude Code';
-    case 'cursor':
-      return 'Cursor';
-    case 'openclaw':
-      return 'OpenClaw';
-    case 'hermes':
-      return 'Hermes';
-    case 'grok':
-      return 'Grok Build';
-  }
+  return CLIENT_LABELS[client];
 }
 
 // One actionable line per agent that failed to apply, so a partial install ends
