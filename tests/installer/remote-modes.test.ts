@@ -598,6 +598,68 @@ it(
   TIMEOUT
 );
 
+it.each(['plugin', 'settings'])(
+  'names a server of a project for the bridge that it leaves (%s)',
+  async (mode) => {
+    withFakeClaude();
+    const project = at('project');
+    fs.mkdirSync(project);
+    const claude = ['--clients', 'claude-code', '--claude-code-mode'];
+    const mcpUrl = await startBridge();
+    const toBridge = ['--mcp-url', mcpUrl, ...claude, mode];
+    // As `claude mcp add` files it without a scope, with a token that the user put in.
+    const headers = { 'X-API-Key': 'fake-user-token' };
+    const mine = { type: 'http', url: mcpUrl, headers };
+    const other = { type: 'http', url: 'https://other.example/mcp' };
+    const projects = {
+      [project]: { mcpServers: { mine, other } },
+      [at('gone')]: { mcpServers: { mine } },
+    };
+    const connect = async () => {
+      expect(await install(toBridge)).toMatchObject({ code: 0 });
+      const config = fs.existsSync(at('.claude.json')) ? JSON.parse(read('.claude.json')) : {};
+      fs.writeFileSync(at('.claude.json'), JSON.stringify({ ...config, projects }));
+    };
+    const step = `the project ${project} has an AutoMem server of its own, "mine", so every memory tool can appear twice there. In that folder, run claude mcp remove mine --scope local`;
+    const steps = (output: string) => output.replace(/[│\s]+/g, ' ').split(step).length - 1;
+
+    const local = ['--endpoint', await startApi(), ...claude];
+    for (const [to, cwd] of [
+      ['plugin', root],
+      ['settings', project],
+    ]) {
+      await connect();
+      const run = await install([...local, to], { AUTOMEM_API_KEY: REST_KEY }, cwd);
+      expect(run.code).toBe(1);
+      expect(steps(run.output)).toBe(1);
+      expect(run.output).not.toMatch(/fake-user-token|"other"|gone/);
+    }
+
+    await connect();
+    const uninstall = ['uninstall', 'claude-code', '--yes'];
+    const before = snapshot(root);
+    const preview = await automem([...uninstall, '--dry-run', '--quiet']);
+    expect(preview.output).toContain(
+      `"mine" would be left in ${at('.claude.json')} for the project`
+    );
+    const calls = at('.e2e-claude-calls.log');
+    expect(snapshot(root)).toEqual({ ...before, [calls]: snapshot(root)[calls] });
+    const { code, output } = await automem(uninstall);
+    expect(code).toBe(0);
+    expect(output).toMatch(
+      new RegExp(
+        `Warning: .*"mine" was left in .* for the project ${project}\\. .* may (still )?hold a working token`
+      )
+    );
+    expect(output).toContain('An MCP server was left in place');
+    expect(output).not.toMatch(/Uninstall complete|configuration removed|fake-user-token|"other"/);
+    expect(JSON.parse(read('.claude.json')).projects).toEqual(projects);
+    // With the bridge gone there is nothing to compare with.
+    expect(await automem([...uninstall, '--quiet'])).toEqual({ code: 0, output: '' });
+  },
+  TIMEOUT
+);
+
 it(
   'without the claude command, asks first to remove a server that the plugin would double',
   async () => {
@@ -624,11 +686,152 @@ it(
         const text = run.output.replace(/[│\s]+/g, ' ');
         expect(run.code).toBe(flags.length > 0 ? 0 : 1);
         expect(text).toMatch(/already has one, "mine".*Remove that entry, then re-run/);
-        expect(text).toContain('Claude Code stays as it is');
+        expect(text).toContain('Claude Code stays as it is: AutoMem would load twice');
         expect(text).not.toMatch(/\/plugin|by hand/);
         expect(read('.claude.json')).toBe(config);
         expect(read('.claude', 'settings.json')).toBe(settings);
       }
+    }
+  },
+  TIMEOUT
+);
+
+it(
+  'claude-code says when it takes the approval of deletion away, and leaves it beside another server',
+  async () => {
+    withFakeClaude();
+    const claude = ['--clients', 'claude-code', '--claude-code-mode', 'settings'];
+    await install(['--mcp-url', await startBridge(), ...claude]);
+    const approve = () => {
+      const settings = JSON.parse(read('.claude', 'settings.json'));
+      settings.permissions.allow.push(DELETE_RULE);
+      fs.writeFileSync(at('.claude', 'settings.json'), JSON.stringify(settings));
+    };
+    const line = (word: string) =>
+      `${word} the approval of the tool that deletes memories (${DELETE_RULE}) from ${at('.claude', 'settings.json')}, because`;
+    const quiet = ['claude-code', '--quiet'];
+    approve();
+    expect((await automem([...quiet, '--dry-run'])).output).toContain(line('Would remove'));
+    expect(allowRules()).toContain(DELETE_RULE);
+    expect((await automem(quiet)).output).toContain(line('Removed'));
+    expect(allowRules()).not.toContain(DELETE_RULE);
+    // Only when there was one.
+    expect((await automem(quiet)).output).not.toContain('the approval of the tool');
+
+    const uninstalled = await automem(['uninstall', 'claude-code', '--yes']);
+    expect(uninstalled.code).toBe(0);
+    await automem(quiet);
+    const memory = { type: 'http', url: 'https://mine.example/mcp' };
+    fs.writeFileSync(at('.claude.json'), JSON.stringify({ mcpServers: { memory } }));
+    expect((await automem(quiet)).output).not.toContain('the approval of the tool');
+    expect(allowRules()).toContain(DELETE_RULE);
+  },
+  TIMEOUT
+);
+
+it.skipIf(process.getuid?.() === 0).each<[string, string[], string[], () => void]>([
+  [
+    'a damaged settings.json',
+    ['.claude', 'settings.json'],
+    ['claude-code'],
+    () => fs.writeFileSync(at('.claude', 'settings.json'), '{ "env": "fake-key-of-the-user" '),
+  ],
+  [
+    'a read-only settings.json',
+    ['.claude', 'settings.json'],
+    ['claude-code'],
+    () => fs.chmodSync(at('.claude', 'settings.json'), 0o444),
+  ],
+  [
+    'a damaged Claude Desktop config',
+    ['claude_desktop_config.json'],
+    ['claude-code', '--clean-all'],
+    () => {
+      const folders =
+        process.platform === 'darwin'
+          ? ['Library', 'Application Support', 'Claude']
+          : ['.config', 'Claude'];
+      fs.mkdirSync(at(...folders), { recursive: true });
+      const config = '{ "mcpServers": "fake-key-of-the-user" ';
+      fs.writeFileSync(at(...folders, 'claude_desktop_config.json'), config);
+    },
+  ],
+])(
+  'uninstall does not call itself complete with %s',
+  async (_name, file, args, spoil) => {
+    const uninstall = ['uninstall', ...args, '--yes'];
+    for (const flags of [['--quiet'], []]) {
+      await automem(['claude-code']);
+      spoil();
+      const { code, output } = await automem([...uninstall, ...flags]);
+      expect(code).toBe(1);
+      expect(output).toMatch(new RegExp(`Failed to update .*${file.join('/')}`));
+      expect(output.includes('not everything could be removed')).toBe(flags.length === 0);
+      expect(output).not.toMatch(/Uninstall complete|fake-key/);
+    }
+    // The scripts stay while settings.json may still name them.
+    const hook = at('.claude', 'hooks', 'automem-session-start.sh');
+    expect(fs.existsSync(hook)).toBe(!args.includes('--clean-all'));
+  },
+  TIMEOUT
+);
+
+it.each([true, false])(
+  'plugin mode names a remote server "memory" that stays (claude on PATH: %s)',
+  async (found) => {
+    if (found) withFakeClaude();
+    const args = ['--clients', 'claude-code', '--endpoint', await startApi()];
+    const memory = { type: 'http', url: 'https://mine.example/mcp' };
+    const config = JSON.stringify({ mcpServers: { memory } });
+    fs.writeFileSync(at('.claude.json'), config);
+    const { code, output } = await install(args, { AUTOMEM_API_KEY: REST_KEY });
+    expect(code).toBe(0);
+    expect(output.replace(/[│\s]+/g, ' ')).toMatch(
+      /Claude Code: left the remote MCP server "memory" in \S+\.claude\.json/
+    );
+    expect(output.includes('/plugin install')).toBe(!found);
+    expect(read('.claude.json')).toBe(config);
+  },
+  TIMEOUT
+);
+
+it(
+  'plans no Claude Code plugin where the run refuses it',
+  async () => {
+    withFakeClaude();
+    const claude = ['--clients', 'claude-code'];
+    const mcpUrl = await startBridge();
+    const toBridge = ['--mcp-url', mcpUrl, ...claude];
+    const toLocal = ['--endpoint', await startApi(), ...claude];
+    await install(toBridge);
+    // Where Claude Code keeps the address of the plugin's bridge.
+    const settings = JSON.parse(read('.claude', 'settings.json'));
+    settings.pluginConfigs = {
+      'automem-remote@verygoodplugins-mcp-automem': { options: { mcp_url: mcpUrl } },
+    };
+    fs.writeFileSync(at('.claude', 'settings.json'), JSON.stringify(settings));
+    const stdio = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+    const mine = (server: unknown) => JSON.stringify({ mcpServers: { mine: server } });
+    const twice = 'Claude Code stays as it is: AutoMem would load twice';
+    for (const [config, args, reason] of [
+      [mine({ type: 'http', url: mcpUrl }), toLocal, 'already has one, "mine"'],
+      [mine(stdio), toLocal, 'already has one, "mine"'],
+      [mine(stdio), toBridge, 'already has one, "mine"'],
+      ['{"mcpServers": {', toLocal, 'Could not read'],
+    ] as const) {
+      fs.writeFileSync(at('.claude.json'), config);
+      const env = { AUTOMEM_API_KEY: REST_KEY };
+      const plan = await install([...args, '--dry-run'], env);
+      const text = plan.output.replace(/[│\s]+/g, ' ');
+      expect(plan.code).toBe(0);
+      expect(text).toContain('Claude Code stays as it is');
+      expect(text.includes(twice)).toBe(reason !== 'Could not read');
+      expect(text).toContain(reason);
+      expect(text).not.toMatch(/Install the Claude Code plugin|replaces|connection: /);
+      const run = await install([...args], env);
+      expect(run.code).toBe(1);
+      expect(run.output.replace(/[│\s]+/g, ' ')).toContain(reason);
+      expect(read('.claude.json')).toBe(config);
     }
   },
   TIMEOUT
@@ -837,6 +1040,61 @@ it.each<[string, (config: { mcpServers: Record<string, { url: string }> }) => vo
   TIMEOUT
 );
 
+it.skipIf(process.getuid?.() === 0).each<[string, () => void, RegExp]>([
+  [
+    'settings.json is read-only',
+    () => fs.chmodSync(at('.claude', 'settings.json'), 0o444),
+    /approval of the tool that deletes memories .* could not be removed, .* was not connected/,
+  ],
+  [
+    'settings.json is damaged',
+    () => fs.writeFileSync(at('.claude', 'settings.json'), '{ "env": "fake-key-of-the-user" '),
+    /Cannot parse existing settings\.json/,
+  ],
+  [
+    'claude does not add the server',
+    () => {
+      const script = path.join(bin, 'claude');
+      const lines = fs.readFileSync(script, 'utf8').split('\n');
+      lines.splice(1, 0, '[ "$2$4" = "add-json-" ] || [ "$2" != add-json ] || exit 1');
+      fs.writeFileSync(script, lines.join('\n'));
+    },
+    /The earlier one is back in place/,
+  ],
+  [
+    'the server memory is not AutoMem',
+    () => {
+      const memory = { type: 'http', url: 'https://mine.example/mcp' };
+      fs.writeFileSync(at('.claude.json'), JSON.stringify({ mcpServers: { memory } }));
+    },
+    /Refusing to overwrite the MCP server "memory"/,
+  ],
+])(
+  'keeps the local Claude Code setup and connects no bridge when %s',
+  async (_name, spoil, said) => {
+    withFakeClaude();
+    const settings = ['--clients', 'claude-code', '--claude-code-mode', 'settings'];
+    await install(['--endpoint', await startApi(), ...settings], { AUTOMEM_API_KEY: REST_KEY });
+    expect(allowRules()).toContain(DELETE_RULE);
+    const memory = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+    fs.writeFileSync(at('.claude.json'), JSON.stringify({ mcpServers: { memory } }));
+    spoil();
+    const servers = JSON.parse(read('.claude.json'));
+    const before = snapshot(at('.claude'));
+
+    const run = await install(['--mcp-url', await startBridge(), ...settings]);
+    expect(run.code).toBe(1);
+    expect(run.output.replace(/[│\s]+/g, ' ')).toMatch(said);
+    expect(run.output).not.toContain('fake-key');
+    expect(JSON.parse(read('.claude.json'))).toEqual(servers);
+    const after = snapshot(at('.claude'));
+    // A run that got as far as the change keeps its backup.
+    delete after[at('.claude', 'settings.json.bak')];
+    expect(after).toEqual(before);
+  },
+  TIMEOUT
+);
+
 it(
   'does not approve deletion while a project has a remote server named memory',
   async () => {
@@ -847,6 +1105,48 @@ it(
     expect(code).toBe(0);
     expect(output).toContain('because the project /work/app has a remote MCP server');
     expect(allowRules()).not.toContain(DELETE_RULE);
+  },
+  TIMEOUT
+);
+
+it(
+  'does not approve deletion while ~/.claude.json cannot be read, and says so',
+  async () => {
+    withFakeClaude();
+    const settings = ['--clients', 'claude-code', '--claude-code-mode', 'settings'];
+    const toLocal = ['--endpoint', await startApi(), ...settings];
+    const said =
+      /Could not read \S+\.claude\.json, so AutoMem cannot tell .*did not add the approval/;
+    const asks = /Add MCP server|\/plugin install|does not add the local MCP server/;
+    const broken = '{"mcpServers": {"fake-key-of-the-user"';
+    const bridged = async () => install(['--mcp-url', await startBridge(), ...settings]);
+    for (const before of [() => {}, bridged]) {
+      await before();
+      fs.writeFileSync(at('.claude.json'), broken);
+      const { code, output } = await automem(['claude-code']);
+      expect(code).toBe(0);
+      expect(output).toMatch(said);
+      expect(output).not.toMatch(asks);
+      expect(output).toContain('1. Restart Claude Code');
+      expect(output).not.toContain('fake-key');
+      expect(allowRules()).toContain('mcp__memory__recall_memory');
+      expect(allowRules()).not.toContain(DELETE_RULE);
+      fs.rmSync(at('.claude.json'));
+    }
+    fs.writeFileSync(at('.claude.json'), broken);
+    const guided = (await install(toLocal)).output.replace(/[│\s]+/g, ' ');
+    expect(guided).toMatch(said);
+    expect(guided).not.toMatch(asks);
+    expect(allowRules()).not.toContain(DELETE_RULE);
+
+    // A rule that is there stays.
+    fs.rmSync(at('.claude'), { recursive: true });
+    const permissions = { allow: [DELETE_RULE] };
+    seed({ '.claude/settings.json': JSON.stringify({ permissions }) });
+    const quiet = await automem(['claude-code', '--quiet']);
+    expect(quiet.output).toMatch(said);
+    expect(allowRules()).toContain(DELETE_RULE);
+    expect(read('.claude.json')).toBe(broken);
   },
   TIMEOUT
 );

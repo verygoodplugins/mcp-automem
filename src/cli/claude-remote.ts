@@ -27,6 +27,7 @@ import {
 import {
   findDoubledAutoMemServers,
   holdsKey,
+  inlineTokenNote,
   isForMcpBridge,
   isAutoMemServerEntry,
   isRecord,
@@ -428,6 +429,22 @@ const serversOf = (config: unknown): Servers =>
 export const readUserServers = (homeDir: string): Servers => serversOf(readUserConfig(homeDir));
 
 /**
+ * Said by a run that adds the approval of deletion unless that file has a remote server named
+ * `memory`. Undefined when the file can be read, or is not there.
+ */
+export function uncheckedServersNote(homeDir: string): string | undefined {
+  try {
+    readUserConfig(homeDir);
+    return undefined;
+  } catch {
+    return (
+      `Could not read ${claudeUserConfigPath(homeDir)}, so AutoMem cannot tell whether it has a remote MCP server named "${USER_SERVER}". ` +
+      'This run did not add the approval of the tool that deletes memories. Fix that file, then re-run.'
+    );
+  }
+}
+
+/**
  * A project for which Claude Code holds a remote server named `memory` in the user's file, if
  * there is one. The rules in the user settings apply to its tools too.
  */
@@ -439,8 +456,57 @@ export function remoteMemoryProject(homeDir: string): string | undefined {
       return isRecord(entry) && typeof entry.url === 'string';
     })?.[0];
   } catch {
-    return undefined; // Reported by what writes to that file.
+    return undefined; // Said by uncheckedServersNote.
   }
+}
+
+/** A server that Claude Code keeps for one project, in the user's file. */
+export interface ProjectServer {
+  folder: string;
+  name: string;
+  entry: unknown;
+}
+
+/**
+ * The servers of any project for the MCP bridge that is connected now. `claude mcp add` files a
+ * server there unless it is told otherwise. The address goes with the connection, so call this
+ * before a run that removes or changes it. Asks `claude` only when there is something to compare.
+ */
+export function findProjectBridgeServers(
+  homeDir: string,
+  runCommand: PluginCommandRunner
+): ProjectServer[] {
+  let projects: unknown;
+  try {
+    ({ projects } = readUserConfig(homeDir));
+  } catch {
+    return []; // Reported by what reads the user's servers.
+  }
+  const remotes = Object.entries(isRecord(projects) ? projects : {}).flatMap(([folder, project]) =>
+    Object.entries(serversOf(project))
+      .filter(([, entry]) => isRecord(entry) && typeof entry.url === 'string')
+      .map(([name, entry]) => ({ folder, name, entry }))
+  );
+  if (remotes.length === 0) return [];
+  const urls = [
+    readOwnedEntry(claudeFolder(homeDir))?.url,
+    hasRemotePlugin(homeDir) ? savedPluginAddress(homeDir, runCommand) : undefined,
+  ];
+  return remotes.filter(({ entry }) => urls.some((url) => isForMcpBridge(entry, url)));
+}
+
+/** For uninstall: one line for each of them, which stays. */
+export function describeProjectBridgeServers(
+  servers: readonly ProjectServer[],
+  { homeDir, dryRun }: { homeDir: string; dryRun: boolean }
+): string[] {
+  return servers.map(
+    ({ folder, name, entry }) =>
+      `the MCP server "${name}" ${dryRun ? 'would be' : 'was'} left in ${claudeUserConfigPath(homeDir)} for the project ${folder}. ` +
+      'It is for the same MCP bridge, but the installer did not write it. ' +
+      inlineTokenNote(entry) +
+      `If you do not need it, run in that folder  ${removeCommand(name, 'local')}`
+  );
 }
 
 /** Whether an entry gets its token from the installer's private file. */
@@ -776,7 +842,7 @@ export function localServerNote(homeDir: string): string | undefined {
       return undefined;
     }
   } catch {
-    // Then the user has to look at that file in any case.
+    return undefined; // There may be one.
   }
   return `Claude Code: settings mode does not add the local MCP server itself. Add it to ${claudeUserConfigPath(homeDir)}, as shown in INSTALLATION.md under Claude Code, Option B.`;
 }
@@ -791,8 +857,10 @@ export function claudeProjectSteps(params: {
   cwd: string;
   use?: string;
   mcpUrl?: string;
+  /** What findProjectBridgeServers found before the run, for every project. */
+  ofEarlierBridge?: readonly ProjectServer[];
 }): string[] {
-  const { homeDir, cwd, use, mcpUrl } = params;
+  const { homeDir, cwd, use, mcpUrl, ofEarlierBridge = [] } = params;
   const stepsToDo: string[] = [];
   for (const name of ['settings.json', 'settings.local.json']) {
     const file = path.resolve(cwd, '.claude', name);
@@ -824,20 +892,25 @@ export function claudeProjectSteps(params: {
   }
   if (!isRecord(projects)) return stepsToDo;
   const owned = readOwnedEntry(claudeFolder(homeDir));
+  const named = new Set<string>();
   // Claude Code files them under the root of the git checkout, or else the folder itself.
   for (const folder of projectFolders(cwd)) {
     for (const [name, entry] of Object.entries(serversOf(projects[folder]))) {
       const isAutoMem =
         isAutoMemServerEntry(entry) ||
         [mcpUrl, owned?.url].some((url) => isForMcpBridge(entry, url));
-      if (!isAutoMem) continue;
-      stepsToDo.push(
-        `Claude Code: the project ${folder} has an AutoMem server of its own, "${name}", so every memory tool can appear twice there. In that folder, run  ${removeCommand(name, 'local')}`
-      );
+      if (isAutoMem) named.add(projectServerStep(folder, name));
     }
   }
-  return stepsToDo;
+  for (const { folder, name, entry } of ofEarlierBridge) {
+    if (isForMcpBridge(entry, mcpUrl) || !fs.existsSync(folder)) continue;
+    named.add(projectServerStep(folder, name));
+  }
+  return [...stepsToDo, ...named];
 }
+
+const projectServerStep = (folder: string, name: string): string =>
+  `Claude Code: the project ${folder} has an AutoMem server of its own, "${name}", so every memory tool can appear twice there. In that folder, run  ${removeCommand(name, 'local')}`;
 
 function projectFolders(cwd: string): string[] {
   const folders = new Set([cwd]);

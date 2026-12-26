@@ -107,6 +107,20 @@ it.each([header, signIn])(
   }
 );
 
+it('names a server of a project for the bridge that Claude Code leaves', async () => {
+  context.claudeCodeMode = 'settings';
+  const steps = async (url: string) =>
+    (await applyRemoteClient('claude-code', { ...signIn, mcpUrl: url }, context)).stepsToDo.join();
+  await steps(mcpUrl);
+  const app = path.join(homeDir, 'app');
+  fs.mkdirSync(app);
+  const projects = { [app]: { mcpServers: { mine: { type: 'http', url: mcpUrl } } } };
+  fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({ projects }));
+  const named = `the project ${app} has an AutoMem server of its own, "mine"`;
+  expect(await steps(mcpUrl)).not.toContain(named);
+  expect(await steps('https://new.example/mcp')).toContain(named);
+});
+
 it('has nothing for OpenClaw', async () => {
   await expect(applyRemoteClient('openclaw', signIn, context)).rejects.toThrow(/OpenClaw/);
 });
