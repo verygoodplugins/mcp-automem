@@ -912,7 +912,8 @@ it.each([
       fs.writeFileSync(at('.claude', 'settings.json'), JSON.stringify(settings));
       const script = fs.readFileSync(path.join(bin, 'claude'), 'utf8');
       if (fails) {
-        fs.writeFileSync(path.join(bin, 'claude'), script.replace('\n', `\n${uninstallFails}`));
+        const failing = script.replace(/^#!.*$/m, (first) => `${first}\n${uninstallFails}`);
+        fs.writeFileSync(path.join(bin, 'claude'), failing);
       }
       const run = await install([...target, mode], { AUTOMEM_API_KEY: REST_KEY });
       expect(run.code).toBe(fails ? 1 : 0);
