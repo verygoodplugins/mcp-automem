@@ -14,6 +14,12 @@ allowed-tools:
   - mcp__plugin_automem_memory__associate_memories
   - mcp__plugin_automem_memory__update_memory
   - mcp__plugin_automem_memory__check_database_health
+  # Remote plugin `automem-remote`
+  - mcp__plugin_automem-remote_memory__store_memory
+  - mcp__plugin_automem-remote_memory__recall_memory
+  - mcp__plugin_automem-remote_memory__associate_memories
+  - mcp__plugin_automem-remote_memory__update_memory
+  - mcp__plugin_automem-remote_memory__check_database_health
   # User-level `memory` MCP server (CLI/manual installs)
   - mcp__memory__store_memory
   - mcp__memory__recall_memory
