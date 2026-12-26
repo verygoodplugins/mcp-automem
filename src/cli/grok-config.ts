@@ -1,18 +1,30 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
+import { parse as parseToml, stringify as stringifyToml, TomlError } from 'smol-toml';
 import {
   AUTOMEM_API_KEY_NAMES,
   backupPath,
+  copyConfigBackup,
+  escapeRegExp,
+  findDoubledAutoMemServers,
+  hasInstallerShape,
   isAutoMemServerEntry,
   log,
   readApiKeyFrom,
   readEndpointFrom,
+  sameMcpUrl,
+  withUserSettings,
 } from './host-toolkit.js';
+import { type OwnedEntry, unusableRecordAdvice } from './ownership.js';
 import { automemNpxArgs } from './templates.js';
+import { InstallError } from './install-error.js';
 
 export const GROK_MCP_SERVER_NAME = 'memory';
+
+/** Whether Codex or Grok Build does not start this server. Neither reads `disabled`. */
+export const isTomlServerOff = (entry: unknown): boolean =>
+  isRecord(entry) && entry.enabled === false;
 
 export interface GrokPaths {
   home: string;
@@ -28,12 +40,28 @@ export interface GrokAutoMemServerEntry {
   cwd?: string;
 }
 
+/** An entry for the MCP bridge. How a token reaches the header depends on the host. */
+export interface RemoteTomlServerEntry {
+  url: string;
+  enabled: boolean;
+  /** Codex: a command that prints the request headers as JSON. */
+  http_headers_helper?: string;
+  /** Codex: the environment variable that holds the token. */
+  bearer_token_env_var?: string;
+  /** Grok Build: a file that holds the token and nothing else. */
+  bearer_token_file?: string;
+}
+
 export interface UpsertOptions {
   dryRun?: boolean;
   quiet?: boolean;
   onlyIfAutoMem?: boolean;
+  /** The installer's record of its remote entry, read before anything was written. */
+  owned?: OwnedEntry;
   /** The same TOML MCP table format is also used by Codex. */
   host?: 'Grok' | 'Codex';
+  /** What the installer writes for a local server. Without it: the forms for Grok. */
+  localShapes?: unknown[];
   /** Avoid reformatting a user-owned config when a verified splice is impossible. */
   preserveFormatting?: boolean;
 }
@@ -82,6 +110,9 @@ export function buildGrokAutoMemServerEntry(
   };
 }
 
+/** With a key and without one. */
+const GROK_LOCAL_SHAPES = ['key', undefined].map((key) => buildGrokAutoMemServerEntry('url', key));
+
 function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== typeof b) return false;
@@ -112,22 +143,8 @@ function restrictToOwner(filePath: string): void {
   }
 }
 
-function copyConfigBackup(source: string, destination: string, secret: boolean): void {
-  if (!secret) {
-    fs.copyFileSync(source, destination);
-    return;
-  }
-  // Never create a temporarily world-readable copy of a legacy credential.
-  const fd = fs.openSync(destination, 'wx', 0o600);
-  try {
-    fs.writeFileSync(fd, fs.readFileSync(source));
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 /**
- * Whether an mcp_servers entry carries an API key.
+ * Whether an mcp_servers entry carries an API key or a token.
  *
  * Secrecy is a property of the *file*, not of the entry being written, so every path
  * that touches config.toml has to consider both the incoming entry and whatever is
@@ -141,10 +158,36 @@ function entryHasApiKey(entry: unknown): boolean {
   // "no secret" for an entry authenticated with the deprecated AUTOMEM_API_TOKEN
   // alias, so its config and backups were left world-readable with a live token in
   // them.
-  return isRecord(entry.env) && readApiKeyFrom(entry.env) !== undefined;
+  if (isRecord(entry.env) && readApiKeyFrom(entry.env) !== undefined) return true;
+  // A hand-written remote entry can carry a token in the file itself. Ours never does.
+  return (
+    [entry.headers, entry.http_headers].some((it) => isRecord(it) && Object.keys(it).length > 0) ||
+    typeof entry.bearer_token === 'string'
+  );
 }
 
-const isAutoMemMcpEntry = isAutoMemServerEntry;
+/** Whether the entry under our name is ours. `configPath` is the file it is in. */
+const isAutoMemMcpEntry = (entry: unknown, configPath: string, owned?: OwnedEntry): boolean =>
+  isAutoMemServerEntry(entry, { name: GROK_MCP_SERVER_NAME, owned }) ||
+  usesPrivateFile(entry, configPath);
+
+/**
+ * Whether an entry takes its token from the private file that the installer keeps in
+ * `automem/` beside the config. That makes it ours whatever its name and URL are.
+ */
+export function usesPrivateFile(entry: unknown, configPath: string): boolean {
+  if (!isRecord(entry)) return false;
+  const file = (name: string) => path.join(path.dirname(configPath), 'automem', name);
+  return (
+    entry.http_headers_helper === codexHeadersHelper(file('mcp-headers.json')) ||
+    entry.bearer_token_file === path.resolve(file('mcp-token'))
+  );
+}
+
+/** The command that Codex runs to read its request headers from a private file. */
+export function codexHeadersHelper(headersPath: string): string {
+  return `cat '${headersPath.replaceAll("'", "'\\''")}'`;
+}
 
 function parseGrokDocument(
   raw: string,
@@ -159,53 +202,57 @@ function parseGrokDocument(
     }
     return parsed;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Failed to parse ${host} config at ${configPath}: ${reason}. Fix the TOML syntax and re-run.`,
-      { cause: error }
+    // The parser's own text, and so its error as a `cause`, repeats lines of the file,
+    // which can hold a key.
+    const at = error instanceof TomlError ? ` (line ${error.line})` : '';
+    throw new InstallError(
+      `Failed to parse ${host} config at ${configPath}${at}. Fix the TOML syntax and re-run.`
     );
   }
 }
 
-const MEMORY_TABLE_HEADER = new RegExp(`^\\s*\\[mcp_servers\\.${GROK_MCP_SERVER_NAME}\\]\\s*$`);
-const MEMORY_SUBTABLE_HEADER = new RegExp(
-  `^\\s*\\[mcp_servers\\.${GROK_MCP_SERVER_NAME}\\.[^\\]]+\\]\\s*$`
-);
 const ANY_TABLE_HEADER = /^\s*\[/;
 
 /**
- * Byte range of the `[mcp_servers.memory]` table and its sub-tables, as line indices
+ * Byte range of a server's `[mcp_servers.<name>]` table and its sub-tables, as line indices
  * into `lines`. Null when the entry is absent or expressed some other way (inline
  * table, dotted keys) — callers fall back to a whole-document rewrite.
  */
-function locateMemoryTableLines(lines: string[]): { start: number; end: number } | null {
-  const start = lines.findIndex((line) => MEMORY_TABLE_HEADER.test(line));
+function locateServerTableLines(
+  lines: string[],
+  name: string
+): { start: number; end: number } | null {
+  const key = `["']?${escapeRegExp(name)}["']?`;
+  const header = new RegExp(`^\\s*\\[mcp_servers\\.${key}\\]\\s*$`);
+  const subtableHeader = new RegExp(`^\\s*\\[mcp_servers\\.${key}\\.[^\\]]+\\]\\s*$`);
+  const start = lines.findIndex((line) => header.test(line));
   if (start === -1) return null;
 
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i += 1) {
     if (!ANY_TABLE_HEADER.test(lines[i])) continue;
     // `[mcp_servers.memory.env]` and friends belong to the block we are replacing.
-    if (MEMORY_SUBTABLE_HEADER.test(lines[i])) continue;
+    if (subtableHeader.test(lines[i])) continue;
     end = i;
     break;
   }
 
   // Trim trailing blank lines back to the owning block so replacement doesn't
-  // accumulate or swallow the separator before the next table.
-  while (end > start + 1 && lines[end - 1].trim() === '') end -= 1;
+  // accumulate or swallow the separator before the next table. Comments there go with
+  // the next table, and nothing else would notice their loss: they are not data.
+  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) end -= 1;
   return { start, end };
 }
 
 /** Serialize just the AutoMem entry, as its own `[mcp_servers.memory]` table block. */
-function renderMemoryTableBlock(entry: GrokAutoMemServerEntry): string[] {
+function renderMemoryTableBlock(entry: Record<string, unknown>): string[] {
   return stringifyToml({ mcp_servers: { [GROK_MCP_SERVER_NAME]: entry } })
     .replace(/\n+$/, '')
     .split('\n');
 }
 
 /**
- * Rewrite `configPath` by splicing only the AutoMem table, leaving every other byte
+ * Rewrite the config by splicing only one server's table, leaving every other byte
  * of the user's config untouched.
  *
  * Grok configs are hand-maintained and carry things a parse/stringify round-trip
@@ -215,13 +262,14 @@ function renderMemoryTableBlock(entry: GrokAutoMemServerEntry): string[] {
  *
  * Returns null when the splice can't be verified, so the caller can fall back.
  */
-function spliceMemoryTable(
+function spliceServerTable(
   raw: string,
   expected: Record<string, unknown>,
+  name: string,
   next: string[]
 ): string | null {
   const lines = raw.split('\n');
-  const located = locateMemoryTableLines(lines);
+  const located = locateServerTableLines(lines, name);
 
   let spliced: string[];
   if (located) {
@@ -263,13 +311,53 @@ function spliceMemoryTable(
   }
 }
 
+/** Whether the installer provably wrote this entry, under any name. */
+export const isOwnTomlServer = (
+  entry: unknown,
+  configPath: string,
+  opts: Pick<UpsertOptions, 'localShapes'> = {}
+): boolean =>
+  usesPrivateFile(entry, configPath) ||
+  (opts.localShapes ?? GROK_LOCAL_SHAPES).some((shape) => hasInstallerShape(entry, shape));
+
+function findDoubledTomlServers(
+  doc: Record<string, unknown>,
+  configPath: string,
+  opts: Pick<UpsertOptions, 'owned' | 'localShapes'> & { mcpUrl?: string }
+): string[] {
+  return findDoubledAutoMemServers(isRecord(doc.mcp_servers) ? doc.mcp_servers : {}, {
+    configPath,
+    name: GROK_MCP_SERVER_NAME,
+    owned: opts.owned,
+    mcpUrl: opts.mcpUrl,
+    isOff: (name, other) => isTomlServerOff(other) || listDisabledServers(doc).includes(name),
+    isOwn: (_name, other) => isOwnTomlServer(other, configPath, opts),
+  });
+}
+
+/** The installer's own entries that a local setup removes. Their URL and key live on. */
+export function readRemovedTomlServers(
+  configPath: string,
+  opts: Pick<UpsertOptions, 'owned' | 'localShapes' | 'host'>
+): unknown[] {
+  if (!fs.existsSync(configPath)) return [];
+  const doc = parseGrokDocument(fs.readFileSync(configPath, 'utf8'), configPath, opts.host);
+  const servers = isRecord(doc.mcp_servers) ? doc.mcp_servers : {};
+  return findDoubledTomlServers(doc, configPath, opts).map((name) =>
+    // In the one form that every reader knows.
+    listDisabledServers(doc).includes(name)
+      ? { ...(servers[name] as object), enabled: false }
+      : servers[name]
+  );
+}
+
 /**
  * Merge AutoMem into ~/.grok/config.toml under `mcp_servers.memory`, preserving
- * unrelated servers and top-level keys. Returns whether the file changed.
+ * unrelated servers, top-level keys, and what the user added to the entry itself. Returns whether the file changed.
  */
 export function upsertGrokMemoryServer(
   configPath: string,
-  entry: GrokAutoMemServerEntry,
+  installerEntry: GrokAutoMemServerEntry | RemoteTomlServerEntry,
   opts: UpsertOptions = {}
 ): UpsertResult {
   const existed = fs.existsSync(configPath);
@@ -287,19 +375,29 @@ export function upsertGrokMemoryServer(
   // refuses to touch a non-AutoMem entry (`onlyIfAutoMem`); install must be just as
   // careful, or it silently destroys a working integration. Checked before the
   // dry-run branch so a preview surfaces the collision too.
-  if (existing !== null && !isAutoMemMcpEntry(existing)) {
-    throw new Error(
+  // An entry that already names the bridge being installed is no one else's either.
+  const sameBridge =
+    'url' in installerEntry && isRecord(existing) && sameMcpUrl(existing.url, installerEntry.url);
+  if (existing !== null && !sameBridge && !isAutoMemMcpEntry(existing, configPath, opts.owned)) {
+    throw new InstallError(
       `Refusing to overwrite mcp_servers.${GROK_MCP_SERVER_NAME} in ${configPath}: ` +
-        'it points at a server that is not AutoMem. Rename or remove that entry, ' +
-        'then re-run — AutoMem will not replace it.'
+        'it points at a server that is not AutoMem. ' +
+        (unusableRecordAdvice(path.dirname(configPath), GROK_MCP_SERVER_NAME) ??
+          'Rename or remove that entry, then re-run — AutoMem will not replace it.')
     );
   }
 
+  const mcpUrl = 'url' in installerEntry ? installerEntry.url : undefined;
+  const doubled = findDoubledTomlServers(doc, configPath, { ...opts, mcpUrl });
+  const entry = withUserSettings(installerEntry, existing ?? servers[doubled[0]]);
+
   // The file is secret-bearing if either side holds a key: the entry being written, or
   // what is already on disk (which the backup below will also contain).
-  const holdsSecret = entryHasApiKey(existing) || entryHasApiKey(entry);
+  const holdsSecret = [existing, entry, ...doubled.map((name) => servers[name])].some(
+    entryHasApiKey
+  );
 
-  if (deepEqual(existing, entry)) {
+  if (deepEqual(existing, entry) && doubled.length === 0) {
     // Nothing to write, but a hand-written config carrying a key can still be 0644 —
     // returning early used to leave it that way.
     if (holdsSecret && !opts.dryRun) restrictToOwner(configPath);
@@ -313,14 +411,24 @@ export function upsertGrokMemoryServer(
   servers[GROK_MCP_SERVER_NAME] = entry;
   doc.mcp_servers = servers;
 
-  const spliced = existed ? spliceMemoryTable(raw, doc, renderMemoryTableBlock(entry)) : null;
+  let spliced = existed
+    ? spliceServerTable(raw, doc, GROK_MCP_SERVER_NAME, renderMemoryTableBlock(entry))
+    : null;
+  for (const name of doubled) {
+    delete servers[name];
+    if (spliced) spliced = spliceServerTable(spliced, doc, name, []);
+  }
   if (existed && !spliced && opts.preserveFormatting) {
-    throw new Error(
+    throw new InstallError(
       `Could not update mcp_servers.memory in ${configPath} without changing unrelated formatting. ` +
         'Move the AutoMem entry into its own [mcp_servers.memory] table and re-run.'
     );
   }
 
+  for (const name of doubled) {
+    const did = opts.dryRun ? '[DRY RUN] Would remove' : 'Removing';
+    log(`${did} the second AutoMem server, mcp_servers.${name}`, opts.quiet);
+  }
   if (opts.dryRun) {
     const verb = existing ? 'update' : 'add';
     log(
@@ -369,48 +477,61 @@ export function upsertGrokMemoryServer(
 }
 
 /**
- * Remove `mcp_servers.memory` when it points at AutoMem (or always when
- * onlyIfAutoMem is false). Returns true if a change was written.
+ * Whether the config has an entry under our name that is not ours, so that uninstall
+ * leaves it: the user replaced it, or changed its address.
+ */
+export function hasForeignMemoryServer(
+  configPath: string,
+  opts: Pick<UpsertOptions, 'owned' | 'host'>
+): boolean {
+  if (!fs.existsSync(configPath)) return false;
+  const doc = parseGrokDocument(fs.readFileSync(configPath, 'utf8'), configPath, opts.host);
+  const entry = isRecord(doc.mcp_servers) ? doc.mcp_servers[GROK_MCP_SERVER_NAME] : undefined;
+  return entry !== undefined && !isAutoMemMcpEntry(entry, configPath, opts.owned);
+}
+
+/**
+ * Remove `mcp_servers.memory` when it points at AutoMem (or always when onlyIfAutoMem is
+ * false), and an entry under any name that is provably the installer's. Returns true if a
+ * change was written.
  */
 export function removeGrokMemoryServer(configPath: string, opts: UpsertOptions = {}): boolean {
   if (!fs.existsSync(configPath)) return false;
   const raw = fs.readFileSync(configPath, 'utf8');
   const doc = parseGrokDocument(raw, configPath, opts.host);
   if (!isRecord(doc.mcp_servers)) return false;
-  if (!(GROK_MCP_SERVER_NAME in doc.mcp_servers)) return false;
 
-  const entry = (doc.mcp_servers as Record<string, unknown>)[GROK_MCP_SERVER_NAME];
-  if (opts.onlyIfAutoMem && !isAutoMemMcpEntry(entry)) {
-    return false;
-  }
+  const servers = { ...doc.mcp_servers };
+  const doomed = Object.entries(servers).filter(([name, entry]) =>
+    name === GROK_MCP_SERVER_NAME
+      ? !opts.onlyIfAutoMem || isAutoMemMcpEntry(entry, configPath, opts.owned)
+      : isOwnTomlServer(entry, configPath, opts)
+  );
+  if (doomed.length === 0) return false;
+  const label = doomed.map(([name]) => `mcp_servers.${name}`).join(' and ');
 
   if (opts.dryRun) {
-    log(
-      `[DRY RUN] Would remove mcp_servers.${GROK_MCP_SERVER_NAME} from: ${configPath}`,
-      opts.quiet
-    );
+    log(`[DRY RUN] Would remove ${label} from: ${configPath}`, opts.quiet);
     return false;
-  }
-
-  const servers = { ...(doc.mcp_servers as Record<string, unknown>) };
-  delete servers[GROK_MCP_SERVER_NAME];
-  if (Object.keys(servers).length === 0) {
-    delete doc.mcp_servers;
-  } else {
-    doc.mcp_servers = servers;
   }
 
   // Splice out just the AutoMem table so the rest of the config keeps its comments
   // and formatting; fall back to a full rewrite only when that can't be verified.
-  const spliced = spliceMemoryTable(raw, doc, []);
-  if (!spliced && opts.preserveFormatting) {
-    throw new Error(
-      `Could not remove mcp_servers.memory from ${configPath} without changing unrelated formatting.`
+  let spliced: string | null = raw;
+  for (const [name] of doomed) {
+    delete servers[name];
+    if (Object.keys(servers).length === 0) delete doc.mcp_servers;
+    else doc.mcp_servers = servers;
+    if (spliced !== null) spliced = spliceServerTable(spliced, doc, name, []);
+  }
+  if (spliced === null && opts.preserveFormatting) {
+    throw new InstallError(
+      `Could not remove ${label} from ${configPath} without changing unrelated formatting.`
     );
   }
-  if (!spliced) {
+  if (spliced === null) {
     log(
-      `⚠️  Could not remove mcp_servers.${GROK_MCP_SERVER_NAME} in place in ${path.basename(configPath)} — rewriting the whole file.`,
+      `⚠️  Could not remove ${label} in place in ${path.basename(configPath)} — rewriting the whole file.`,
       opts.quiet
     );
     log(
@@ -420,17 +541,24 @@ export function removeGrokMemoryServer(configPath: string, opts: UpsertOptions =
   }
 
   const backup = backupPath(configPath);
-  copyConfigBackup(configPath, backup, entryHasApiKey(entry));
+  const holdsSecret = doomed.some(([, entry]) => entryHasApiKey(entry));
+  copyConfigBackup(configPath, backup, holdsSecret);
   // Uninstalling a keyed entry leaves the credential in the backup, and copyFileSync
   // preserves the source's mode — so a 0644 config yields a 0644 copy of the secret.
-  if (entryHasApiKey(entry)) restrictToOwner(configPath);
+  if (holdsSecret) restrictToOwner(configPath);
   fs.writeFileSync(configPath, spliced ?? stringifyToml(doc), 'utf8');
-  log(
-    `🗑️  Removed mcp_servers.${GROK_MCP_SERVER_NAME} from ${path.basename(configPath)}`,
-    opts.quiet
-  );
+  log(`🗑️  Removed ${label} from ${path.basename(configPath)}`, opts.quiet);
   log(`   Backup: ${backup}`, opts.quiet);
   return true;
+}
+
+export function readGrokServers(configPath: string): Record<string, unknown> {
+  if (!fs.existsSync(configPath)) return {};
+  const { mcp_servers: servers } = parseGrokDocument(
+    fs.readFileSync(configPath, 'utf8'),
+    configPath
+  );
+  return isRecord(servers) ? servers : {};
 }
 
 /**
@@ -446,7 +574,11 @@ export function readDisabledMcpServers(configPath: string): string[] {
   } catch {
     return [];
   }
-  const disabled = parsed.disabled_mcp_servers;
+  return listDisabledServers(parsed);
+}
+
+function listDisabledServers(doc: Record<string, unknown>): string[] {
+  const disabled = doc.disabled_mcp_servers;
   if (!Array.isArray(disabled)) return [];
   return disabled.filter((name): name is string => typeof name === 'string');
 }
@@ -454,6 +586,8 @@ export function readDisabledMcpServers(configPath: string): string[] {
 export interface GrokCredentials {
   endpoint?: string;
   apiKey?: string;
+  /** The entry is switched off. */
+  off?: boolean;
 }
 
 /**
@@ -485,5 +619,8 @@ export function readExistingGrokCredentials(configPath: string): GrokCredentials
     // silently turning a working install into an unauthenticated one.
     endpoint: readEndpointFrom(env),
     apiKey: readApiKeyFrom(env),
+    ...(isTomlServerOff(entry) || listDisabledServers(parsed).includes(GROK_MCP_SERVER_NAME)
+      ? { off: true }
+      : {}),
   };
 }
