@@ -2,6 +2,19 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { CLAUDE_CODE_PLUGIN_REF, claudeFolder, claudePluginEnabled } from './claude-plugin.js';
+import {
+  CLAUDE_CODE_REMOTE_PLUGIN_REF,
+  claudeUserConfigPath,
+  readUserServers,
+  remoteMemoryProject,
+  usesOwnHeadersFile,
+} from './claude-remote.js';
+import { refuseConnectionFlags } from './connection-input.js';
+import { withBackupNote } from './host-toolkit.js';
+import { InstallError } from './install-error.js';
+import { findKeptRemote, keptRemotePlugin, type KeptRemote } from './kept-remote.js';
+import { readOwnedEntry } from './ownership.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 
 interface ClaudeCodeSetupOptions {
@@ -10,7 +23,16 @@ interface ClaudeCodeSetupOptions {
   yes?: boolean;
   quiet?: boolean;
   profile?: 'silent' | 'nudged';
+  /**
+   * The server is an MCP bridge, so the tool that deletes memories is not pre-approved, and
+   * an earlier approval goes. By default, whether Claude Code has a bridge connection that
+   * the installer set up.
+   */
+  remote?: boolean;
 }
+
+/** `keepsDeletePrompt`: do not add the approval of deletion, but leave one that is there. */
+type SettingsMerge = ClaudeCodeSetupOptions & { keepsDeletePrompt?: boolean };
 
 const TEMPLATE_ROOT = path.resolve(
   fileURLToPath(new URL('../../templates/claude-code', import.meta.url))
@@ -156,19 +178,30 @@ export const CLAUDE_CODE_MCP_PERMISSIONS: ReadonlyArray<string> = [
   'mcp__memory__check_database_health',
 ];
 
+/** Not approved in advance for a connection to an MCP bridge. */
+const DELETE_MEMORY_PERMISSION = 'mcp__memory__delete_memory';
+
 // Claude Code namespaces plugin MCP tools as mcp__plugin_<plugin>_<server>__.
 export const CLAUDE_CODE_PLUGIN_TOOL_PREFIX = 'mcp__plugin_automem_memory__';
 
 // Allow rules plugin mode writes so a new user's first session doesn't open
 // with a permission prompt per memory call. delete_memory is deliberately
 // absent: a destructive call keeps its prompt.
-export const CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS: ReadonlyArray<string> = [
+const PRE_APPROVED_PLUGIN_TOOLS = [
   'store_memory',
   'recall_memory',
   'associate_memories',
   'update_memory',
   'check_database_health',
-].map((tool) => `${CLAUDE_CODE_PLUGIN_TOOL_PREFIX}${tool}`);
+];
+export const CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS: ReadonlyArray<string> =
+  PRE_APPROVED_PLUGIN_TOOLS.map((tool) => `${CLAUDE_CODE_PLUGIN_TOOL_PREFIX}${tool}`);
+
+// The same five for the automem-remote plugin. Rules for one plugin's tools do not
+// cover the other's, and Claude Code accepts no wildcard for both.
+export const CLAUDE_CODE_REMOTE_PLUGIN_TOOL_PREFIX = 'mcp__plugin_automem-remote_memory__';
+export const CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS: ReadonlyArray<string> =
+  PRE_APPROVED_PLUGIN_TOOLS.map((tool) => `${CLAUDE_CODE_REMOTE_PLUGIN_TOOL_PREFIX}${tool}`);
 
 // Exact historical template spellings (normalized before comparison). A hook
 // command is rewritten to the current template spelling ONLY when it matches
@@ -611,8 +644,15 @@ function loadTemplateSettings(profile: ClaudeCodeSetupOptions['profile'] = 'sile
   };
 }
 
-function mergeSettingsFile(targetDir: string, options: ClaudeCodeSetupOptions) {
+function mergeSettingsFile(targetDir: string, options: SettingsMerge) {
   const templateSettings = loadTemplateSettings(options.profile);
+  const isApproved = (rule: string) => !options.remote || rule !== DELETE_MEMORY_PERMISSION;
+  if (options.remote || options.keepsDeletePrompt) {
+    const { permissions } = templateSettings;
+    permissions.allow = permissions.allow.filter(
+      (rule: string) => rule !== DELETE_MEMORY_PERMISSION
+    );
+  }
   const targetPath = path.join(targetDir, 'settings.json');
 
   if (!fs.existsSync(targetPath)) {
@@ -625,14 +665,16 @@ function mergeSettingsFile(targetDir: string, options: ClaudeCodeSetupOptions) {
   let currentSettings: any;
   try {
     currentSettings = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(
-      `Cannot parse existing settings.json at ${targetPath}: ${(error as Error).message}`,
-      { cause: error }
+  } catch {
+    // Without the parser's text, which can repeat a line with a key.
+    throw new InstallError(
+      `Cannot parse existing settings.json at ${targetPath}. Fix the JSON and re-run.`
     );
   }
 
   const merged = mergeSettings(currentSettings, templateSettings);
+  // Also the rule of an earlier local setup.
+  merged.permissions.allow = merged.permissions.allow.filter(isApproved);
   const output = `${JSON.stringify(merged, null, 2)}\n`;
 
   if (output === raw) {
@@ -689,6 +731,28 @@ function isSymlink(filePath: string): boolean {
   }
 }
 
+/**
+ * For a run that has removed the remote plugin: the rules that approved its tools go too. A
+ * settings file that cannot be read or changed stays as it is, because the rules do nothing without it.
+ */
+export function dropRemotePluginRules(homeDir: string): void {
+  const settingsPath = path.join(homeDir, '.claude', 'settings.json');
+  let settings: unknown;
+  try {
+    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    fs.accessSync(settingsPath, fs.constants.W_OK);
+  } catch {
+    return;
+  }
+  if (!isPlainObject(settings) || !isPlainObject(settings.permissions)) return;
+  const { allow } = settings.permissions;
+  if (!Array.isArray(allow)) return;
+  const kept = allow.filter((rule) => !CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS.includes(rule));
+  if (kept.length === allow.length) return;
+  settings.permissions.allow = kept;
+  writeFileWithBackup(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { quiet: true });
+}
+
 // Plugin mode: pre-approve the plugin's memory tools with allow rules in
 // <targetDir>/settings.json. Add-only: it appends the missing plugin rules to
 // permissions.allow and changes nothing else. It deliberately skips
@@ -697,7 +761,13 @@ function isSymlink(filePath: string): boolean {
 // hooks (mergeSettingsFile / applyClaudeCodeSetup): the plugin bundles its
 // own, and installing both would fire SessionStart twice.
 export function applyClaudeCodePluginPermissions(
-  options: { targetDir?: string; dryRun?: boolean; quiet?: boolean } = {}
+  options: {
+    targetDir?: string;
+    dryRun?: boolean;
+    quiet?: boolean;
+    /** For the automem-remote plugin. */
+    remote?: boolean;
+  } = {}
 ): { settingsPath: string; changed: boolean } {
   const targetDir = options.targetDir ?? path.join(os.homedir(), '.claude');
   const settingsPath = path.join(targetDir, 'settings.json');
@@ -737,11 +807,19 @@ export function applyClaudeCodePluginPermissions(
   }
 
   // Existing entries keep their order; missing plugin rules go on the end.
-  // Comparing counts (not bytes) matters: `claude plugin install` rewrites this
+  // For the bridge, the rule of an earlier settings-mode install that approves
+  // deleting memories goes: a server named `memory` could use it.
+  // Comparing entries (not bytes) matters: `claude plugin install` rewrites this
   // file in its own formatting right after the installer runs, and a re-run
-  // must not churn it (or leave another backup) when the rules are present.
-  const allow = mergeUniqueStrings([...existingAllow], [...CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS]);
-  if (exists && allow.length === existingAllow.length) {
+  // must not churn it (or leave another backup) when the rules are in order.
+  const rules = options.remote
+    ? CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS
+    : CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS;
+  const kept = existingAllow.filter(
+    (rule) => !(options.remote && rule === DELETE_MEMORY_PERMISSION)
+  );
+  const allow = mergeUniqueStrings([...kept], [...rules]);
+  if (exists && kept.length === existingAllow.length && allow.length === kept.length) {
     log('settings.json already pre-approves the AutoMem plugin tools', options.quiet);
     return { settingsPath, changed: false };
   }
@@ -802,10 +880,16 @@ function parseClaudeArgs(args: string[]): ClaudeCodeSetupOptions {
 }
 
 export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): Promise<void> {
-  const options: ClaudeCodeSetupOptions = {
+  const homeDir = os.homedir();
+  const kept = cliOptions.remote === undefined ? findKeptClaudeBridge(homeDir) : undefined;
+  // The rule names the tool of any server called `memory`, whoever set that server up.
+  const project = remoteMemoryProject(homeDir);
+  const options: SettingsMerge = {
     ...cliOptions,
-    targetDir: cliOptions.targetDir ?? path.join(os.homedir(), '.claude'),
+    targetDir: cliOptions.targetDir ?? path.join(homeDir, '.claude'),
     profile: cliOptions.profile ?? 'silent',
+    remote: cliOptions.remote ?? kept?.recorded,
+    keepsDeletePrompt: kept !== undefined || project !== undefined,
   };
 
   const targetDir = options.targetDir ?? path.join(os.homedir(), '.claude');
@@ -833,10 +917,25 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
     options.quiet
   );
   log('✓ MCP permissions and hooks added to settings.json', options.quiet);
+  if (project !== undefined && !kept && !options.remote) {
+    log(
+      `This run did not approve the tool that deletes memories, because the project ${project} has a remote MCP server named "memory".`,
+      options.quiet
+    );
+  }
   log('', options.quiet);
   log('Next steps:', options.quiet);
-  log('1. Add MCP server to ~/.claude.json (see INSTALLATION.md)', options.quiet);
-  log('2. Restart Claude Code', options.quiet);
+  // A local server, or the local plugin, would be a second one beside a remote server, or
+  // beside that plugin.
+  const hasServer =
+    options.remote ||
+    kept !== undefined ||
+    claudePluginEnabled(claudeFolder(homeDir), CLAUDE_CODE_PLUGIN_REF);
+  if (!hasServer) {
+    log('1. Add MCP server to ~/.claude.json (see INSTALLATION.md)', options.quiet);
+  }
+  log(`${hasServer ? 1 : 2}. Restart Claude Code`, options.quiet);
+  if (hasServer) return;
   log('', options.quiet);
   log(
     'Tip: the AutoMem plugin is the recommended install for Claude Code — it bundles the MCP server and these hooks, prompts for your endpoint, and auto-updates:',
@@ -847,6 +946,44 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
 }
 
 export async function runClaudeCodeSetup(args: string[] = []): Promise<void> {
-  const options = parseClaudeArgs(args);
-  await applyClaudeCodeSetup(options);
+  refuseConnectionFlags(args, 'claude-code');
+  await runClaudeCodeSetupWithNotes(parseClaudeArgs(args));
+}
+
+/** The setup as a command runs it. Its notes go to stderr also with --quiet. */
+export async function runClaudeCodeSetupWithNotes(options: ClaudeCodeSetupOptions): Promise<void> {
+  const kept = findKeptClaudeBridge(os.homedir());
+  const settings = path.join(
+    options.targetDir ?? path.join(os.homedir(), '.claude'),
+    'settings.json'
+  );
+  await withBackupNote([settings], () => applyClaudeCodeSetup(options));
+  if (kept) console.error(kept.text);
+}
+
+/** This command never writes a server, so a bridge connection stays: a server or the plugin. */
+function findKeptClaudeBridge(homeDir: string): KeptRemote | undefined {
+  const server = findKeptClaudeServer(homeDir);
+  if (server?.recorded) return server;
+  return claudePluginEnabled(claudeFolder(homeDir), CLAUDE_CODE_REMOTE_PLUGIN_REF)
+    ? keptRemotePlugin('claude-code', CLAUDE_CODE_REMOTE_PLUGIN_REF, 'Claude Code')
+    : server;
+}
+
+/** The recorded bridge server, or else a remote server named `memory`. */
+export function findKeptClaudeServer(homeDir: string): KeptRemote | undefined {
+  let servers: Record<string, unknown>;
+  try {
+    servers = readUserServers(homeDir);
+  } catch {
+    return undefined; // Not this command's file.
+  }
+  return findKeptRemote(servers, {
+    host: 'claude-code',
+    configPath: claudeUserConfigPath(homeDir),
+    name: 'memory',
+    owned: readOwnedEntry(claudeFolder(homeDir)),
+    isOwn: (entry) => usesOwnHeadersFile(entry, homeDir),
+    addsNoServer: true,
+  });
 }
