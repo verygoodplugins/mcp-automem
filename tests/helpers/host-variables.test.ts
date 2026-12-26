@@ -5,6 +5,8 @@ import { forgetHostVariables } from './host-variables.js';
 
 const NAMES = [
   ...['AUTOMEM_API_KEY', 'AUTOMEM_MCP_TOKEN', 'CLAUDE_CONFIG_DIR', 'CLAWDBOT_HOME', 'CODEX_HOME'],
+  // Where Claude Code keeps its list of plugins, which the installer reads.
+  'CLAUDE_CODE_PLUGIN_CACHE_DIR',
   ...['COPILOT_HOME', 'CURSOR_CONFIG_DIR', 'GROK_HOME', 'HERMES_HOME', 'OPENCLAW_HOME'],
 ];
 
