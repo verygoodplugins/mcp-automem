@@ -173,8 +173,8 @@ describe('tokens and URLs in examples', () => {
 
   it('says what uninstall removes from Copilot by itself and with --clean-all', () => {
     const copilot = chapter('## GitHub Copilot CLI and VS Code');
-    expect(copilot).toMatch(/removes the AutoMem server that the installer wrote[^\n]*renamed/);
-    expect(copilot).toMatch(/changed or wrote yourself stays, and the command names it/);
+    expect(copilot).toMatch(/A local server is removed also if you renamed it/);
+    expect(copilot).toMatch(/A bridge connection that you renamed stays[^\n]*by hand/);
     expect(copilot).toMatch(/`--clean-all` to also remove[^\n]*`memory`/);
   });
 
