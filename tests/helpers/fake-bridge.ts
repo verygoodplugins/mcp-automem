@@ -9,6 +9,8 @@ import http from 'node:http';
 export interface FakeBridgeOptions {
   /** Default 'oauth'. 'open' serves everything without a credential, as old bridges did. */
   auth?: 'oauth' | 'header-only' | 'open';
+  /** Also serve the metadata that a client needs to start the OAuth sign-in, as the bridge does. */
+  signIn?: boolean;
   /** '0.17' has no `supersedes_memory_id` on store_memory. Default 'full'. */
   tools?: '0.17' | 'full';
   /** Answer /health with the `transports` and `endpoints` body of older bridges. */
@@ -131,7 +133,23 @@ export async function startFakeBridge(options: FakeBridgeOptions = {}): Promise<
       );
     }
     if (method === 'GET' && pathname === metadataPath && auth === 'oauth') {
-      return json(200, { resource: `${origin}/mcp` });
+      return json(200, {
+        resource: `${origin}/mcp`,
+        ...(options.signIn ? { authorization_servers: [origin] } : {}),
+      });
+    }
+    if (options.signIn && pathname === '/.well-known/oauth-authorization-server') {
+      return json(200, {
+        issuer: origin,
+        authorization_endpoint: `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        registration_endpoint: `${origin}/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
+        client_id_metadata_document_supported: true,
+      });
     }
     if (pathname !== '/mcp') return json(404, { error: 'Not found' });
     if (options.redirectMcpTo) {
