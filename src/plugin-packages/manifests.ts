@@ -141,6 +141,9 @@ export function renderCursorManifest(
         // needs it to keep a saved key from an exported URL (misplacedFormKey in env.ts).
         AUTOMEM_FORM_API_URL: '${automem_api_url:-}',
         AUTOMEM_FORM_API_KEY: '${automem_api_key:-}',
+        // Cursor prefers a copy enabled in Claude Code, which has no form here. Its server may
+        // then use what the installer saved for Cursor (readCursorFallbackConnection in env.ts).
+        AUTOMEM_FALLBACK_CONNECTION: 'cursor',
       },
     }
   );

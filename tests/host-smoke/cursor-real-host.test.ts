@@ -443,6 +443,7 @@ describe('Cursor MCP host boundary', () => {
           // Nothing is saved in the form: the two values above are exported.
           AUTOMEM_FORM_API_URL: '',
           AUTOMEM_FORM_API_KEY: '',
+          AUTOMEM_FALLBACK_CONNECTION: 'cursor',
         });
         // Substitute only the published launcher with this checkout's entry point.
         client = new StdioMcpClient(
