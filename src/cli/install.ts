@@ -887,7 +887,7 @@ function explainLocalHealthFailure(waitMessage: string): string {
     return 'The API is up, but FalkorDB or Qdrant is not connected. After a rebuild, leftover containers can sit on the wrong Docker network.';
   }
   if (/http \d+/.test(lower)) {
-    return `The port answered, but /health failed: ${waitMessage}`;
+    return `The port answered, but the check failed: ${waitMessage}`;
   }
   if (/not json|status field/.test(lower)) {
     return `Something is listening on that port, but it does not look like AutoMem. ${waitMessage}`;
@@ -1087,6 +1087,87 @@ export function localApiExitedError(params: {
     lines.push('', `Full compose log: ${tildify(logFile)}`);
   }
   return new InstallError(`The AutoMem API did not start: ${params.reason}.`, lines.join('\n'));
+}
+
+/**
+ * What answers for a local install cannot be used. The installer chose the URL and
+ * keeps the token in the server .env, so the advice for a remote server does not fit.
+ * --yes refuses ports in use and only reuses a server whose /health succeeds, so the
+ * steps get the stack to one of those states before the re-run.
+ */
+export function localSetupError(params: {
+  reason: EndpointSetupProblem;
+  message: string;
+  endpoint: string;
+  localDir: string;
+  retryCommand: string;
+}): InstallError {
+  const { reason, retryCommand } = params;
+  const dir = recoveryDir(params.localDir);
+  const endpoint = params.endpoint.replace(/\/$/, '');
+  const apiPort = new URL(endpoint).port || '8001';
+  const findPortHolder = `     docker ps    # or: lsof -iTCP:${apiPort} -sTCP:LISTEN`;
+  if (reason === 'mcp-bridge') {
+    return new InstallError(
+      SETUP_PROBLEM_HEADLINE[reason],
+      [
+        LOCAL_NOTHING_WRITTEN,
+        `What answers at ${endpoint} is the MCP bridge or another MCP server, not the AutoMem API.`,
+        '',
+        'What to do:',
+        `1. See what else holds port ${apiPort}:`,
+        findPortHolder,
+        '2. Stop that process, or choose another port: set AUTOMEM_API_HOST_PORT to a free port at the start of the command in step 4, in place of any value already there.',
+        '3. Stop the local AutoMem containers, so that their ports are free again (stored memories are kept):',
+        `     cd ${dir} && docker compose down`,
+        '4. Re-run the install:',
+        `     ${retryCommand}`,
+      ].join('\n')
+    );
+  }
+  if (reason === 'token-not-configured' || reason === 'invalid-api-key') {
+    // A bad key from a flag or the environment is refused earlier, so here it came from the server .env.
+    const [problem, step, restart, restartCommand, after] =
+      reason === 'token-not-configured'
+        ? [
+            `What answers at ${endpoint} has no API token, so it refuses every request.`,
+            "Check that AUTOMEM_API_TOKEN has a value in the server's .env, and add one if it does not:",
+            // A new install has already written a token, and `up` alone keeps a
+            // container whose settings did not change.
+            'Recreate the containers, so that Compose reads that file again (stored memories are kept):',
+            'docker compose down && docker compose up -d --build',
+            [
+              `If it still says that no token is configured, another AutoMem server may be answering on port ${apiPort}:`,
+              findPortHolder,
+            ],
+          ]
+        : [
+            'AUTOMEM_API_TOKEN of the local server contains a line break or another character that cannot be sent in a header.',
+            "Set AUTOMEM_API_TOKEN to a new single-line value in the server's .env:",
+            'Start the API again, so that Compose reads that file again:',
+            'docker compose up -d flask-api',
+            [],
+          ];
+    return new InstallError(
+      SETUP_PROBLEM_HEADLINE[reason],
+      [
+        LOCAL_NOTHING_WRITTEN,
+        problem,
+        '',
+        'What to do:',
+        `1. ${step}`,
+        `     ${dir}/.env`,
+        `2. ${restart}`,
+        `     cd ${dir} && ${restartCommand}`,
+        '3. When this reports "healthy", finish the install:',
+        `     curl ${endpoint}/health`,
+        `     ${retryCommand}`,
+        '     The re-run reuses the running server and keeps its tokens.',
+        ...after,
+      ].join('\n')
+    );
+  }
+  return endpointSetupError({ ...params, machineState: LOCAL_NOTHING_WRITTEN });
 }
 
 function parseBooleanEnv(value: string | undefined): boolean {
@@ -1505,11 +1586,9 @@ export function buildInstallPlan(params: {
     actions.push({
       kind: 'verify-endpoint',
       title: 'Verify AutoMem endpoint',
-      detail: `Check ${normalizeAutoMemEndpoint(endpoint)}/health${options.apiKey ? ' and an authenticated recall probe' : ''}.`,
+      detail: `Check ${normalizeAutoMemEndpoint(endpoint)}/health and a recall${options.apiKey ? ' with your API key' : ''}.`,
       paths: [],
-      command: options.apiKey
-        ? `curl -H "Authorization: Bearer ${REDACTED}" ${normalizeAutoMemEndpoint(endpoint)}/recall?limit=1`
-        : `curl ${normalizeAutoMemEndpoint(endpoint)}/health`,
+      command: `curl ${options.apiKey ? `-H "Authorization: Bearer ${REDACTED}" ` : ''}${normalizeAutoMemEndpoint(endpoint)}/recall?limit=1`,
       secret: Boolean(options.apiKey),
     });
   }
@@ -1869,15 +1948,41 @@ export async function verifyAutoMemEndpoint(
 
   if (!options.apiKey && !options.verifyRecall) return { ok: true };
   try {
-    const recall = await runTimedProbe(limits, async ({ signal }) =>
-      fetchFn(`${endpoint}/recall?limit=1`, {
+    const { recall, isAutoMem } = await runTimedProbe(limits, async ({ signal, raceAbort }) => {
+      const answer = await fetchFn(`${endpoint}/recall?limit=1`, {
         signal,
         ...(options.apiKey
           ? { headers: { Authorization: bearerAuthorization(options.apiKey) } }
           : {}),
-      })
-    );
-    if (recall.ok) return { ok: true };
+      });
+      let body: unknown;
+      try {
+        if (answer.ok) body = await raceAbort(answer.json?.() ?? Promise.resolve(undefined));
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') throw error;
+      }
+      const { results } = (body ?? {}) as { results?: unknown };
+      return { recall: answer, isAutoMem: Array.isArray(results) };
+    });
+    // fetch follows redirects, so a 200 can be the sign-in page of a gateway that
+    // lets only /health through. The page itself is never shown.
+    const signInHint = options.apiKey
+      ? ''
+      : ' Something in front of the server may want a sign-in, or a key.';
+    const answeredBy = recall.url ? new URL(recall.url).origin : undefined;
+    if (answeredBy && answeredBy !== new URL(endpoint).origin) {
+      return {
+        ok: false,
+        message: `Recall redirects to ${answeredBy}. If AutoMem is there, use that address as the AutoMem API URL.${signInHint}`,
+      };
+    }
+    if (isAutoMem) return { ok: true };
+    if (recall.ok) {
+      return {
+        ok: false,
+        message: `Recall returned HTTP ${recall.status} but did not answer like AutoMem: there is no list of results.${signInHint}`,
+      };
+    }
     const refused = recall.status === 401 || recall.status === 403;
     if (refused && !options.apiKey) {
       return {
@@ -1899,6 +2004,16 @@ export async function verifyAutoMemEndpoint(
 const CLOUD_MACHINE_STATE =
   'Your cloud deployment exists — no AutoMem files were written on this machine yet.';
 
+const LOCAL_NOTHING_WRITTEN = 'No project .env or agent files were changed.';
+
+const SETUP_PROBLEM_HEADLINE: Record<EndpointSetupProblem, string> = {
+  'api-key-required': 'Your AutoMem server needs an API key.',
+  'token-not-configured': 'Your AutoMem server has no API token configured.',
+  'mcp-bridge': 'That URL is the MCP bridge, not the AutoMem API.',
+  'invalid-url': 'That AutoMem API URL cannot be used.',
+  'invalid-api-key': 'That AutoMem API key cannot be used.',
+};
+
 /** The final error for a server that answers but cannot be used as configured. */
 export function endpointSetupError(params: {
   reason: EndpointSetupProblem;
@@ -1906,21 +2021,28 @@ export function endpointSetupError(params: {
   machineState: string;
   retryCommand: string;
 }): InstallError {
-  const headline: Record<EndpointSetupProblem, string> = {
-    'api-key-required': 'Your AutoMem server needs an API key.',
-    'token-not-configured': 'Your AutoMem server has no API token configured.',
-    'mcp-bridge': 'That URL is the MCP bridge, not the AutoMem API.',
-    'invalid-url': 'That AutoMem API URL cannot be used.',
-    'invalid-api-key': 'That AutoMem API key cannot be used.',
-  };
   // The command would only repeat the wrong URL.
   const next =
     params.reason === 'mcp-bridge' || params.reason === 'invalid-url'
       ? 'Re-run the installer with the AutoMem API base URL.'
       : `Then re-run:\n  ${params.retryCommand}`;
   return new InstallError(
-    headline[params.reason],
+    SETUP_PROBLEM_HEADLINE[params.reason],
     `${params.machineState}\n${params.message}\n${next}`
+  );
+}
+
+/** The final error for a cloud deploy that never passed the check while we waited. */
+export function cloudNotReadyError(params: {
+  endpoint: string;
+  apiKey?: string;
+  message: string;
+}): InstallError {
+  const { endpoint, apiKey, message } = params;
+  return new InstallError(
+    `AutoMem deployed, but ${endpoint} isn't ready yet.`,
+    `A multi-service deploy can take a few minutes. Check the provider's logs (e.g. \`railway logs\`), then finish with:\n  ${AUTOMEM_NPX_COMMAND} install --target existing --endpoint ${endpoint}${apiKey ? ' --api-key YOUR_KEY_HERE' : ''}\n` +
+      `Technical detail: ${message}`
   );
 }
 
@@ -2038,7 +2160,8 @@ const LOCAL_MILESTONE_MS = 30_000;
  * Wait for a just-started local server, reporting elapsed time and any boot phase
  * recognised in the API container's log. With a Compose `project`, the container
  * is probed (at most once per `probeIntervalMs`) so a crash ends the wait within
- * seconds instead of after the full deadline.
+ * seconds instead of after the full deadline. `reason` is set when the server
+ * answers but cannot be used as it is, which also ends the wait.
  */
 export async function waitForLocalServer(params: {
   endpoint: string;
@@ -2054,7 +2177,14 @@ export async function waitForLocalServer(params: {
   onMilestone?: (text: string) => void;
 }): Promise<
   | { ok: true; waitedMs: number }
-  | { ok: false; message: string; aborted?: true; waitedMs: number; phase?: string }
+  | {
+      ok: false;
+      message: string;
+      aborted?: true;
+      reason?: EndpointSetupProblem;
+      waitedMs: number;
+      phase?: string;
+    }
 > {
   const deadlineMs = params.deadlineMs ?? LOCAL_SERVER_WAIT_MS;
   const probe = params.probe ?? probeApiContainer;
@@ -2118,6 +2248,7 @@ export async function waitForLocalServer(params: {
   const waitedMs = Date.now() - start;
   if (ready.ok) return { ok: true, waitedMs };
   if (ready.aborted) return { ok: false, message: ready.message, aborted: true, waitedMs };
+  if (ready.reason) return { ok: false, message: ready.message, reason: ready.reason, waitedMs };
   return { ok: false, message: ready.message, waitedMs, ...(phase ? { phase } : {}) };
 }
 
@@ -2413,6 +2544,15 @@ async function resolveLocalDockerOptions(
       });
     }
     if (!verified.ok) {
+      if (verified.reason === 'invalid-api-key' && existing.apiKey && !options.apiKeyFromFlag) {
+        // The key was read from the running container, so AUTOMEM_API_KEY is not what to fix.
+        const envFile = existing.localDir ? ` (usually ${tildify(existing.localDir)}/.env)` : '';
+        throw new InstallError(
+          'Could not verify the running AutoMem server.',
+          `${describeInvalidApiKey(existing.apiKey, 'The API token of the running server')}\n` +
+            `Change AUTOMEM_API_TOKEN in the server's settings${envFile} and recreate its API container, then re-run; the existing server was not changed.`
+        );
+      }
       throw new InstallError(
         'Could not verify the running AutoMem server.',
         `${verified.message}\nCheck the server and API key, then re-run; the existing server was not changed.`
@@ -2815,7 +2955,9 @@ function renderActionDetail(
   switch (action.kind) {
     case 'verify-endpoint':
       return [
-        detail(`${theme.link(`${endpoint}/health`)}${plan.apiKeyProvided ? '  + auth probe' : ''}`),
+        detail(
+          `${theme.link(`${endpoint}/health`)}  + recall${plan.apiKeyProvided ? ' with key' : ''}`
+        ),
       ];
     case 'write-env':
       return [
@@ -3612,6 +3754,16 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               retryCommand,
             });
           }
+          if (ready.reason) {
+            spin.error('AutoMem cannot be used yet');
+            throw localSetupError({
+              reason: ready.reason,
+              message: ready.message,
+              endpoint,
+              localDir,
+              retryCommand,
+            });
+          }
           spin.error('AutoMem did not come online');
           throw localHealthTimeoutError({
             endpoint,
@@ -3683,11 +3835,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             retryCommand: retryExisting(endpoint, apiKey),
           });
         } else {
-          spin.error('AutoMem is not responding yet');
-          throw new InstallError(
-            `AutoMem deployed, but ${endpoint} isn't responding yet.`,
-            `A multi-service deploy can take a few minutes. Check the provider's logs (e.g. \`railway logs\`), then finish with:\n  ${AUTOMEM_NPX_COMMAND} install --target existing --endpoint ${endpoint}${apiKey ? ' --api-key YOUR_KEY_HERE' : ''}`
-          );
+          spin.error('AutoMem is not ready yet');
+          throw cloudNotReadyError({ endpoint, apiKey, message: ready.message });
         }
       }
     }
@@ -3778,10 +3927,22 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               ? 'The local server may still be starting — no agent files were changed.'
               : "Nothing was installed — your machine wasn't changed.";
         if (verify.reason) {
+          // These steps name the folder and Compose project of a stack this run started.
+          // A server that was already running can belong to another one.
+          if (resolved.localDocker?.mode === 'new') {
+            throw localSetupError({
+              reason: verify.reason,
+              message: verify.message,
+              endpoint,
+              localDir: resolved.localDir ?? plan.localDir,
+              retryCommand,
+            });
+          }
           throw endpointSetupError({
             reason: verify.reason,
             message: verify.message,
-            machineState,
+            // With a specific reason, waiting for a slow start is the wrong advice.
+            machineState: resolved.target === 'local' ? LOCAL_NOTHING_WRITTEN : machineState,
             retryCommand:
               verify.reason === 'api-key-required' && resolved.target !== 'local'
                 ? retryExisting(endpoint, 'needed')
