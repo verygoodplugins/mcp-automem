@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isOwnerOnly, liveFilesContaining } from '../../tests/helpers/file-scan.js';
 import { applyCursorSetup } from './cursor.js';
 import {
   CURSOR_PLUGIN_NAME,
@@ -101,6 +102,60 @@ describe('Cursor local plugin install', () => {
     ).toBe(bundled);
     expect(removeCursorLocalPlugin({ homeDir: home, quiet: true })).toBe(true);
     expect(fs.existsSync(connection)).toBe(false);
+  });
+
+  describe('through the MCP bridge', () => {
+    const local = { endpoint: 'https://api.example', apiKey: 'fake-rest-key' };
+    const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example/mcp' } as const;
+    const header = { ...oauth, auth: 'header', token: 'fake-bridge-token' } as const;
+    // Spelled out: delete_memory must not come back through a change of the bundle.
+    const FIVE_TOOLS = [
+      'recall_memory',
+      'store_memory',
+      'associate_memories',
+      'update_memory',
+      'check_database_health',
+    ];
+
+    it.each([
+      ['oauth', oauth],
+      ['header', header],
+    ] as const)('stages a remote %s plugin', (_name, connection) => {
+      const { pluginDir } = installCursorPlugin({ homeDir: home, connection, quiet: true });
+      const file = path.join(pluginDir, '.cursor-plugin', 'plugin.json');
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(manifest.mcpServers).toEqual({
+        memory: {
+          url: connection.mcpUrl,
+          enabledTools: FIVE_TOOLS,
+          ...(connection.auth === 'header' ? { headers: { 'X-API-Key': connection.token } } : {}),
+        },
+      });
+      expect(manifest.variables).toBeUndefined();
+      expect(fs.existsSync(cursorPluginConnectionPath(home))).toBe(false);
+      if (connection.auth === 'header') {
+        expect(isOwnerOnly(file)).toBe(true);
+        expect(liveFilesContaining(home, connection.token)).toEqual([file]);
+      }
+    });
+
+    it('leaves no credential of an earlier mode behind', () => {
+      for (const connection of [local, header, oauth, local]) {
+        installCursorPlugin({ homeDir: home, connection, quiet: true });
+        for (const secret of [local.apiKey, header.token]) {
+          const files = liveFilesContaining(home, secret);
+          expect(files).toHaveLength(JSON.stringify(connection).includes(secret) ? 1 : 0);
+        }
+      }
+    });
+
+    it.each([false, true])('refuses an unusable token before any change (dry run %s)', (dryRun) => {
+      const connection = { ...header, token: ' ' };
+      expect(() => installCursorPlugin({ homeDir: home, connection, dryRun, quiet: true })).toThrow(
+        'AUTOMEM_MCP_TOKEN'
+      );
+      expect(fs.readdirSync(home)).toEqual([]);
+    });
   });
 
   it('replaces the saved connection and does not inherit an old key for a new endpoint', () => {
@@ -238,6 +293,18 @@ describe('Cursor local plugin install', () => {
     expect(fs.existsSync(dest)).toBe(true);
   });
 
+  it('removes what an interrupted install left, also when no plugin is there', () => {
+    const plugins = path.join(home, '.cursor', 'plugins');
+    for (const name of ['.automem-staging-1-2', '.automem-old-1-2', 'mine']) {
+      fs.mkdirSync(path.join(plugins, name, 'cursor'), { recursive: true });
+      fs.writeFileSync(path.join(plugins, name, 'cursor', 'connection.json'), 'fake-key');
+    }
+    removeCursorLocalPlugin({ homeDir: home, dryRun: true, quiet: true });
+    expect(fs.readdirSync(plugins)).toHaveLength(3);
+    removeCursorLocalPlugin({ homeDir: home, quiet: true });
+    expect(fs.readdirSync(plugins)).toEqual(['mine']);
+  });
+
   it('reads no plugin name from a symlink, a missing manifest, or invalid JSON', () => {
     const dir = path.join(root, 'candidate');
     expect(readCursorPluginName(dir)).toBeUndefined();
@@ -279,6 +346,8 @@ describe('Cursor double-registration detection', () => {
       paths: [],
       projectRegistrations: [],
       unreadable: [],
+      own: true,
+      bridge: false,
     });
   });
 
@@ -292,6 +361,50 @@ describe('Cursor double-registration detection', () => {
       path.join(project, '.cursor', 'rules', 'automem.mdc'),
     ]);
     expect(found.unreadable).toEqual([]);
+  });
+
+  it('detects a remote entry only when the installer recorded it', async () => {
+    const connection = {
+      transport: 'remote',
+      auth: 'oauth',
+      mcpUrl: 'https://b.example/mcp',
+    } as const;
+    await applyCursorSetup({ projectDir: project, quiet: true, connection });
+    const mcpPath = path.join(home, '.cursor', 'mcp.json');
+    const paths = () => detectCursorFileInstall({ homeDir: home, projectDir: project }).paths;
+    expect(paths()).toContain(mcpPath);
+    fs.rmSync(path.join(home, '.cursor', 'automem'), { recursive: true });
+    expect(paths()).not.toContain(mcpPath);
+  });
+
+  it('tells its own entries from one that the user wrote or changed', async () => {
+    const detect = (mcpUrl?: string) => {
+      const { own, bridge } = detectCursorFileInstall({
+        homeDir: home,
+        projectDir: project,
+        mcpUrl,
+      });
+      return { own, bridge };
+    };
+    const mcpPath = path.join(home, '.cursor', 'mcp.json');
+    const add = (servers: object) => {
+      const doc = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+      fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { ...doc.mcpServers, ...servers } }));
+    };
+    const mcpUrl = 'https://b.example/mcp';
+    await applyCursorSetup({ projectDir: project, quiet: true, skipPrompts: true });
+    expect(detect()).toEqual({ own: true, bridge: false });
+    add({ notes: { url: mcpUrl } });
+    expect(detect(mcpUrl)).toEqual({ own: false, bridge: false });
+    add({ notes: { url: 'https://other.example/mcp' } });
+    expect(detect(mcpUrl)).toEqual({ own: true, bridge: false });
+    add({ mine: { command: 'npx', args: ['@verygoodplugins/mcp-automem'], disabled: true } });
+    expect(detect()).toEqual({ own: false, bridge: false });
+
+    fs.rmSync(mcpPath);
+    const connection = { transport: 'remote', auth: 'oauth', mcpUrl } as const;
+    await applyCursorSetup({ projectDir: project, quiet: true, connection });
+    expect(detect()).toEqual({ own: true, bridge: true });
   });
 
   it('ignores foreign MCP servers and a rule file without the AutoMem marker', () => {
@@ -320,6 +433,41 @@ describe('Cursor double-registration detection', () => {
 
     expect(found.paths).toEqual([]);
     expect(found.projectRegistrations).toEqual([projectMcp]);
+  });
+
+  it('does not take the global file for that of a project when the home folder is a link', () => {
+    const link = `${home}-link`;
+    fs.symlinkSync(home, link, 'dir');
+    try {
+      const mcpPath = path.join(link, '.cursor', 'mcp.json');
+      fs.mkdirSync(path.dirname(mcpPath), { recursive: true });
+      const memory = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'] };
+      fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { memory } }));
+      const found = detectCursorFileInstall({ homeDir: link, projectDir: home });
+      expect(found.paths).toEqual([mcpPath]);
+      expect(found.projectRegistrations).toEqual([]);
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
+  it('reports a hand-written entry for the bridge in use, as one to remove by hand', () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-cursor-bridge-'));
+    const projectDir = path.join(homeDir, 'project');
+    const files = [homeDir, projectDir].map((dir) => path.join(dir, '.cursor', 'mcp.json'));
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const mcpServers = { notes: { url: 'https://b.example/mcp/' } };
+      fs.writeFileSync(file, JSON.stringify({ mcpServers }));
+    }
+    const detect = (mcpUrl?: string) => detectCursorFileInstall({ homeDir, projectDir, mcpUrl });
+    expect(detect('https://b.example/mcp')).toMatchObject({
+      paths: [],
+      projectRegistrations: files,
+    });
+    expect(detect('https://other.example/mcp').projectRegistrations).toEqual([]);
+    expect(detect().projectRegistrations).toEqual([]);
+    fs.rmSync(homeDir, { recursive: true, force: true });
   });
 
   it('reports an unparseable project mcp.json as unreadable', () => {
