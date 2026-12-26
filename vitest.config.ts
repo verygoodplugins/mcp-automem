@@ -16,6 +16,7 @@ export default defineConfig({
       // real tree and once from each worktree's (stale) copy — and reports failures for
       // code that is not the code under test.
       '**/.claude/**',
+      '.worktrees/**',
       // Integration tests need a real service; run them with `npm run test:integration`.
       'tests/integration/automem-service.test.ts',
     ],
