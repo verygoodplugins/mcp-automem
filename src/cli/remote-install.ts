@@ -3,11 +3,13 @@ import {
   applyClaudeCodePluginPermissions,
   applyClaudeCodeSetup,
   dropRemotePluginRules,
+  withoutDeleteApproval,
 } from './claude-code.js';
 import { CLAUDE_CODE_MARKETPLACE_SOURCE, CLAUDE_CODE_PLUGIN_REF } from './claude-plugin.js';
 import {
   CLAUDE_CODE_REMOTE_PLUGIN_REF,
   claudeProjectSteps,
+  findProjectBridgeServers,
   hasClaudeAiConnector,
   installClaudeCodeRemotePlugin,
   setClaudeUserServer,
@@ -62,9 +64,14 @@ export async function applyRemoteClient(
       });
     case 'claude-code': {
       const run = { connection, homeDir, runCommand, dryRun: false };
-      const project = { homeDir, cwd, mcpUrl: connection.mcpUrl };
+      const ofEarlierBridge = findProjectBridgeServers(homeDir, runCommand);
+      const project = { homeDir, cwd, mcpUrl: connection.mcpUrl, ofEarlierBridge };
       if (context.claudeCodeMode === 'settings') {
-        const { stepsToDo, notes, pluginGone } = setClaudeUserServer(run);
+        // What makes the setup refuse comes first, then the rule, and only then the server.
+        setClaudeUserServer({ ...run, dryRun: true });
+        const { stepsToDo, notes, pluginGone } = withoutDeleteApproval(homeDir, () =>
+          setClaudeUserServer(run)
+        );
         if (pluginGone) dropRemotePluginRules(homeDir);
         await applyClaudeCodeSetup({ quiet, yes: true, remote: true });
         return { stepsToDo: [...stepsToDo, ...claudeProjectSteps(project)], notes };

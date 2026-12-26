@@ -33,11 +33,13 @@ import {
   claudeProjectSteps,
   claudeUserConfigPath,
   findDoubledUserServers,
+  findProjectBridgeServers,
   hasRemotePlugin,
   localServerNote,
   removeClaudeBridge,
   removeClaudeUserServer,
   settleLocalClaudePlugin,
+  uncheckedServersNote,
 } from './claude-remote.js';
 import { readCurrentConnection } from './current-connection.js';
 import {
@@ -1486,14 +1488,19 @@ function claudePluginRefusal(
   }
 }
 
-/** For a machine on which the installer found no `claude`. */
+/** For a machine on which the installer found no `claude`, and for a plan, which starts none. */
 const NO_CLAUDE: PluginCommandRunner = () => ({ code: 127, stdout: '', stderr: '' });
 
-/** Names a remote server `memory` that stays and that the installer cannot show to be its own. */
+/**
+ * Names a remote server `memory` that stays and that the installer cannot show to be its own, or
+ * the file that may have one.
+ */
 function strangerMemoryNote(homeDir: string, keptEntry = false): string | undefined {
   if (keptEntry) {
     return `Claude Code: a server in ${claudeUserConfigPath(homeDir)} has the name that the installer used, but it is not the entry that the installer recorded, so it was left there. It may be a second AutoMem server. If it is AutoMem, remove it.`;
   }
+  const unchecked = uncheckedServersNote(homeDir);
+  if (unchecked) return `Claude Code: ${unchecked}`;
   const server = findKeptClaudeServer(homeDir);
   return server && !server.recorded
     ? `Claude Code: ${server.text.replace(/^Left/, 'left')}`
@@ -1726,6 +1733,8 @@ export function buildInstallPlan(params: {
     });
   }
 
+  const plannedRefusal = (mcpUrl?: string) =>
+    claudePluginRefusal(environment.homeDir, mcpUrl, NO_CLAUDE);
   if (!options.noAgentInstall) {
     for (const client of options.clients) {
       const connection = connections?.remote.get(client);
@@ -1736,6 +1745,19 @@ export function buildInstallPlan(params: {
       // scriptable path.
       if (client === 'claude-code' && options.claudeCodeMode === 'plugin') {
         const pluginPaths = [path.join(environment.homeDir, '.claude', 'settings.json')];
+        const refusal = plannedRefusal(connection?.mcpUrl);
+        if (refusal) {
+          const title = 'Claude Code stays as it is';
+          const unchecked = uncheckedServersNote(environment.homeDir) !== undefined;
+          actions.push({
+            kind: 'manual-step',
+            title: unchecked ? title : `${title}: AutoMem would load twice`,
+            detail: `${refusal.message} ${refusal.hint ?? ''}`.trimEnd(),
+            client,
+            paths: [],
+          });
+          continue;
+        }
         if (environment.prerequisites.claude) {
           // `claude` is on PATH — install + configure the plugin directly via the
           // supported `claude plugin …` CLI instead of a copy-paste hand-off.
@@ -1755,17 +1777,6 @@ export function buildInstallPlan(params: {
           // a machine without Claude Code gets no Claude Code files.
           const preApprove = shouldPreApproveClaudeCodePlugin(environment);
           const { homeDir } = environment;
-          const refusal = claudePluginRefusal(homeDir, connection?.mcpUrl, NO_CLAUDE);
-          if (refusal) {
-            actions.push({
-              kind: 'manual-step',
-              title: 'Claude Code stays as it is: AutoMem would load twice',
-              detail: `${refusal.message} ${refusal.hint ?? ''}`.trimEnd(),
-              client,
-              paths: [],
-            });
-            continue;
-          }
           const goFirst = claudeBridgeRemovalCommands(homeDir);
           const detail = preApprove
             ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks, and auto-updates. The installer will update settings.json and pre-approve its memory tools.'
@@ -1839,9 +1850,9 @@ export function buildInstallPlan(params: {
     // Only `claude` itself takes a server or a plugin away.
     const byHand = client === 'claude-code' && !environment.prerequisites.claude;
     if (
-      byHand &&
+      client === 'claude-code' &&
       options.claudeCodeMode === 'plugin' &&
-      claudePluginRefusal(environment.homeDir, connection?.mcpUrl, NO_CLAUDE)
+      plannedRefusal(connection?.mcpUrl)
     ) {
       continue; // This run changes nothing there.
     }
@@ -4728,6 +4739,11 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           if (!environment.prerequisites.claude) {
             const { homeDir } = environment;
             const bridgeLeft = claudeBridgeRemovalCommands(homeDir).length > 0;
+            if (!connection) {
+              const look = { homeDir, runCommand: NO_CLAUDE, dryRun: true };
+              const note = strangerMemoryNote(homeDir, removeClaudeUserServer(look).keptEntry);
+              if (note) installNotes.push(note);
+            }
             if (bridgeLeft) {
               // At least the token file goes. What is left is in the commands of the outro.
               removeClaudeUserServer({ homeDir, runCommand: defaultPluginCommand, dryRun: false });
@@ -4773,6 +4789,10 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               agentFailures.push({ client, ...outcome.failure, showPluginCommands: false });
             }
             if (outcome.note) installNotes.push(outcome.note);
+            const ofEarlierBridge = findProjectBridgeServers(
+              environment.homeDir,
+              defaultPluginCommand
+            );
             const settled = settleLocalClaudePlugin({
               ready: !outcome.failure,
               homeDir: environment.homeDir,
@@ -4785,6 +4805,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               homeDir: environment.homeDir,
               cwd: environment.cwd,
               use: CLAUDE_CODE_PLUGIN_REF,
+              ofEarlierBridge,
             });
             for (const step of [...settled.stepsToDo, ...(outcome.failure ? [] : projectSteps)]) {
               agentFailures.push({
@@ -4831,6 +4852,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           if (client === 'claude-code') {
             // Local again: a connection to the bridge that the installer set up goes.
             const { homeDir, cwd } = environment;
+            const ofEarlierBridge = findProjectBridgeServers(homeDir, defaultPluginCommand);
             const {
               stepsToDo,
               notes = [],
@@ -4861,7 +4883,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             const hints = [
               ...stepsToDo,
               ...others.map((other) => `Claude Code: ${other}`),
-              ...claudeProjectSteps({ homeDir, cwd }),
+              ...claudeProjectSteps({ homeDir, cwd, ofEarlierBridge }),
               ...(noteLast ? [noteLast] : []),
             ];
             for (const hint of hints) {

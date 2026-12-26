@@ -76,7 +76,13 @@ import {
   removeCursorMemoryServers,
 } from './cursor-config.js';
 import { CLAUDE_CODE_PLUGIN_REF, claudeFolder } from './claude-plugin.js';
-import { claudeUserConfigPath, readUserServers, removeClaudeBridge } from './claude-remote.js';
+import {
+  claudeUserConfigPath,
+  describeProjectBridgeServers,
+  findProjectBridgeServers,
+  readUserServers,
+  removeClaudeBridge,
+} from './claude-remote.js';
 import type { PluginCommandRunner } from './connection.js';
 import { defaultPluginCommand } from './plugin-command.js';
 import { UNINSTALL_PLATFORMS, type UninstallPlatform } from './clients.js';
@@ -237,12 +243,13 @@ function getClaudeDesktopConfigPath(): string {
   }
 }
 
+/** False only when the entry could not be removed. */
 function removeClaudeDesktopMemoryServer(dryRun: boolean, quiet?: boolean): boolean {
   const configPath = getClaudeDesktopConfigPath();
 
   if (!fs.existsSync(configPath)) {
     log('ℹ️  Claude Desktop config not found', quiet);
-    return false;
+    return true;
   }
 
   if (dryRun) {
@@ -254,13 +261,13 @@ function removeClaudeDesktopMemoryServer(dryRun: boolean, quiet?: boolean): bool
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
     const servers = config?.mcpServers;
-    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return false;
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return true;
     const ownedNames = Object.entries(servers)
       .filter(([, entry]) => isAutoMemServerEntry(entry))
       .map(([name]) => name);
     if (!ownedNames.length) {
       log('ℹ️  No AutoMem server configured in Claude Desktop', quiet);
-      return false;
+      return true;
     }
     for (const name of ownedNames) delete servers[name];
 
@@ -277,9 +284,8 @@ function removeClaudeDesktopMemoryServer(dryRun: boolean, quiet?: boolean): bool
     log(`   Backup: ${backupPath}`, quiet);
     return true;
   } catch (error) {
-    log(
-      `❌ Failed to update Claude Desktop config ${configPath}. ${jsonFileProblem(error)}`,
-      quiet
+    console.error(
+      `❌ Failed to update Claude Desktop config ${configPath}. ${jsonFileProblem(error)}`
     );
     return false;
   }
@@ -672,11 +678,13 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<Uninstall
   const owned = readOwnedEntry(folder);
   const server = owned?.server ?? 'memory';
   const unreadableRecord = unusableRecordAdvice(folder, server) !== undefined;
-  const bridge = removeClaudeBridge({
-    homeDir,
-    runCommand: options.runCommand ?? defaultPluginCommand,
-    dryRun,
-  });
+  const runCommand = options.runCommand ?? defaultPluginCommand;
+  const inProjects = findProjectBridgeServers(homeDir, runCommand);
+  const bridge = removeClaudeBridge({ homeDir, runCommand, dryRun });
+  const others = [
+    ...bridge.others,
+    ...describeProjectBridgeServers(inProjects, { homeDir, dryRun }),
+  ];
   const did = dryRun ? '[DRY RUN] Would remove' : '🗑️  Removed';
   for (const name of bridge.removed) log(`${did} the MCP server "${name}"`, quiet);
   for (const note of bridge.notes ?? []) log(note, quiet);
@@ -688,11 +696,11 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<Uninstall
     });
   }
   // Not silenced by --quiet: a server or a token stays behind.
-  for (const other of bridge.others) console.warn(`Warning: ${other}`);
+  for (const other of others) console.warn(`Warning: ${other}`);
   for (const step of bridge.stepsToDo) console.warn(`Warning: ${step}`);
   if (bridge.keyCopies) console.error(bridge.keyCopies);
   const result = {
-    keptEntry: bridge.keptEntry || bridge.others.length > 0,
+    keptEntry: bridge.keptEntry || others.length > 0,
     failed: bridge.stepsToDo.length > 0,
   };
 
@@ -712,10 +720,10 @@ async function uninstallClaudeCode(options: UninstallOptions): Promise<Uninstall
   // them. If the settings update failed, removing the scripts would strand the
   // unchanged config pointing at missing files — broken hooks. Skip and warn.
   if (!settingsCleared) {
-    log(
-      '⚠️  Skipped removing AutoMem hook/script files because settings.json still references them (update failed above). Fix settings.json and re-run, or remove the files manually.',
-      options.quiet
+    console.error(
+      '⚠️  Skipped removing AutoMem hook/script files because settings.json still references them (update failed above). Fix settings.json and re-run, or remove the files manually.'
     );
+    result.failed = true;
     return result;
   }
 
@@ -804,7 +812,7 @@ function uninstallClaudeCodeSettings(
     log(`\n✅ Claude Code AutoMem ${what} removed`, options.quiet);
     return true;
   } catch (error) {
-    log(`❌ Failed to update ${settingsPath}. ${jsonFileProblem(error)}`, options.quiet);
+    console.error(`❌ Failed to update ${settingsPath}. ${jsonFileProblem(error)}`);
     return false;
   }
 }
@@ -1039,13 +1047,14 @@ function filesWithKey(options: UninstallOptions): string[] {
 
 async function removePlatform(options: UninstallOptions): Promise<boolean> {
   const result = await UNINSTALL_HANDLERS[options.platform](options);
+  let failed = result?.failed ?? false;
 
   // Clean up external changes (Claude Desktop config) if requested
   // For Copilot the flag concerns its own config, which uninstallCopilot has handled.
   if (options.cleanAll && options.platform !== 'copilot') {
     log('\n🧹 Cleaning external configurations...', options.quiet);
     // Remove from Claude Desktop config (if present)
-    removeClaudeDesktopMemoryServer(options.dryRun ?? false, options.quiet);
+    if (!removeClaudeDesktopMemoryServer(options.dryRun ?? false, options.quiet)) failed = true;
     // Remove a legacy Cursor registration left by another platform's install.
     // Skipped for `cursor` itself, where uninstallCursor already removed it and
     // this call could only ever be a no-op.
@@ -1053,14 +1062,14 @@ async function removePlatform(options: UninstallOptions): Promise<boolean> {
   }
 
   log(
-    result?.failed
+    failed
       ? '\nUninstall finished, but not everything could be removed; see the warning above.'
       : result?.keptEntry
         ? '\nUninstall finished. An MCP server was left in place; see the warning above.'
         : '\n✨ Uninstall complete!',
     options.quiet
   );
-  return !result?.failed;
+  return !failed;
 }
 
 /** False when something that AutoMem set up could not be removed. */

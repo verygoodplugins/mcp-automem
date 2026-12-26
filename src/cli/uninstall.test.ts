@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { snapshot } from '../../tests/helpers/file-scan.js';
 import {
   CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
   CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
@@ -768,6 +769,49 @@ describe('uninstall codex', () => {
       expect(fs.existsSync(path.join(path.dirname(config), 'automem'))).toBe(false);
     }
     expect(fs.readFileSync(rulesPath, 'utf8')).toContain('BEGIN AUTOMEM CODEX RULES');
+  });
+
+  it('looks at both Codex homes before it removes anything, and names the backups of both', async () => {
+    const home = path.join(tmpDir, 'work-codex');
+    const setup = { rulesPath: path.join(tmpDir, 'AGENTS.md'), quiet: true };
+    const rest = { endpoint: 'https://example.test', apiKey: 'fake-key' };
+    await applyCodexSetup({ ...setup, ...rest, targetDir: home });
+    await applyCodexSetup({ ...setup, ...rest });
+    const configs = [home, path.join(tmpDir, '.codex')].map((it) => path.join(it, 'config.toml'));
+    const uninstall = () =>
+      runUninstall({ platform: 'codex', projectDir: home, yes: true, quiet: true });
+
+    const good = fs.readFileSync(configs[0], 'utf8');
+    fs.writeFileSync(configs[0], '[mcp_servers\n');
+    const before = snapshot(tmpDir);
+    await expect(uninstall()).rejects.toThrow(configs[0]);
+    expect(snapshot(tmpDir)).toEqual(before);
+
+    fs.writeFileSync(configs[0], good);
+    for (const config of configs)
+      fs.writeFileSync(`${config}.bak`, 'env = { AUTOMEM_API_KEY = "fake-old-key" }\n');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await uninstall();
+    const said = error.mock.calls.join();
+    error.mockRestore();
+    for (const config of configs) expect(said).toContain(`${config}.bak`);
+  });
+
+  it('says only that the rules are gone while another entry still uses the API key', async () => {
+    const rest = { endpoint: 'https://example.test', apiKey: 'fake-key' };
+    await applyCodexSetup({ rulesPath: path.join(tmpDir, 'AGENTS.md'), ...rest, quiet: true });
+    const config = path.join(tmpDir, '.codex', 'config.toml');
+    const connection = path.join(tmpDir, '.codex', 'automem', 'connection.json');
+    fs.appendFileSync(
+      config,
+      `\n[mcp_servers.mine]\ncommand = "my-wrapper"\nenv = { AUTOMEM_CONNECTION_FILE = "${connection}" }\n`
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runUninstall({ platform: 'codex', projectDir: tmpDir, yes: true });
+    const said = log.mock.calls.join('\n');
+    log.mockRestore();
+    expect(fs.existsSync(connection)).toBe(true);
+    expect(said).toContain('Codex AutoMem rules removed');
   });
 
   it('does not touch a config.toml in a project folder that setup did not make', async () => {

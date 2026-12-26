@@ -8,6 +8,7 @@ import {
   claudeUserConfigPath,
   readUserServers,
   remoteMemoryProject,
+  uncheckedServersNote,
   usesOwnHeadersFile,
 } from './claude-remote.js';
 import { refuseConnectionFlags } from './connection-input.js';
@@ -644,7 +645,11 @@ function loadTemplateSettings(profile: ClaudeCodeSetupOptions['profile'] = 'sile
   };
 }
 
-function mergeSettingsFile(targetDir: string, options: SettingsMerge) {
+/** What the setup makes of the settings file: `raw` is what is there, if it exists. */
+function mergedSettings(
+  targetPath: string,
+  options: SettingsMerge
+): { raw: string | undefined; output: string } {
   const templateSettings = loadTemplateSettings(options.profile);
   const isApproved = (rule: string) => !options.remote || rule !== DELETE_MEMORY_PERMISSION;
   if (options.remote || options.keepsDeletePrompt) {
@@ -653,12 +658,8 @@ function mergeSettingsFile(targetDir: string, options: SettingsMerge) {
       (rule: string) => rule !== DELETE_MEMORY_PERMISSION
     );
   }
-  const targetPath = path.join(targetDir, 'settings.json');
-
   if (!fs.existsSync(targetPath)) {
-    writeFileWithBackup(targetPath, `${JSON.stringify(templateSettings, null, 2)}\n`, options);
-    log('installed settings.json', options.quiet);
-    return;
+    return { raw: undefined, output: `${JSON.stringify(templateSettings, null, 2)}\n` };
   }
 
   const raw = fs.readFileSync(targetPath, 'utf8');
@@ -675,7 +676,17 @@ function mergeSettingsFile(targetDir: string, options: SettingsMerge) {
   const merged = mergeSettings(currentSettings, templateSettings);
   // Also the rule of an earlier local setup.
   merged.permissions.allow = merged.permissions.allow.filter(isApproved);
-  const output = `${JSON.stringify(merged, null, 2)}\n`;
+  return { raw, output: `${JSON.stringify(merged, null, 2)}\n` };
+}
+
+function mergeSettingsFile(targetDir: string, options: SettingsMerge) {
+  const targetPath = path.join(targetDir, 'settings.json');
+  const { raw, output } = mergedSettings(targetPath, options);
+  if (raw === undefined) {
+    writeFileWithBackup(targetPath, output, options);
+    log('installed settings.json', options.quiet);
+    return;
+  }
 
   if (output === raw) {
     log('settings.json already up to date', options.quiet);
@@ -751,6 +762,55 @@ export function dropRemotePluginRules(homeDir: string): void {
   if (kept.length === allow.length) return;
   settings.permissions.allow = kept;
   writeFileWithBackup(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { quiet: true });
+}
+
+/**
+ * Connect a server named `memory` to an MCP bridge with `connect`, but take the approval of its
+ * tool that deletes memories away first. Stops before that when the settings file cannot take
+ * what the setup writes, so that no bridge is live with the approval. If `connect` fails and
+ * leaves no such server, the approval is put back.
+ */
+export function withoutDeleteApproval<T>(homeDir: string, connect: () => T): T {
+  const targetDir = path.join(homeDir, '.claude');
+  const settingsPath = path.join(targetDir, 'settings.json');
+  const { raw, output } = mergedSettings(settingsPath, { remote: true });
+  const settings = raw === undefined ? undefined : JSON.parse(raw);
+  const allow: unknown[] = settings?.permissions?.allow ?? [];
+  const approved = allow.includes(DELETE_MEMORY_PERMISSION);
+  let written: string | undefined;
+  try {
+    // Checked before any write: a backup is made first, and would be left behind.
+    if (output !== raw) {
+      const changed = [targetDir, settingsPath].filter((it) => fs.existsSync(it));
+      for (const it of changed) fs.accessSync(it, fs.constants.W_OK);
+    }
+    if (approved) {
+      settings.permissions.allow = allow.filter((rule) => rule !== DELETE_MEMORY_PERMISSION);
+      written = `${JSON.stringify(settings, null, 2)}\n`;
+      writeFileWithBackup(settingsPath, written, { quiet: true });
+    }
+  } catch {
+    throw new InstallError(
+      approved
+        ? `The approval of the tool that deletes memories (${DELETE_MEMORY_PERMISSION}) could not be removed, because ${settingsPath} cannot be changed. The MCP bridge was not connected.`
+        : `${settingsPath} cannot be changed. The MCP bridge was not connected.`,
+      'Make that file and its folder writable.'
+    );
+  }
+  try {
+    return connect();
+  } catch (error) {
+    if (
+      raw !== undefined &&
+      written !== undefined &&
+      fs.readFileSync(settingsPath, 'utf8') === written &&
+      !findKeptClaudeServer(homeDir) &&
+      !uncheckedServersNote(homeDir)
+    ) {
+      fs.writeFileSync(settingsPath, raw, 'utf8');
+    }
+    throw error;
+  }
 }
 
 // Plugin mode: pre-approve the plugin's memory tools with allow rules in
@@ -884,12 +944,13 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
   const kept = cliOptions.remote === undefined ? findKeptClaudeBridge(homeDir) : undefined;
   // The rule names the tool of any server called `memory`, whoever set that server up.
   const project = remoteMemoryProject(homeDir);
+  const unchecked = uncheckedServersNote(homeDir) !== undefined;
   const options: SettingsMerge = {
     ...cliOptions,
     targetDir: cliOptions.targetDir ?? path.join(homeDir, '.claude'),
     profile: cliOptions.profile ?? 'silent',
     remote: cliOptions.remote ?? kept?.recorded,
-    keepsDeletePrompt: kept !== undefined || project !== undefined,
+    keepsDeletePrompt: kept !== undefined || project !== undefined || unchecked,
   };
 
   const targetDir = options.targetDir ?? path.join(os.homedir(), '.claude');
@@ -926,10 +987,11 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
   log('', options.quiet);
   log('Next steps:', options.quiet);
   // A local server, or the local plugin, would be a second one beside a remote server, or
-  // beside that plugin.
+  // beside that plugin. A file that cannot be read may have one.
   const hasServer =
     options.remote ||
     kept !== undefined ||
+    unchecked ||
     claudePluginEnabled(claudeFolder(homeDir), CLAUDE_CODE_PLUGIN_REF);
   if (!hasServer) {
     log('1. Add MCP server to ~/.claude.json (see INSTALLATION.md)', options.quiet);
@@ -950,6 +1012,16 @@ export async function runClaudeCodeSetup(args: string[] = []): Promise<void> {
   await runClaudeCodeSetupWithNotes(parseClaudeArgs(args));
 }
 
+/** A settings file that cannot be read stops the setup itself. */
+function approvesDeletion(settingsPath: string): boolean {
+  try {
+    const { permissions } = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    return permissions.allow.includes(DELETE_MEMORY_PERMISSION);
+  } catch {
+    return false;
+  }
+}
+
 /** The setup as a command runs it. Its notes go to stderr also with --quiet. */
 export async function runClaudeCodeSetupWithNotes(options: ClaudeCodeSetupOptions): Promise<void> {
   const kept = findKeptClaudeBridge(os.homedir());
@@ -957,8 +1029,15 @@ export async function runClaudeCodeSetupWithNotes(options: ClaudeCodeSetupOption
     options.targetDir ?? path.join(os.homedir(), '.claude'),
     'settings.json'
   );
+  const approved = kept?.recorded && approvesDeletion(settings);
   await withBackupNote([settings], () => applyClaudeCodeSetup(options));
-  if (kept) console.error(kept.text);
+  if (approved) {
+    console.error(
+      `${options.dryRun ? 'Would remove' : 'Removed'} the approval of the tool that deletes memories (${DELETE_MEMORY_PERMISSION}) from ${settings}, because Claude Code uses the MCP bridge.`
+    );
+  }
+  const note = kept?.text ?? uncheckedServersNote(os.homedir());
+  if (note) console.error(note);
 }
 
 /** This command never writes a server, so a bridge connection stays: a server or the plugin. */
