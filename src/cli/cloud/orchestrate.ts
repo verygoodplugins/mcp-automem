@@ -70,8 +70,7 @@ export async function executeCloudIntent(
     const creds = await provider.fetchCredentials(session, intent.deployment);
     ui.done('Fetch credentials');
     return {
-      endpoint: creds.endpoint,
-      apiKey: creds.apiKey,
+      ...creds,
       reused: true,
       deploymentName: intent.deployment.name,
     };
@@ -98,8 +97,7 @@ export async function executeCloudIntent(
   ui.done('Fetch credentials');
 
   return {
-    endpoint: creds.endpoint,
-    apiKey: creds.apiKey,
+    ...creds,
     reused: false,
     deploymentName: deployment.name,
   };

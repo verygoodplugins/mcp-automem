@@ -9,6 +9,7 @@ import { execFileSync, spawnSync, type SpawnSyncOptions } from 'node:child_proce
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { normalizeMcpUrl } from '../connection.js';
 import { provisionTemplate } from './railway-api.js';
 import type {
   AuthorizeOptions,
@@ -40,6 +41,7 @@ export interface RailwayWorkspace {
 
 const DEFAULT_TEMPLATE_CODE = 'automem-ai-memory-service';
 const DEFAULT_SERVICE_NAME = 'automem'; // the public Flask API service among the 4
+const DEFAULT_BRIDGE_SERVICE_NAME = 'mcp-automem'; // the MCP bridge beside it
 const DEFAULT_PROJECT_NAME = 'automem';
 // Read order is migration-proof: the template still ships AUTOMEM_API_TOKEN, but the
 // service/docs are standardizing on AUTOMEM_API_KEY — try the new name first, fall
@@ -223,6 +225,8 @@ export interface RailwayProviderOptions {
   billing?: CloudBilling;
   templateCode?: string;
   serviceName?: string;
+  /** Service that runs the MCP bridge (default: mcp-automem). */
+  bridgeServiceName?: string;
   /** Name for the project `railway init` creates. */
   projectName?: string;
   /** Variable names to read the API token from, in priority order. */
@@ -259,6 +263,7 @@ export function createRailwayProvider(options: RailwayProviderOptions = {}): Clo
   const billing = options.billing ?? DEFAULT_BILLING;
   const templateCode = options.templateCode ?? DEFAULT_TEMPLATE_CODE;
   const serviceName = options.serviceName ?? DEFAULT_SERVICE_NAME;
+  const bridgeServiceName = options.bridgeServiceName ?? DEFAULT_BRIDGE_SERVICE_NAME;
   const projectName = options.projectName ?? DEFAULT_PROJECT_NAME;
   const tokenVars = options.tokenVars ?? DEFAULT_TOKEN_VARS;
   const readAccessToken = options.readAccessToken ?? defaultReadAccessToken;
@@ -283,6 +288,23 @@ export function createRailwayProvider(options: RailwayProviderOptions = {}): Clo
           cause: err,
         }
       );
+    }
+  };
+
+  // Read the domain variable only: `railway domain` would create a domain on a
+  // service that has none. A deployment without a bridge is fine, so any problem
+  // means "no bridge" and nothing the CLI said is reported.
+  const readBridgeUrl = (opts?: RailwayCommandOptions): string | undefined => {
+    try {
+      const { code, stdout } = railway(
+        ['variable', 'list', '--service', bridgeServiceName, '--json'],
+        opts
+      );
+      const domain: unknown = code === 0 && parseVariable(stdout, 'RAILWAY_PUBLIC_DOMAIN');
+      if (typeof domain !== 'string' || !domain) return undefined;
+      return normalizeMcpUrl(/^https?:\/\//i.test(domain) ? domain : `https://${domain}`);
+    } catch {
+      return undefined;
     }
   };
 
@@ -447,7 +469,8 @@ export function createRailwayProvider(options: RailwayProviderOptions = {}): Clo
       // Railway returns a bare host; prefix https. If a value already carries a scheme
       // (e.g. a local mock during testing), use it verbatim.
       const endpoint = /^https?:\/\//i.test(domain) ? domain : `https://${domain}`;
-      return { endpoint, apiKey: token };
+      const mcpUrl = readBridgeUrl(opts);
+      return { endpoint, apiKey: token, ...(mcpUrl ? { mcpUrl } : {}) };
     },
   };
 }

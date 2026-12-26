@@ -497,4 +497,58 @@ describe('Railway provider', () => {
     const creds = await provider.fetchCredentials({ token: 'railway-cli' }, { name: 'automem' });
     expect(creds.endpoint).toBe('http://127.0.0.1:5005');
   });
+
+  // --- the MCP bridge beside the API service ---
+
+  // One `railway` whose answers depend on the service asked about.
+  function bridgeRailway(overrides: { vars?: unknown; code?: number; throws?: boolean }) {
+    const fake = makeFakeRailway({
+      domain: 'api.up.railway.app',
+      variables: { AUTOMEM_API_TOKEN: 'fake-railway-token' },
+    });
+    const run: typeof fake.run = (args, opts) => {
+      const result = fake.run(args, opts);
+      if (args[args.indexOf('--service') + 1] !== 'mcp-automem') return result;
+      if (overrides.throws) throw new Error('fake-leak');
+      return {
+        code: overrides.code ?? 0,
+        stdout: JSON.stringify(
+          overrides.vars ?? { RAILWAY_PUBLIC_DOMAIN: 'bridge.up.railway.app' }
+        ),
+        stderr: '',
+      };
+    };
+    const provider = createRailwayProvider({ runCommand: run });
+    return {
+      ...fake,
+      fetch: () =>
+        provider.fetchCredentials(
+          { token: 'railway-cli', workdir: '/tmp/iso-wd' },
+          { name: 'automem' }
+        ),
+    };
+  }
+  const apiOnly = { endpoint: 'https://api.up.railway.app', apiKey: 'fake-railway-token' };
+
+  it('reads the bridge address without touching its domains', async () => {
+    const fake = bridgeRailway({
+      vars: { RAILWAY_PUBLIC_DOMAIN: 'bridge.up.railway.app', AUTOMEM_API_TOKEN: 'fake-other' },
+    });
+    expect(await fake.fetch()).toEqual({ ...apiOnly, mcpUrl: 'https://bridge.up.railway.app/mcp' });
+    const asked = fake.calls.filter((call) => call.includes('mcp-automem'));
+    // `railway domain` would create one on a service that has none.
+    expect(asked).toEqual([['variable', 'list', '--service', 'mcp-automem', '--json']]);
+    expect(new Set(fake.cwds)).toEqual(new Set(['/tmp/iso-wd']));
+  });
+
+  it.each([
+    ['a missing service', { code: 1 }],
+    ['no domain', { vars: {} }],
+    ['a value that is not text', { vars: [{ name: 'RAILWAY_PUBLIC_DOMAIN', value: 7 }] }],
+    ['an address with a query', { vars: { RAILWAY_PUBLIC_DOMAIN: 'b.example/mcp?key=fake' } }],
+    ['plain http', { vars: { RAILWAY_PUBLIC_DOMAIN: 'http://b.example' } }],
+    ['a CLI crash', { throws: true }],
+  ])('treats %s as no bridge, not an error', async (_name, overrides) => {
+    expect(await bridgeRailway(overrides).fetch()).toEqual(apiOnly);
+  });
 });

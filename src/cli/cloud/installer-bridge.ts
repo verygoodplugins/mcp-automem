@@ -53,6 +53,8 @@ const REUSE_PREFIX = 'reuse:';
 export interface ProvisionResult {
   endpoint: string;
   apiKey?: string;
+  /** The MCP bridge that came with the deployment, if the provider reported one. */
+  mcpUrl?: string;
 }
 
 /** Shared by every place that asks for the key of a server the user already has. */
@@ -242,7 +244,8 @@ export async function provisionViaProvider(
   try {
     const { session, intent } = await selectCloudIntent({ provider, selector, authorizeOptions });
     const result = await executeCloudIntent({ provider, session, intent, ui });
-    return { endpoint: result.endpoint, apiKey: result.apiKey };
+    const { endpoint, apiKey, mcpUrl } = result;
+    return { endpoint, apiKey, ...(mcpUrl ? { mcpUrl } : {}) };
   } catch (err) {
     if (!params.interactive) throw err;
     const reason =
