@@ -43,6 +43,7 @@ describe('Grok Bot plugin contract', () => {
       AUTOMEM_REQUIRE_API_URL: '1',
       AUTOMEM_FORM_API_URL: '${automem_api_url:-}',
       AUTOMEM_FORM_API_KEY: '${automem_api_key:-}',
+      AUTOMEM_FALLBACK_CONNECTION: 'cursor',
     });
     const release = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'release-please-config.json'), 'utf8')
@@ -174,6 +175,7 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor/Grok Bot plugin parser
         AUTOMEM_REQUIRE_API_URL: '1',
         AUTOMEM_FORM_API_URL: 'https://automem.example',
         AUTOMEM_FORM_API_KEY: key ?? '',
+        AUTOMEM_FALLBACK_CONNECTION: 'cursor',
       });
     }
   );

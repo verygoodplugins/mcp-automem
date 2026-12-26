@@ -66,6 +66,7 @@ describe('plugin manifest parity', () => {
     expect(Object.keys(cursor.mcpServers.memory.env).sort()).toEqual([
       'AUTOMEM_API_KEY',
       'AUTOMEM_API_URL',
+      'AUTOMEM_FALLBACK_CONNECTION',
       'AUTOMEM_FORM_API_KEY',
       'AUTOMEM_FORM_API_URL',
       'AUTOMEM_REQUIRE_API_URL',

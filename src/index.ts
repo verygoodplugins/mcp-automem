@@ -27,7 +27,10 @@ import {
   fillUnexpandedSettings,
   isLegacyEndpointShadowedByPlugin,
   isPluginApiKeyWithheld,
+  readAutoMemApiKeyFromEnv,
   readAutoMemConnectionFile,
+  readCursorFallbackConnection,
+  readHomeDir,
   resolveAutoMemApiKey,
   resolveAutoMemApiUrl,
 } from './env.js';
@@ -99,6 +102,8 @@ if (isServerMode) {
 
 // Copied before dotenv adds the project .env, to tell the two apart afterwards.
 const hostEnv = { ...process.env };
+// The .env can set HOME where the host did not.
+const hostHomeDir = readHomeDir();
 const projectEnvNotes = fillUnexpandedSettings(
   process.env,
   config({ quiet: shouldSilenceDotenv }).parsed,
@@ -473,6 +478,23 @@ try {
   );
   process.exit(1);
 }
+const unexpandedNotes = { ...describeUnexpandedSettings(), ...projectEnvNotes };
+if (!localConnection) {
+  const saved = readCursorFallbackConnection(hostEnv, unexpandedNotes, hostHomeDir);
+  localConnection = saved.connection;
+  if (localConnection) {
+    const passedKey = readAutoMemApiKeyFromEnv(hostEnv);
+    const keptBack =
+      passedKey && passedKey !== localConnection.apiKey
+        ? ' The API key the host passed is not sent, because it may belong to another server.'
+        : '';
+    console.warn(
+      `The host passed no AutoMem API URL. Using the connection saved for Cursor.${keptBack}`
+    );
+  } else if (saved.unused) {
+    unexpandedNotes.endpoint = `${unexpandedNotes.endpoint} ${saved.unused}`;
+  }
+}
 const { url: AUTOMEM_API_URL, source: automemApiUrlSource } = localConnection
   ? { url: localConnection.endpoint, source: 'AUTOMEM_CONNECTION_FILE' as const }
   : resolveAutoMemApiUrl();
@@ -494,7 +516,7 @@ if (!localConnection && isLegacyEndpointShadowedByPlugin()) {
 }
 
 // A connection file does not depend on what the host passed.
-const settingNotes = localConnection ? {} : { ...describeUnexpandedSettings(), ...projectEnvNotes };
+const settingNotes = localConnection ? {} : unexpandedNotes;
 if (settingNotes.endpoint) {
   console.warn(`⚠️  ${settingNotes.endpoint}`);
 } else if (automemApiUrlSource === 'default') {
