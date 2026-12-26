@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   CLAUDE_CODE_MARKETPLACE_NAME,
   CLAUDE_CODE_PLUGIN_REF,
@@ -27,12 +28,20 @@ import {
   findDoubledAutoMemServers,
   holdsKey,
   isForMcpBridge,
+  isAutoMemServerEntry,
   isRecord,
+  sameFile,
   sameMcpUrl,
 } from './host-toolkit.js';
 import { InstallError } from './install-error.js';
 import { describeOtherBridgeEntries, shellWord } from './kept-remote.js';
-import { hasOwnedFiles, readOwnedEntry, removeOwnedFiles } from './ownership.js';
+import {
+  hasOwnedFiles,
+  readOwnedEntry,
+  removeOwnedFiles,
+  unusableRecordAdvice,
+  writeRemoteEntry,
+} from './ownership.js';
 
 // Claude Code on the MCP bridge. A bridge token never goes in argv, where process
 // inspectors can see it: Claude Code reads it from stdin or from a private file.
@@ -418,6 +427,22 @@ const serversOf = (config: unknown): Servers =>
 /** The servers that Claude Code loads for the user, in every project. */
 export const readUserServers = (homeDir: string): Servers => serversOf(readUserConfig(homeDir));
 
+/**
+ * A project for which Claude Code holds a remote server named `memory` in the user's file, if
+ * there is one. The rules in the user settings apply to its tools too.
+ */
+export function remoteMemoryProject(homeDir: string): string | undefined {
+  try {
+    const { projects } = readUserConfig(homeDir);
+    return Object.entries(isRecord(projects) ? projects : {}).find(([, project]) => {
+      const entry = serversOf(project)[USER_SERVER];
+      return isRecord(entry) && typeof entry.url === 'string';
+    })?.[0];
+  } catch {
+    return undefined; // Reported by what writes to that file.
+  }
+}
+
 /** Whether an entry gets its token from the installer's private file. */
 export const usesOwnHeadersFile = (entry: unknown, homeDir: string): boolean =>
   isRecord(entry) &&
@@ -474,6 +499,138 @@ export function findDoubledUserServers(params: {
   const earlier = readPluginBridge(homeDir, runCommand)?.url;
   if (earlier) find(earlier);
   return doubled;
+}
+
+/** Connect Claude Code to the bridge with a user-level server instead of a plugin. */
+export function setClaudeUserServer(
+  params: ClaudeHome & { connection: RemoteConnection }
+): PluginRemoval {
+  const { homeDir, runCommand, dryRun } = params;
+  const connection = checkRemoteConnection(params.connection);
+  const claudeHome = claudeFolder(homeDir);
+  const stepsToDo: string[] = [];
+
+  const entry: Record<string, unknown> = { type: 'http', url: connection.mcpUrl };
+  const privateFiles: Record<string, string> = {};
+  if (connection.auth === 'header' && process.platform === 'win32') {
+    // No `cat` to count on. Claude Code fills the placeholder from its environment.
+    entry.headers = { 'X-API-Key': '${AUTOMEM_MCP_TOKEN}' };
+    stepsToDo.push(
+      'Claude Code: set AUTOMEM_MCP_TOKEN in the environment that starts Claude Code. The installer does not store the token on Windows.'
+    );
+  } else if (connection.auth === 'header') {
+    entry.headersHelper = `cat ${shellQuote(headersFile(homeDir))}`;
+    privateFiles[HEADERS_FILE] = JSON.stringify({ 'X-API-Key': connection.token });
+  }
+
+  const servers = readUserServers(homeDir);
+  const current = servers[USER_SERVER];
+  const ours =
+    isAutoMemServerEntry(current, { name: USER_SERVER, owned: readOwnedEntry(claudeHome) }) ||
+    usesOwnHeadersFile(current, homeDir) ||
+    (isRecord(current) && sameMcpUrl(current.url, connection.mcpUrl));
+  if (current !== undefined && !ours) {
+    throw new InstallError(
+      `Refusing to overwrite the MCP server "${USER_SERVER}" in ${claudeUserConfigPath(homeDir)}: it is not AutoMem.`,
+      unusableRecordAdvice(claudeHome, USER_SERVER) ??
+        'Rename or remove that server and re-run the installer.'
+    );
+  }
+  const { mcpUrl } = connection;
+  const doubled = findDoubledUserServers({ homeDir, name: USER_SERVER, mcpUrl, runCommand });
+  const earlier = readPluginBridge(homeDir, runCommand);
+  writeRemoteEntry(
+    claudeHome,
+    { server: USER_SERVER, url: connection.mcpUrl },
+    {
+      privateFiles,
+      stalePrivateFiles: HEADERS_FILE in privateFiles ? [] : [HEADERS_FILE],
+      dryRun,
+      quiet: true,
+      writeConfig: (step) => {
+        if (!step.dryRun) replaceUserServer(homeDir, current, entry, runCommand);
+      },
+    }
+  );
+  if (dryRun) return { stepsToDo };
+  const notes: string[] = [];
+  const copies = keyCopiesNote(homeDir, [current, ...doubled.map((name) => servers[name])]);
+  if (copies) notes.push(copies);
+  for (const name of doubled) {
+    if (runCommand('claude', removeArgs(name), CLAUDE_QUICK).code !== 0) {
+      stepsToDo.push(notRemovedStep([name]));
+    } else {
+      notes.push(`Claude Code: removed the earlier AutoMem server "${name}".`);
+    }
+  }
+
+  // The plugins bring a memory server of their own.
+  const plugins = listClaudePlugins(runCommand);
+  const removed = removeRemotePlugin(plugins, params);
+  stepsToDo.push(...removed.stepsToDo);
+  if (earlier && !earlier.url) {
+    // The one under this name is the new server.
+    delete earlier.others[USER_SERVER];
+    stepsToDo.push(...othersStep(earlier, homeDir));
+  }
+  notes.push(...(removed.notes ?? []));
+  // A list that cannot be read counts as "may be on".
+  const wasOn = !plugins || isOn(plugins, CLAUDE_CODE_PLUGIN_REF);
+  if (plugins && wasOn) switchPlugin('disable', CLAUDE_CODE_PLUGIN_REF, runCommand);
+  const now = plugins && wasOn ? listClaudePlugins(runCommand) : plugins;
+  if (!now || isOn(now, CLAUDE_CODE_PLUGIN_REF)) {
+    stepsToDo.push(
+      `Claude Code: the plugin ${CLAUDE_CODE_PLUGIN_REF} also adds a memory server if it is on. Run  claude plugin disable ${CLAUDE_CODE_PLUGIN_REF}`
+    );
+  } else {
+    notes.push(...savedKeyNotes(now, runCommand));
+  }
+  return { stepsToDo, notes, ...(removed.pluginGone ? { pluginGone: true } : {}) };
+}
+
+/** `claude mcp add-json` refuses a name that is taken, so an earlier entry goes first. */
+function replaceUserServer(
+  homeDir: string,
+  current: unknown,
+  entry: Record<string, unknown>,
+  runCommand: PluginCommandRunner
+): void {
+  if (isDeepStrictEqual(current, entry)) return;
+  const failure = (message: string, copies?: string) =>
+    new InstallError(
+      message,
+      ['Update Claude Code and re-run the installer.', copies].filter(Boolean).join(' ')
+    );
+  if (
+    current !== undefined &&
+    runCommand('claude', removeArgs(USER_SERVER), CLAUDE_QUICK).code !== 0
+  ) {
+    throw failure("Couldn't replace the earlier AutoMem server via `claude mcp remove`.");
+  }
+  // The new entry holds no credential, so it may go in argv.
+  const added = runCommand(
+    'claude',
+    ['mcp', 'add-json', USER_SERVER, JSON.stringify(entry), '--scope', 'user'],
+    CLAUDE_QUICK
+  );
+  if (added.code === 0) return;
+  if (current === undefined) {
+    throw failure("Couldn't add the AutoMem server via `claude mcp add-json`.");
+  }
+  // The earlier entry may hold the REST API key: stdin only.
+  const restored = runCommand('claude', ['mcp', 'add-json', USER_SERVER, '-', '--scope', 'user'], {
+    ...CLAUDE_QUICK,
+    input: JSON.stringify(current),
+  });
+  if (restored.code === 0) {
+    throw failure(
+      "Couldn't add the AutoMem server via `claude mcp add-json`. The earlier one is back in place."
+    );
+  }
+  throw failure(
+    "Couldn't add the AutoMem server via `claude mcp add-json`, and the earlier one could not be put back.",
+    keyCopiesNote(homeDir, [current])
+  );
 }
 
 /** Claude Code copies its config file by itself, so what an earlier entry held is still there. */
@@ -555,6 +712,144 @@ export function removeClaudeUserServer(params: ClaudeHome): ClaudeServerRemoval 
     result.stepsToDo.push(notRemovedStep(failed));
   }
   return result;
+}
+
+/**
+ * Remove every connection to the bridge that the installer can set up: the user-level
+ * server, and the remote plugin with its token. Runs `claude` only where one is there.
+ */
+export function removeClaudeBridge(params: ClaudeHome): ClaudeServerRemoval {
+  const { homeDir, runCommand, dryRun } = params;
+  if (!hasRemotePlugin(homeDir)) return removeClaudeUserServer(params);
+  const recorded = readOwnedEntry(claudeFolder(homeDir))?.server ?? USER_SERVER;
+  let bridge: PluginBridge | undefined;
+  let unreadable: string[] = [];
+  try {
+    bridge = readPluginBridge(homeDir, runCommand);
+  } catch {
+    unreadable = [
+      `could not read ${claudeUserConfigPath(homeDir)}, so AutoMem cannot tell whether a server of yours in it is for the same MCP bridge as the remote plugin.`,
+    ];
+  }
+  const result = removeClaudeUserServer(params);
+  // Named already as the entry that the installer recorded.
+  if (result.keptEntry) delete bridge?.others[recorded];
+  const others = [...result.others, ...describeOthersOfPlugin(bridge, homeDir, dryRun)];
+  const plugin: PluginRemoval = dryRun
+    ? { stepsToDo: [], notes: ['[DRY RUN] Would remove the remote AutoMem plugin and its token'] }
+    : removeRemotePlugin(listClaudePlugins(runCommand), params);
+  result.stepsToDo.push(...plugin.stepsToDo);
+  return {
+    ...result,
+    notes: plugin.notes,
+    others: [...new Set(others), ...unreadable],
+    ...(plugin.pluginGone ? { pluginGone: true } : {}),
+  };
+}
+
+/**
+ * What takes away the bridge connection that is there now, for a user to run when the
+ * installer cannot start `claude`. Goes before anything that adds a server. Reads only.
+ */
+export function claudeBridgeRemovalCommands(homeDir: string): string[] {
+  let servers: string[] = [];
+  try {
+    servers = ownUserServers(readUserServers(homeDir), homeDir);
+  } catch {
+    // Reported by what writes to that file.
+  }
+  return [
+    // No slash command does this.
+    ...servers.map((name) => `In a terminal: ${removeCommand(name)}`),
+    ...(hasRemotePlugin(homeDir) ? [`/plugin uninstall ${CLAUDE_CODE_REMOTE_PLUGIN_REF}`] : []),
+  ];
+}
+
+/**
+ * Settings mode sets up the hooks and rules only, unless it connects to the bridge. Undefined
+ * when Claude Code has a local AutoMem server already.
+ */
+export function localServerNote(homeDir: string): string | undefined {
+  if (claudePluginEnabled(claudeFolder(homeDir), CLAUDE_CODE_PLUGIN_REF)) return undefined;
+  try {
+    if (Object.values(readUserServers(homeDir)).some((entry) => isAutoMemServerEntry(entry))) {
+      return undefined;
+    }
+  } catch {
+    // Then the user has to look at that file in any case.
+  }
+  return `Claude Code: settings mode does not add the local MCP server itself. Add it to ${claudeUserConfigPath(homeDir)}, as shown in INSTALLATION.md under Claude Code, Option B.`;
+}
+
+/**
+ * What the project in `cwd` does to the choice this run made for the user: `use` is the
+ * plugin that is on now, if any. Claude Code lets a project switch plugins on and off for
+ * itself, and keeps servers for one project in the user's file. Reads only.
+ */
+export function claudeProjectSteps(params: {
+  homeDir: string;
+  cwd: string;
+  use?: string;
+  mcpUrl?: string;
+}): string[] {
+  const { homeDir, cwd, use, mcpUrl } = params;
+  const stepsToDo: string[] = [];
+  for (const name of ['settings.json', 'settings.local.json']) {
+    const file = path.resolve(cwd, '.claude', name);
+    // In the home folder this is the user's own file.
+    if (sameFile(file, path.join(claudeFolder(homeDir), 'settings.json'))) continue;
+    let plugins: unknown;
+    try {
+      plugins = (JSON.parse(fs.readFileSync(file, 'utf8')) as Servers | null)?.enabledPlugins;
+    } catch {
+      continue; // No such file, or one that Claude Code cannot read either.
+    }
+    if (!isRecord(plugins)) continue;
+    const settings = plugins;
+    const changes = [CLAUDE_CODE_PLUGIN_REF, CLAUDE_CODE_REMOTE_PLUGIN_REF]
+      .filter((ref) => typeof settings[ref] === 'boolean' && settings[ref] !== (ref === use))
+      .map((ref) => `${ref} ${settings[ref] ? 'on' : 'off'}`);
+    if (changes.length > 0) {
+      stepsToDo.push(
+        `Claude Code: ${file} switches ${changes.join(' and ')} for this project, which overrides this setup there. Remove that from the file.`
+      );
+    }
+  }
+
+  let projects: unknown;
+  try {
+    ({ projects } = readUserConfig(homeDir));
+  } catch {
+    return stepsToDo; // Reported by what writes to it.
+  }
+  if (!isRecord(projects)) return stepsToDo;
+  const owned = readOwnedEntry(claudeFolder(homeDir));
+  // Claude Code files them under the root of the git checkout, or else the folder itself.
+  for (const folder of projectFolders(cwd)) {
+    for (const [name, entry] of Object.entries(serversOf(projects[folder]))) {
+      const isAutoMem =
+        isAutoMemServerEntry(entry) ||
+        [mcpUrl, owned?.url].some((url) => isForMcpBridge(entry, url));
+      if (!isAutoMem) continue;
+      stepsToDo.push(
+        `Claude Code: the project ${folder} has an AutoMem server of its own, "${name}", so every memory tool can appear twice there. In that folder, run  ${removeCommand(name, 'local')}`
+      );
+    }
+  }
+  return stepsToDo;
+}
+
+function projectFolders(cwd: string): string[] {
+  const folders = new Set([cwd]);
+  try {
+    folders.add(fs.realpathSync(cwd));
+  } catch {
+    // Gone: only its name is left.
+  }
+  for (let folder = [...folders].at(-1)!; ; folder = path.dirname(folder)) {
+    if (fs.existsSync(path.join(folder, '.git'))) return [...folders.add(folder)];
+    if (folder === path.dirname(folder)) return [...folders];
+  }
 }
 
 /** Whether the user's claude.ai connectors, which Claude Code also loads, hold this bridge. */
