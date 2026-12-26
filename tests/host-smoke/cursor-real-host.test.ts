@@ -4,19 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRequire } from 'node:module';
 import { applyCursorSetup } from '../../src/cli/cursor.js';
 import { cursorPluginConnectionPath, installCursorPlugin } from '../../src/cli/cursor-plugin.js';
+import { hasCursorPluginLoader, loadCursorPlugins } from '../helpers/cursor-plugin-loader.js';
 import { HOST_SMOKE_SPECS } from '../helpers/host-specs.js';
 import { fakeMemoryId, startFakeAutoMemApi, StdioMcpClient } from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const runFile = promisify(execFile);
-// Cursor's own plugin loader (the parser Grok Bot bundles). The cursor-agent CLI does not
-// load ~/.cursor/plugins/local (verified on 2026.04.15: it reports no MCP servers for a
-// plugin-only install), so this is the host boundary available outside the IDE.
-const CURSOR_PLUGIN_LOADER =
-  '/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs';
 const hasCursorAgent =
   spawnSync('cursor-agent', ['--version'], {
     encoding: 'utf8',
@@ -269,7 +264,10 @@ describe('Cursor MCP host boundary', () => {
     }
   }, 20_000);
 
-  it.runIf(fs.existsSync(CURSOR_PLUGIN_LOADER))(
+  // The cursor-agent CLI does not load ~/.cursor/plugins/local (verified on 2026.04.15: it
+  // reports no MCP servers for a plugin-only install), so Cursor's own loader is the host
+  // boundary available outside the IDE.
+  it.runIf(hasCursorPluginLoader)(
     'runs the configured local plugin through the real Cursor loader without exposing its key',
     async () => {
       const api = await startFakeAutoMemApi();
@@ -281,8 +279,7 @@ describe('Cursor MCP host boundary', () => {
           quiet: true,
           connection: { endpoint: api.url, apiKey },
         });
-        const { loadPlugins } = createRequire(import.meta.url)(CURSOR_PLUGIN_LOADER);
-        const loaded = await loadPlugins({ roots: [], home, backend: null, userLocal: true });
+        const loaded = await loadCursorPlugins(home);
         expect(loaded.failures).toEqual([]);
         expect(loaded.plugins).toHaveLength(1);
         const server = loaded.plugins[0].mcpConfig.mcpServers.memory;
@@ -334,7 +331,7 @@ describe('Cursor MCP host boundary', () => {
         const before = api.requests.length;
         fs.writeFileSync(path.join(project, '.env'), 'AUTOMEM_API_TOKEN=stale-file-key\n');
         installCursorPlugin({ homeDir: home, quiet: true, connection: { endpoint: api.url } });
-        const reloaded = await loadPlugins({ roots: [], home, backend: null, userLocal: true });
+        const reloaded = await loadCursorPlugins(home);
         const unauthed = reloaded.plugins[0].mcpConfig.mcpServers.memory;
         expect(unauthed.env.AUTOMEM_CURSOR_REVISION).not.toBe(server.env.AUTOMEM_CURSOR_REVISION);
         client = new StdioMcpClient(
@@ -388,18 +385,17 @@ describe('Cursor MCP host boundary', () => {
     30_000
   );
 
-  it.runIf(fs.existsSync(CURSOR_PLUGIN_LOADER))(
+  it.runIf(hasCursorPluginLoader)(
     'loads the installer-copied plugin through Cursor and exposes only the enabled tools',
     async () => {
       const api = await startFakeAutoMemApi();
       let client: StdioMcpClient | undefined;
       try {
         installCursorPlugin({ homeDir: home, quiet: true });
-        // What Cursor → Customize → Automem → Configure supplies to the variables form.
+        // The variables Cursor → Customize → Automem → Configure asks for.
         vi.stubEnv('AUTOMEM_API_URL', api.url);
         vi.stubEnv('AUTOMEM_API_KEY', 'cursor-plugin-key');
-        const { loadPlugins } = createRequire(import.meta.url)(CURSOR_PLUGIN_LOADER);
-        const loaded = await loadPlugins({ roots: [], home, backend: null, userLocal: true });
+        const loaded = await loadCursorPlugins(home);
         expect(loaded.failures).toEqual([]);
         expect(loaded.plugins).toHaveLength(1);
         const servers = loaded.plugins[0].mcpConfig.mcpServers;
