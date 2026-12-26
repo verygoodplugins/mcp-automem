@@ -130,13 +130,27 @@ copy automatically. If you copy this directory by hand into
 Customize → Automem → Configure.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
-that copy, not of the one in `~/.cursor/plugins/local/automem`. It makes no
-difference whether the installer or you made the local copy: its saved connection
-is ignored. The Claude Code copy has no form in Cursor, so with nothing exported,
-memory calls in Cursor are refused. Two things work today:
+that copy, not of the one in `~/.cursor/plugins/local/automem`. The Claude Code
+copy has no form in Cursor. If you ran the guided installer for Cursor with a
+direct connection to the AutoMem API, that server uses the URL and key the
+installer saved, together. It does so only when no URL is exported or set in the
+project's `.env`, and a key set there alone is not used. This needs version
+0.20.0 or newer of both the plugin in Claude Code and the local MCP server.
+
+If the plugin in Claude Code is older, it does not use the saved connection.
+Depending on its version, memory calls in Cursor are refused or go to
+`http://127.0.0.1:8001`. Update it, or disable it in Claude Code.
+
+Memory calls in Cursor are refused if you copied the plugin by hand, or if your
+Cursor install uses a remote MCP URL. They are also refused if the saved
+connection cannot be used; the message then says why, and running the installer
+for Cursor again fixes it. Otherwise two things work:
 
 - Export `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together, where Cursor sees them.
 - Disable the plugin in Claude Code. That also removes AutoMem from Claude Code.
+
+An older local MCP server does not refuse. It uses `http://127.0.0.1:8001`, and
+sends an exported API key there. Update that server first.
 
 This is about the memory server only. Cursor's loader still returns both copies,
 each with its rule, skill and session-start hook.

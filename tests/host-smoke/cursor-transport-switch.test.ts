@@ -92,6 +92,7 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor loader: the switching 
       AUTOMEM_REQUIRE_API_URL: '1',
       AUTOMEM_FORM_API_URL: 'https://api.example',
       AUTOMEM_FORM_API_KEY: 'fake-rest-key',
+      AUTOMEM_FALLBACK_CONNECTION: 'cursor',
     });
   });
 
@@ -305,6 +306,38 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   );
 
   it(
+    'an installed remote copy uses the bridge and ignores what the form and environment hold',
+    async () => {
+      installCursorPlugin({
+        homeDir: home,
+        quiet: true,
+        connection: { transport: 'remote', auth: 'header', mcpUrl, token: 'fake-bridge-token' },
+      });
+      const { servers } = await runCursorPluginHost({
+        home,
+        path: stubPath,
+        saved: {
+          automem: {
+            AUTOMEM_API_URL: 'http://127.0.0.1:9',
+            AUTOMEM_API_KEY: 'fake-rest-key',
+            AUTOMEM_MCP_URL: 'http://127.0.0.1:9/mcp',
+            AUTOMEM_MCP_TOKEN: 'fake-saved-token',
+          },
+        },
+        env: { AUTOMEM_API_KEY: 'fake-exported-rest-key' },
+      });
+      expect(servers).toEqual([
+        expect.objectContaining({ status: 'connected', tools: ['recall_memory'] }),
+      ]);
+      expect(fs.existsSync(npxMarker)).toBe(false);
+      expect(new Set(requests.map((r) => r.headers['x-api-key']))).toEqual(
+        new Set(['fake-bridge-token'])
+      );
+    },
+    HOST_TIMEOUT
+  );
+
+  it(
     'sends a filled token as X-API-Key only',
     async () => {
       await runCursorPluginHost({
@@ -369,6 +402,30 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
         .sort()
     );
 
+  /** Call this checkout's server, with the settings and home the published one would get. */
+  async function recallAsStarted(): Promise<unknown> {
+    const { HOME } = JSON.parse(fs.readFileSync(npxMarker, 'utf8'));
+    const client = new StdioMcpClient(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx'), path.join(ROOT, 'src/index.ts')],
+      { PATH: process.env.PATH, HOME, ...startedWith() },
+      home
+    );
+    try {
+      await client.initialize();
+      return await client.request('tools/call', {
+        name: 'recall_memory',
+        arguments: { query: 'x' },
+      });
+    } finally {
+      await client.close();
+    }
+  }
+  const keysSent = (api: Awaited<ReturnType<typeof startFakeAutoMemApi>>) =>
+    api.requests
+      .filter((request) => request.path.startsWith('/recall'))
+      .map((request) => request.authorization);
+
   it.each([
     ['a saved key does not follow an exported URL', {}, undefined],
     [
@@ -380,7 +437,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     '%s',
     async (_label, exportedKey, expected) => {
       const api = await startFakeAutoMemApi();
-      let client: StdioMcpClient | undefined;
       try {
         await runCursorPluginHost({
           home,
@@ -393,73 +449,117 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
           },
           env: { AUTOMEM_API_URL: api.url, ...exportedKey },
         });
-        // This checkout's server, with exactly the settings the published one would get.
-        client = new StdioMcpClient(
-          process.execPath,
-          ['--import', import.meta.resolve('tsx'), path.join(ROOT, 'src/index.ts')],
-          { PATH: process.env.PATH, HOME: home, ...startedWith() },
-          home
-        );
-        await client.initialize();
-        await client.request('tools/call', { name: 'recall_memory', arguments: { query: 'x' } });
-        const recalls = api.requests.filter((request) => request.path.startsWith('/recall'));
-        expect(recalls.map((request) => request.authorization)).toEqual([expected]);
+        await recallAsStarted();
+        expect(keysSent(api)).toEqual([expected]);
         expect(JSON.stringify(api.requests)).not.toContain('fake-key-for-a');
       } finally {
-        await client?.close();
         await api.close();
       }
     },
     HOST_TIMEOUT
   );
 
-  // A known limit that plugins/automem/README.md warns about, not a wish.
-  describe.each(['the installer', 'hand'])(
-    'with automem enabled in Claude Code and a copy made by %s',
-    (madeBy) => {
-      const rest = { AUTOMEM_API_URL: 'http://127.0.0.1:9', AUTOMEM_API_KEY: 'fake-saved-key' };
+  describe('with automem enabled in Claude Code', () => {
+    const bridgeUrl = 'https://bridge.example/mcp';
+    let saved: Awaited<ReturnType<typeof startFakeAutoMemApi>>;
+    let exported: Awaited<ReturnType<typeof startFakeAutoMemApi>>;
+    beforeEach(async () => {
+      // Taken before an install changes the folder, which holds the switching manifest here.
+      fs.cpSync(pluginDir, path.join(home, 'marketplace/automem'), { recursive: true });
+      [saved, exported] = await Promise.all([startFakeAutoMemApi(), startFakeAutoMemApi()]);
+    });
+    afterEach(async () => {
+      await Promise.all([saved.close(), exported.close()]);
+    });
 
-      it.each([
-        ['nothing exported', false, {}],
-        ['only a bridge URL exported', true, {}],
-        [
-          'the API pair exported',
-          false,
-          { AUTOMEM_API_URL: 'http://127.0.0.1:7', AUTOMEM_API_KEY: 'fake-exported-key' },
-        ],
-      ])(
-        'Cursor starts the server of the Claude Code copy (%s)',
-        async (_label, exportBridge, pair) => {
-          // The folder still holds the switching manifest that beforeEach rendered.
-          enableClaudePlugin(home, pluginDir);
-          if (madeBy === 'the installer') {
-            const connection = { endpoint: rest.AUTOMEM_API_URL, apiKey: rest.AUTOMEM_API_KEY };
-            installCursorPlugin({ homeDir: home, quiet: true, connection });
-          }
-          const { servers } = await runCursorPluginHost({
-            home,
-            path: stubPath,
-            saved: madeBy === 'hand' ? { automem: rest } : {},
-            env: { ...pair, ...(exportBridge ? { AUTOMEM_MCP_URL: mcpUrl } : {}) },
-          });
-          expect(servers.map((server) => server.identifier)).toEqual(['plugin-automem-memory']);
-          expect(requests).toEqual([]);
-          // No connection file, and no saved value.
-          const started = startedWith();
-          expect(started).toEqual({
-            AUTOMEM_API_URL: '',
-            AUTOMEM_API_KEY: '',
-            ...pair,
-            AUTOMEM_REQUIRE_API_URL: '1',
-            AUTOMEM_FORM_API_URL: '',
-            AUTOMEM_FORM_API_KEY: '',
-          });
-          expect(describeUnexpandedSettings(started).refuseCalls).toBe(
-            'AUTOMEM_API_URL' in pair ? undefined : true
-          );
-        },
-        HOST_TIMEOUT
-      );
+    const inClaudeCode = () => enableClaudePlugin(home, path.join(home, 'marketplace/automem'));
+    const inCursor = (connection?: { transport: 'remote'; auth: 'oauth'; mcpUrl: string }) =>
+      installCursorPlugin({
+        homeDir: home,
+        quiet: true,
+        connection: connection ?? { endpoint: saved.url, apiKey: 'fake-saved-key' },
+      });
+    /** What Cursor starts is the Claude Code copy: no connection file, and no saved value. */
+    async function startCursor(env: Record<string, string> = {}, form = {}): Promise<void> {
+      const { servers } = await runCursorPluginHost({
+        home,
+        path: stubPath,
+        saved: { automem: form },
+        env,
+      });
+      expect(servers.map((server) => server.identifier)).toEqual(['plugin-automem-memory']);
+      expect(startedWith()).toEqual({
+        AUTOMEM_API_URL: '',
+        AUTOMEM_API_KEY: '',
+        ...env,
+        AUTOMEM_REQUIRE_API_URL: '1',
+        AUTOMEM_FORM_API_URL: '',
+        AUTOMEM_FORM_API_KEY: '',
+        AUTOMEM_FALLBACK_CONNECTION: 'cursor',
+      });
     }
-  );
+
+    it.each([
+      ['Claude Code first', () => [inClaudeCode(), inCursor()]],
+      ['Cursor first', () => [inCursor(), inClaudeCode()]],
+      ['a second run', () => [inClaudeCode(), inCursor(), inCursor()]],
+    ])(
+      'its server uses the connection the installer saved for Cursor (%s)',
+      async (_label, setUp) => {
+        setUp();
+        await startCursor();
+        await recallAsStarted();
+        expect(keysSent(saved)).toEqual(['Bearer fake-saved-key']);
+      },
+      HOST_TIMEOUT
+    );
+
+    it(
+      'an exported pair still wins',
+      async () => {
+        inClaudeCode();
+        inCursor();
+        await startCursor({
+          AUTOMEM_API_URL: exported.url,
+          AUTOMEM_API_KEY: 'fake-exported-key',
+        });
+        await recallAsStarted();
+        expect(keysSent(exported)).toEqual(['Bearer fake-exported-key']);
+        expect(saved.requests).toEqual([]);
+      },
+      HOST_TIMEOUT
+    );
+
+    it(
+      'an exported key alone does not go to the saved server',
+      async () => {
+        inClaudeCode();
+        inCursor();
+        await startCursor({ AUTOMEM_API_KEY: 'fake-exported-key' });
+        await recallAsStarted();
+        expect(keysSent(saved)).toEqual(['Bearer fake-saved-key']);
+      },
+      HOST_TIMEOUT
+    );
+
+    // Known limits that plugins/automem/README.md warns about, not wishes. The call is
+    // refused: a remote install never turns into a local one that nobody asked for.
+    it.each([
+      ['a remote copy from the installer', true],
+      ['a copy made by hand, with a saved form', false],
+    ])(
+      'memory calls are refused beside %s',
+      async (_label, remote) => {
+        inClaudeCode();
+        if (remote) inCursor({ transport: 'remote', auth: 'oauth', mcpUrl: bridgeUrl });
+        await startCursor(
+          {},
+          remote ? {} : { AUTOMEM_API_URL: saved.url, AUTOMEM_API_KEY: 'fake-saved-key' }
+        );
+        expect(JSON.stringify(await recallAsStarted())).toContain('Memory calls are refused');
+        expect(saved.requests).toEqual([]);
+      },
+      HOST_TIMEOUT
+    );
+  });
 });
