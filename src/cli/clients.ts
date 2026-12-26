@@ -7,6 +7,8 @@
  * module and the cloud-provisioning stack).
  */
 
+import type { RemoteCapability } from './connection.js';
+
 export const AGENT_CLIENTS = [
   'codex',
   'claude-code',
@@ -17,6 +19,16 @@ export const AGENT_CLIENTS = [
 ] as const;
 
 export type AgentClient = (typeof AGENT_CLIENTS)[number];
+
+/** The names users know the clients by. */
+export const CLIENT_LABELS: Record<AgentClient, string> = {
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
+  cursor: 'Cursor',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes',
+  grok: 'Grok Build',
+};
 
 /** Pre-selected when the installer runs without an explicit --clients list. */
 export const DEFAULT_AGENT_CLIENTS = [
@@ -58,3 +70,23 @@ export const UNINSTALL_PLATFORMS = [
  * server mode and skips dotenv-banner silencing).
  */
 export const HOST_SETUP_COMMANDS = [...AGENT_CLIENTS, ...STANDALONE_PLATFORMS] as const;
+
+const FULL_REMOTE: RemoteCapability = { oauth: true, header: true };
+
+/**
+ * Which remote connections the installer can set up for each host: sign-in with
+ * OAuth at the MCP bridge, or a token in a header. Null means local only. OpenClaw
+ * needs a newer release for remote servers, and its plugin calls the REST API.
+ */
+export const CLIENT_REMOTE_CAPABILITY: Record<
+  AgentClient | (typeof STANDALONE_PLATFORMS)[number],
+  RemoteCapability | null
+> = {
+  codex: FULL_REMOTE,
+  'claude-code': FULL_REMOTE,
+  cursor: FULL_REMOTE,
+  openclaw: null,
+  hermes: FULL_REMOTE,
+  grok: FULL_REMOTE,
+  copilot: FULL_REMOTE,
+};
