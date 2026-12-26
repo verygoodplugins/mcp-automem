@@ -681,6 +681,145 @@ describe('setClaudeUserServer', () => {
   });
 });
 
+// Every entry that reads the token file sends what is in it to its own address. On Windows the
+// installer keeps no such file.
+describe.skipIf(process.platform === 'win32')('moving a header connection to a new bridge', () => {
+  const oldUrl = 'https://old.example/mcp';
+  const tokenFile = () => path.join(automemFolder(), 'mcp-headers.json');
+  const tokenOf = (url: string) => (url === oldUrl ? 'fake-old-token' : 'fake-bridge-token');
+  let earlier: Record<string, unknown>;
+  let leaks: string[];
+
+  /** Notes every server that could now read the token of another bridge. */
+  const look = (when: string) => {
+    if (!fs.existsSync(tokenFile())) return;
+    const held = JSON.parse(fs.readFileSync(tokenFile(), 'utf8'))['X-API-Key'];
+    for (const [name, entry] of Object.entries(readServers())) {
+      const { url, headersHelper } = entry as { url?: string; headersHelper?: string };
+      if (headersHelper && held !== tokenOf(url!)) leaks.push(`${name} at ${url}, ${when}`);
+    }
+  };
+  type Answer = (args: string[], run: () => PluginCommandResult) => PluginCommandResult;
+  const move = (change: Answer) => {
+    const watched: typeof runCommand = (command, args, options) => {
+      const step = args.slice(0, 3).join(' ');
+      look(`before ${step}`);
+      const result = change(args, () => runCommand(command, args, options));
+      look(`after ${step}`);
+      return result;
+    };
+    const run = { connection: header, homeDir, runCommand: watched, dryRun: false };
+    let error: InstallError | undefined;
+    try {
+      setClaudeUserServer(run);
+    } catch (thrown) {
+      error = thrown as InstallError;
+    }
+    look('at the end');
+    expect(leaks).toEqual([]);
+    expect(`${error?.message} ${error?.hint}`).not.toContain('fake-');
+    return error;
+  };
+  const isStep = (args: string[], verb: string, name: string) =>
+    args[1] === verb && args[2] === name;
+  const nothingChanged = () => {
+    expect(readServers()).toEqual(earlier);
+    expect(liveFilesContaining(homeDir, 'fake-old-token')).toEqual([tokenFile()]);
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([]);
+    const { url } = JSON.parse(
+      fs.readFileSync(path.join(automemFolder(), 'mcp-entry.json'), 'utf8')
+    );
+    expect(url).toBe(oldUrl);
+  };
+  const moved = () => {
+    expect(readServers()).toMatchObject({ memory: { url: mcpUrl }, other });
+    expect(Object.keys(readServers()).sort()).toEqual(['memory', 'other']);
+    expect(liveFilesContaining(homeDir, 'fake-bridge-token')).toEqual([tokenFile()]);
+    expect(liveFilesContaining(homeDir, 'fake-old-token')).toEqual([]);
+  };
+
+  beforeEach(() => {
+    set({ ...header, mcpUrl: oldUrl, token: 'fake-old-token' } as RemoteConnection);
+    const { memory } = readServers();
+    earlier = { other, memory, renamed: memory };
+    writeServers(earlier);
+    leaks = [];
+  });
+
+  it('takes every earlier server away before it saves the new token', () => {
+    expect(move((_args, run) => run())).toBeUndefined();
+    moved();
+  });
+
+  it.each(['renamed', 'memory'])('changes nothing when "%s" cannot be removed', (name) => {
+    for (const code of [1, 0]) {
+      const error = move((args, run) =>
+        isStep(args, 'remove', name) ? { ...no('error'), code } : run()
+      );
+      expect(error?.message).toContain(`"${name}"`);
+      expect(error?.hint).toContain(`claude mcp remove ${name} --scope user`);
+      nothingChanged();
+    }
+  });
+
+  it('puts all of them back, and their token first, when the new one is refused', () => {
+    let refused = false;
+    const error = move((args, run) => {
+      if (refused || !isStep(args, 'add-json', 'memory')) return run();
+      refused = true;
+      return no('error');
+    });
+    expect(error?.message).toMatch(/The earlier ones are back in place/);
+    nothingChanged();
+  });
+
+  it('names those that cannot be put back', () => {
+    const error = move((args, run) => (args[1] === 'add-json' ? no('error') : run()));
+    expect(error?.message).toMatch(/"renamed" and "memory" could not be put back/);
+    expect(readServers()).toEqual({ other });
+  });
+
+  it('puts none back that would read the new token when the old one cannot be restored', () => {
+    earlier = { renamed: earlier.renamed, memory: local };
+    writeServers(earlier);
+    const error = move((args, run) => {
+      if (!isStep(args, 'add-json', 'memory') || args[3] === '-') return run();
+      vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      return no('error');
+    });
+    expect(error?.message).toMatch(/"renamed" could not be put back/);
+    expect(readServers()).toEqual({ memory: local });
+  });
+
+  it('goes by what Claude Code holds, not by an exit code', () => {
+    // As when `claude` is stopped at its time limit after it wrote the file.
+    const error = move((args, run) => {
+      const result = run();
+      return args[0] === 'mcp' ? { ...result, code: 1 } : result;
+    });
+    expect(error).toBeUndefined();
+    moved();
+  });
+
+  it('refuses before any change when a server of a project reads the token file', () => {
+    const projects = { '/work/app': { mcpServers: { mine: earlier.memory } } };
+    fs.writeFileSync(userConfig(), JSON.stringify({ mcpServers: earlier, projects }));
+    const before = snapshot(homeDir);
+    calls = [];
+    expect(() => set(header, true)).toThrow(/"mine" of the project \/work\/app/);
+    const error = move((_args, run) => run());
+    expect(error?.hint).toContain('claude mcp remove mine --scope local');
+    expect(calls).toEqual([]);
+    expect(snapshot(homeDir)).toEqual(before);
+    // It may stay when the token is for its own bridge.
+    expect(
+      set({ ...header, mcpUrl: oldUrl, token: 'fake-old-token' } as RemoteConnection).stepsToDo
+    ).toEqual([]);
+  });
+});
+
 describe('leaving the remote plugin beside a server of the user', () => {
   const mine = { type: 'http', url: `${mcpUrl}?api_token=fake-user-token` };
   const elsewhere = { type: 'http', url: 'https://b.example/other/mcp' };

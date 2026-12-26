@@ -34,7 +34,7 @@ import {
   sameFile,
   sameMcpUrl,
 } from './host-toolkit.js';
-import { InstallError } from './install-error.js';
+import { InstallError, printableCause } from './install-error.js';
 import { describeOtherBridgeEntries, shellWord } from './kept-remote.js';
 import {
   hasOwnedFiles,
@@ -467,6 +467,16 @@ export interface ProjectServer {
   entry: unknown;
 }
 
+/** Every remote server of every project. Throws when the user's file cannot be read. */
+function remoteProjectServers(homeDir: string): ProjectServer[] {
+  const { projects } = readUserConfig(homeDir);
+  return Object.entries(isRecord(projects) ? projects : {}).flatMap(([folder, project]) =>
+    Object.entries(serversOf(project))
+      .filter(([, entry]) => isRecord(entry) && typeof entry.url === 'string')
+      .map(([name, entry]) => ({ folder, name, entry }))
+  );
+}
+
 /**
  * The servers of any project for the MCP bridge that is connected now. `claude mcp add` files a
  * server there unless it is told otherwise. The address goes with the connection, so call this
@@ -476,17 +486,12 @@ export function findProjectBridgeServers(
   homeDir: string,
   runCommand: PluginCommandRunner
 ): ProjectServer[] {
-  let projects: unknown;
+  let remotes: ProjectServer[];
   try {
-    ({ projects } = readUserConfig(homeDir));
+    remotes = remoteProjectServers(homeDir);
   } catch {
     return []; // Reported by what reads the user's servers.
   }
-  const remotes = Object.entries(isRecord(projects) ? projects : {}).flatMap(([folder, project]) =>
-    Object.entries(serversOf(project))
-      .filter(([, entry]) => isRecord(entry) && typeof entry.url === 'string')
-      .map(([name, entry]) => ({ folder, name, entry }))
-  );
   if (remotes.length === 0) return [];
   const urls = [
     readOwnedEntry(claudeFolder(homeDir))?.url,
@@ -604,26 +609,60 @@ export function setClaudeUserServer(
   }
   const { mcpUrl } = connection;
   const doubled = findDoubledUserServers({ homeDir, name: USER_SERVER, mcpUrl, runCommand });
+  const savesToken = HEADERS_FILE in privateFiles;
+  /** Whether that entry would send the token saved by this run to another address. */
+  const wouldLeak = (it: unknown) =>
+    savesToken && usesOwnHeadersFile(it, homeDir) && !(isRecord(it) && sameMcpUrl(it.url, mcpUrl));
+  const ofProject = remoteProjectServers(homeDir).find((server) => wouldLeak(server.entry));
+  if (ofProject) {
+    const { folder, name } = ofProject;
+    throw new InstallError(
+      `Refusing to save the token of this MCP bridge: the server "${name}" of the project ${folder} in ${claudeUserConfigPath(homeDir)} reads the same token file, and would send the token to another address.`,
+      `In that folder, run  ${removeCommand(name, 'local')}  and re-run the installer.`
+    );
+  }
   const earlier = readPluginBridge(homeDir, runCommand);
-  writeRemoteEntry(
-    claudeHome,
-    { server: USER_SERVER, url: connection.mcpUrl },
-    {
-      privateFiles,
-      stalePrivateFiles: HEADERS_FILE in privateFiles ? [] : [HEADERS_FILE],
-      dryRun,
-      quiet: true,
-      writeConfig: (step) => {
-        if (!step.dryRun) replaceUserServer(homeDir, current, entry, runCommand);
-      },
-    }
-  );
+  const inPlace = isDeepStrictEqual(current, entry);
+  const write = (step: { dryRun: boolean }) =>
+    writeRemoteEntry(
+      claudeHome,
+      { server: USER_SERVER, url: connection.mcpUrl },
+      {
+        privateFiles,
+        stalePrivateFiles: savesToken ? [] : [HEADERS_FILE],
+        dryRun: step.dryRun,
+        quiet: true,
+        writeConfig: (config) => {
+          if (config.dryRun || inPlace) return;
+          // The new entry holds no credential, so it may go in argv.
+          if (!addUserServer(homeDir, USER_SERVER, JSON.stringify(entry), runCommand)) {
+            throw new InstallError(
+              "Couldn't add the AutoMem server via `claude mcp add-json`.",
+              'Update Claude Code and re-run the installer.'
+            );
+          }
+        },
+      }
+    );
+  write({ dryRun: true });
   if (dryRun) return { stepsToDo };
+  // `claude mcp add-json` refuses a name that is taken, so an earlier entry goes first.
+  const goFirst = doubled.filter((name) => wouldLeak(servers[name]));
+  if (current !== undefined && !inPlace) goFirst.push(USER_SERVER);
+  replaceUserServers({
+    homeDir,
+    runCommand,
+    earlier: goFirst.map((name) => [name, servers[name]]),
+    write: () => write({ dryRun: false }),
+  });
   const notes: string[] = [];
   const copies = keyCopiesNote(homeDir, [current, ...doubled.map((name) => servers[name])]);
   if (copies) notes.push(copies);
   for (const name of doubled) {
-    if (runCommand('claude', removeArgs(name), CLAUDE_QUICK).code !== 0) {
+    if (
+      !goFirst.includes(name) &&
+      runCommand('claude', removeArgs(name), CLAUDE_QUICK).code !== 0
+    ) {
       stepsToDo.push(notRemovedStep([name]));
     } else {
       notes.push(`Claude Code: removed the earlier AutoMem server "${name}".`);
@@ -654,49 +693,94 @@ export function setClaudeUserServer(
   return { stepsToDo, notes, ...(removed.pluginGone ? { pluginGone: true } : {}) };
 }
 
-/** `claude mcp add-json` refuses a name that is taken, so an earlier entry goes first. */
-function replaceUserServer(
+/** Undefined when the file cannot be read. */
+function hasUserServer(homeDir: string, name: string): boolean | undefined {
+  try {
+    return readUserServers(homeDir)[name] !== undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Add a server under a name that is free. True once Claude Code holds it, also when `claude`
+ * was stopped at its time limit after the write. `input` is for `-`.
+ */
+function addUserServer(
   homeDir: string,
-  current: unknown,
-  entry: Record<string, unknown>,
-  runCommand: PluginCommandRunner
-): void {
-  if (isDeepStrictEqual(current, entry)) return;
-  const failure = (message: string, copies?: string) =>
-    new InstallError(
-      message,
-      ['Update Claude Code and re-run the installer.', copies].filter(Boolean).join(' ')
+  name: string,
+  json: string,
+  runCommand: PluginCommandRunner,
+  input?: string
+): boolean {
+  const args = ['mcp', 'add-json', name, json, '--scope', 'user'];
+  const options = input === undefined ? CLAUDE_QUICK : { ...CLAUDE_QUICK, input };
+  return runCommand('claude', args, options).code === 0 || hasUserServer(homeDir, name) === true;
+}
+
+/**
+ * Take earlier entries away, then `write` the token file and the new entry. An entry must never
+ * be there while that file holds the token of another bridge, because it sends what the file
+ * holds to its own address. So on a failure an entry comes back only after its token did.
+ */
+function replaceUserServers(params: {
+  homeDir: string;
+  runCommand: PluginCommandRunner;
+  earlier: ReadonlyArray<readonly [name: string, entry: unknown]>;
+  /** Puts the files back itself when it fails. */
+  write: () => void;
+}): void {
+  const { homeDir, runCommand, earlier, write } = params;
+  const file = headersFile(homeDir);
+  const readToken = () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined);
+  const token = readToken();
+  const gone: Array<readonly [name: string, entry: unknown]> = [];
+  try {
+    for (const [name, entry] of earlier) {
+      runCommand('claude', removeArgs(name), CLAUDE_QUICK);
+      if (hasUserServer(homeDir, name) !== false) {
+        throw new InstallError(
+          `Couldn't remove the earlier AutoMem server "${name}" via \`claude mcp remove\`.`,
+          `Run  ${removeCommand(name)}  and re-run the installer.`
+        );
+      }
+      gone.push([name, entry]);
+    }
+    write();
+  } catch (error) {
+    if (gone.length === 0) throw error;
+    let tokenIsBack = false;
+    try {
+      tokenIsBack = readToken() === token;
+      // Of no use without the new entry.
+      if (!tokenIsBack && hasUserServer(homeDir, USER_SERVER) === false) fs.rmSync(file);
+    } catch {
+      // Then what reads the file stays away.
+    }
+    const lost = gone.filter(([name, entry]) => {
+      if (!tokenIsBack && usesOwnHeadersFile(entry, homeDir)) return true;
+      // An earlier entry may hold the REST API key: stdin only.
+      return !addUserServer(homeDir, name, '-', runCommand, JSON.stringify(entry));
+    });
+    const [message, hint] =
+      error instanceof InstallError
+        ? [error.message, error.hint]
+        : [`Couldn't set up the AutoMem server. ${printableCause(error) ?? ''}`.trim()];
+    const state =
+      lost.length > 0
+        ? `The earlier AutoMem server ${lost.map(([name]) => `"${name}"`).join(' and ')} could not be put back.`
+        : gone.length > 1
+          ? 'The earlier ones are back in place.'
+          : 'The earlier one is back in place.';
+    const copies = keyCopiesNote(
+      homeDir,
+      lost.map(([, entry]) => entry)
     );
-  if (
-    current !== undefined &&
-    runCommand('claude', removeArgs(USER_SERVER), CLAUDE_QUICK).code !== 0
-  ) {
-    throw failure("Couldn't replace the earlier AutoMem server via `claude mcp remove`.");
-  }
-  // The new entry holds no credential, so it may go in argv.
-  const added = runCommand(
-    'claude',
-    ['mcp', 'add-json', USER_SERVER, JSON.stringify(entry), '--scope', 'user'],
-    CLAUDE_QUICK
-  );
-  if (added.code === 0) return;
-  if (current === undefined) {
-    throw failure("Couldn't add the AutoMem server via `claude mcp add-json`.");
-  }
-  // The earlier entry may hold the REST API key: stdin only.
-  const restored = runCommand('claude', ['mcp', 'add-json', USER_SERVER, '-', '--scope', 'user'], {
-    ...CLAUDE_QUICK,
-    input: JSON.stringify(current),
-  });
-  if (restored.code === 0) {
-    throw failure(
-      "Couldn't add the AutoMem server via `claude mcp add-json`. The earlier one is back in place."
+    throw new InstallError(
+      `${message} ${state}`,
+      [hint ?? 'Re-run the installer.', copies].filter(Boolean).join(' ')
     );
   }
-  throw failure(
-    "Couldn't add the AutoMem server via `claude mcp add-json`, and the earlier one could not be put back.",
-    keyCopiesNote(homeDir, [current])
-  );
 }
 
 /** Claude Code copies its config file by itself, so what an earlier entry held is still there. */
