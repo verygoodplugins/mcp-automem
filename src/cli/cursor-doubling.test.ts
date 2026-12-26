@@ -1,0 +1,123 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { claudeCopyStep, decideCursorDoubling } from './cursor-doubling.js';
+
+const commands = { installCommand: 'install again', uninstallCommand: 'uninstall cursor' };
+const files = { paths: ['/h/.cursor/mcp.json'], remove: false, own: true };
+const plugin = { path: '/h/plugin', remove: false };
+
+it('leaves two local servers to the warning that they always had', () => {
+  for (const asked of [true, false]) {
+    const found = { files: { ...files }, plugin: { ...plugin } };
+    expect(decideCursorDoubling({ ...found, ...commands, toBridge: false, asked })).toEqual(found);
+  }
+});
+
+it('removes its own registration beside a bridge when nobody can be asked', () => {
+  const unasked = { ...commands, asked: false };
+  expect(decideCursorDoubling({ ...unasked, files, toBridge: true })).toMatchObject({
+    files: { remove: true },
+    removalNote: expect.stringContaining('/h/.cursor/mcp.json'),
+  });
+  // The bridge can also be the one that is left behind.
+  expect(
+    decideCursorDoubling({ ...unasked, plugin: { ...plugin, bridge: true }, toBridge: false })
+  ).toMatchObject({ plugin: { remove: true }, removalNote: expect.any(String) });
+});
+
+it.each([
+  ['an entry of the user', { files: { ...files, own: false } }, false, 'did not write'],
+  ['a declined removal of files', { files }, true, '/h/.cursor/mcp.json'],
+  ['a declined removal of the plugin', { plugin }, true, '/h/plugin'],
+  [
+    'an entry to remove by hand',
+    { files: { paths: [], remove: false, own: true, projectRegistrations: ['/p/mcp.json'] } },
+    false,
+    '/p/mcp.json',
+  ],
+])('stops Cursor for %s', (_name, found, asked, text) => {
+  const { blocked } = decideCursorDoubling({ ...commands, ...found, asked, toBridge: true });
+  expect(blocked?.reason).toContain(text);
+  expect(blocked?.commands.at(-1)).toBe('install again');
+});
+
+describe("Claude Code's copy of the plugin", () => {
+  const REF = 'automem@verygoodplugins-mcp-automem';
+  let homeDir: string;
+  beforeEach(() => {
+    homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-claude-copy-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '');
+    vi.stubEnv('CLAUDE_CODE_PLUGIN_CACHE_DIR', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  const write = (file: string, content: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  };
+  /** What Claude Code leaves in its folder when the plugin is installed and on. */
+  const install = (folder: string, options: { recent?: boolean; scope?: string } = {}) => {
+    const { recent = true, scope = 'user' } = options;
+    const installPath = path.join(folder, 'copy');
+    const manifest = { name: 'automem', ...(recent ? { AUTOMEM_FALLBACK_CONNECTION: '1' } : {}) };
+    write(path.join(installPath, '.cursor-plugin', 'plugin.json'), JSON.stringify(manifest));
+    write(
+      path.join(folder, 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: { [REF]: [{ scope, installPath }] } })
+    );
+    write(path.join(folder, 'settings.json'), JSON.stringify({ enabledPlugins: { [REF]: true } }));
+  };
+  const step = (cursorMode: 'plugin' | 'files' = 'files') =>
+    claudeCopyStep({ homeDir, cursorMode });
+  const inHome = (...parts: string[]) => path.join(homeDir, ...parts);
+
+  it('is looked for where Cursor looks, whatever Claude Code is pointed at', () => {
+    install(inHome('.claude'));
+    expect(step()!.hint).toContain(`  claude plugin disable ${REF} --scope user `);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', inHome('.claude'));
+    expect(step()!.hint).toContain(`  claude plugin disable`);
+    // The printed command must act on the folder that Cursor reads.
+    vi.stubEnv('CLAUDE_CONFIG_DIR', inHome('elsewhere'));
+    vi.stubEnv('CLAUDE_CODE_PLUGIN_CACHE_DIR', inHome('cache'));
+    expect(step()!.hint).toContain(
+      `  env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin disable ${REF}`
+    );
+
+    fs.renameSync(inHome('.claude'), inHome('elsewhere'));
+    expect(step()).toBeUndefined();
+    vi.stubEnv('CLAUDE_CODE_PLUGIN_CACHE_DIR', inHome('elsewhere', 'plugins'));
+    expect(step()).toBeUndefined();
+  });
+
+  it('is not reported when Cursor loads none', () => {
+    const list = inHome('.claude', 'plugins', 'installed_plugins.json');
+    install(inHome('.claude'));
+    for (const content of ['{"version":2,"plugins":{}}', '{', '[]']) {
+      fs.writeFileSync(list, content);
+      expect(step()).toBeUndefined();
+    }
+    fs.rmSync(list);
+    expect(step()).toBeUndefined();
+    install(inHome('.claude'), { scope: 'project' });
+    expect(step()).toBeUndefined();
+    install(inHome('.claude'));
+    fs.writeFileSync(inHome('.claude', 'settings.json'), '{}');
+    expect(step()).toBeUndefined();
+  });
+
+  it('beside a local Cursor plugin is reported only when it is too old', () => {
+    install(inHome('.claude'));
+    expect(step('plugin')).toBeUndefined();
+    install(inHome('.claude'), { recent: false });
+    const { hint, replaces } = step('plugin')!;
+    expect(replaces).toBe(true);
+    expect(hint).toContain('are refused or go to http://127.0.0.1:8001');
+    expect(hint).toContain(`claude plugin update ${REF} --scope user`);
+    expect(hint).toContain(`claude plugin disable ${REF} --scope user`);
+    expect(step('files')!.hint).toContain('claude plugin update');
+  });
+});
