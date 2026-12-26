@@ -2,33 +2,80 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  assertEndpointFlag,
   CommonOptions,
   detectProjectName,
+  isAutoMemServerEntry,
+  isRecord,
   log,
   type MarkedBlockMarkers,
   parseCommonFlags,
   replaceTemplateVars,
   AUTOMEM_API_KEY_NAMES,
   AUTOMEM_ENDPOINT_NAMES,
-  parseEnvAssignment,
-  resolveInheritedApiKey,
+  backupPath,
+  copyConfigBackup,
+  mergeEnvContent,
+  removeEnvContentKeys,
+  readSavedApi,
+  resolveLocalApi,
+  sameMcpUrl,
   scanMarkedBlock,
   stripMarkedBlock,
   upsertMarkedBlock,
+  withBackupNote,
+  withUserSettings,
   writeFileWithBackup,
 } from './host-toolkit.js';
 import { CODEX_RULES_MARKERS } from './codex.js';
 import {
+  assertReplaceableMcpServer,
   buildAutoMemServerEntry,
+  buildRemoteAutoMemServerEntry,
+  findDoubledHermesServers,
+  HERMES_BRIDGE_TOKEN_NAME,
+  isHermesServerOff,
+  isOwnLocalHermesServer,
+  type HermesRun,
+  planHermesTokenLine,
   readExistingHermesCredentials,
+  readHermesMemoryProvider,
+  readHermesServers,
   removeHermesMemoryProvider,
   removeMcpServerEntry,
   resolveHermesPaths,
   upsertHermesMemoryProvider,
   upsertMcpServer,
+  upsertViaYaml,
 } from './hermes-config.js';
+import {
+  checkRemoteConnection,
+  type Connection,
+  type HostSetupResult,
+  type RemoteConnection,
+} from './connection.js';
+import {
+  asksForRemote,
+  expandConnectionArgs,
+  parseConnectionFlags,
+  type ConnectionFlags,
+} from './connection-input.js';
+import {
+  findKeptRemote,
+  hostFolderFlag,
+  sameHostCommand,
+  unknownApiError,
+  warnAboutOtherBridgeEntries,
+} from './kept-remote.js';
+import {
+  readOwnedEntry,
+  removeOwnedFiles,
+  writeOwnedEntry,
+  writeRemoteEntry,
+} from './ownership.js';
+import { PREVIEW_TOKEN, resolveStandaloneConnection } from './standalone-connection.js';
 import { renderHermesModeRules } from '../memory-policy/shared.js';
-import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
+import { AUTOMEM_NPX_COMMAND } from './templates.js';
 
 export type HermesInstallMode = 'mcp' | 'provider' | 'both';
 
@@ -37,6 +84,12 @@ export interface HermesSetupOptions extends CommonOptions {
   apiKey?: string;
   rulesPath?: string;
   mode?: HermesInstallMode;
+  /**
+   * How the MCP entry reaches AutoMem. Without it: the local server, from the fields
+   * above. The provider always calls the REST API, so `both` with a remote connection
+   * uses this for the entry and the fields above for the provider.
+   */
+  connection?: Connection;
 }
 
 const HERMES_TEMPLATE_ROOT = path.resolve(
@@ -65,112 +118,58 @@ function upsertRulesWithMarkers(existing: string | null, block: string, rulesPat
   return upsertMarkedBlock(cleaned, block, HERMES_RULES_MARKERS, rulesPath);
 }
 
-function formatEnvValue(value: string): string {
-  const needsQuotes = /[^A-Za-z0-9_@/:.,+-]/.test(value);
-  if (!needsQuotes) return value;
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
+type EnvFileOptions = Pick<CommonOptions, 'dryRun' | 'quiet'> & {
+  run?: HermesRun;
+};
 
-function mergeHermesEnvFile(
+/**
+ * Set and remove names in Hermes' `.env`, leaving every other line as it is. The old file
+ * is kept in an owner-only backup, because a line that goes may be the only copy of a key.
+ * Returns whether the file changed.
+ */
+function updateHermesEnvFile(
   envPath: string,
-  updates: Record<string, string | undefined>,
-  options: Pick<CommonOptions, 'dryRun' | 'quiet'>
-): void {
-  const filtered = Object.fromEntries(
-    Object.entries(updates).filter((entry): entry is [string, string] => Boolean(entry[1]))
-  );
-  if (Object.keys(filtered).length === 0) return;
-
-  if (options.dryRun) {
-    log(`[DRY RUN] Would write AutoMem environment to: ${envPath}`, options.quiet);
-    return;
-  }
-
-  const lines: Array<{ key?: string; exported?: boolean; line: string }> = [];
-  if (fs.existsSync(envPath)) {
-    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-      if (!line.trim()) {
-        lines.push({ line });
-        continue;
-      }
-      const assignment = parseEnvAssignment(line);
-      lines.push(
-        assignment ? { key: assignment.key, exported: assignment.exported, line } : { line }
-      );
-    }
-  }
-
-  const updatedKeys = new Set<string>();
-  for (const entry of lines) {
-    if (entry.key && Object.prototype.hasOwnProperty.call(filtered, entry.key)) {
-      // Put the `export ` prefix back rather than silently changing what the line
-      // means to a shell sourcing this file.
-      entry.line = `${entry.exported ? 'export ' : ''}${entry.key}=${formatEnvValue(filtered[entry.key])}`;
-      updatedKeys.add(entry.key);
-    }
-  }
-  for (const [key, value] of Object.entries(filtered)) {
-    if (!updatedKeys.has(key)) {
-      lines.push({ key, line: `${key}=${formatEnvValue(value)}` });
-    }
-  }
-
-  const content = lines
-    .map((entry) => entry.line)
-    .join('\n')
-    .replace(/\s+$/, '');
-  fs.mkdirSync(path.dirname(envPath), { recursive: true });
-  fs.writeFileSync(envPath, content.length ? `${content}\n` : '', {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  try {
-    fs.chmodSync(envPath, 0o600);
-  } catch {
-    // Best effort on platforms that do not support POSIX chmod.
-  }
-  log(`✅ Updated Hermes environment: ${path.basename(envPath)}`, options.quiet);
-}
-
-function removeHermesEnvKeys(
-  envPath: string,
-  keys: string[],
-  options: Pick<CommonOptions, 'dryRun' | 'quiet'>
+  change: { set?: Record<string, string | undefined>; remove?: readonly string[] },
+  options: EnvFileOptions
 ): boolean {
-  if (!fs.existsSync(envPath)) return false;
-  const keySet = new Set(keys);
-  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-  const filtered = lines.filter((line) => {
-    const assignment = parseEnvAssignment(line);
-    return !assignment || !keySet.has(assignment.key);
-  });
-  if (filtered.join('\n') === lines.join('\n')) return false;
-
-  if (options.dryRun) {
-    log(`[DRY RUN] Would remove AutoMem Hermes environment keys from: ${envPath}`, options.quiet);
+  const existed = fs.existsSync(envPath);
+  const current = existed ? fs.readFileSync(envPath, 'utf8') : '';
+  const set = Object.fromEntries(
+    Object.entries(change.set ?? {}).filter((entry): entry is [string, string] => Boolean(entry[1]))
+  );
+  const content = mergeEnvContent(removeEnvContentKeys(current, change.remove ?? []), set);
+  const keepPrivate = () => {
+    try {
+      fs.chmodSync(envPath, 0o600);
+    } catch {
+      // Best effort on platforms that do not support POSIX chmod.
+    }
+  };
+  if (content.trimEnd() === current.trimEnd()) {
+    if (existed && Object.keys(set).length > 0 && !options.dryRun) keepPrivate();
     return false;
   }
 
-  const content = filtered.join('\n').replace(/\s+$/, '');
-  fs.writeFileSync(envPath, content.length ? `${content}\n` : '', {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  try {
-    fs.chmodSync(envPath, 0o600);
-  } catch {
-    // Best effort on platforms that do not support POSIX chmod.
+  if (options.dryRun) {
+    log(`[DRY RUN] Would update the AutoMem settings in: ${envPath}`, options.quiet);
+    return false;
   }
-  log(`🗑️  Removed AutoMem Hermes environment keys from ${path.basename(envPath)}`, options.quiet);
+  fs.mkdirSync(path.dirname(envPath), { recursive: true });
+  if (existed && !options.run?.envChanged) {
+    const backup = backupPath(envPath);
+    copyConfigBackup(envPath, backup, true);
+    log(`📦 Backup created: ${backup}`, options.quiet);
+  }
+  fs.writeFileSync(envPath, content, { encoding: 'utf8', mode: 0o600 });
+  if (options.run) options.run.envChanged = true;
+  keepPrivate();
+  log(`✅ Updated Hermes environment: ${path.basename(envPath)}`, options.quiet);
   return true;
 }
 
-function installHermesProvider(
+function installHermesProviderFiles(
   paths: ReturnType<typeof resolveHermesPaths>,
-  endpoint: string,
-  apiKey: string | undefined,
-  providerToolsEnabled: boolean,
-  options: Pick<CommonOptions, 'dryRun' | 'quiet'>
+  options: EnvFileOptions
 ): void {
   const providerRoot = path.join(paths.home, 'plugins', HERMES_PROVIDER_NAME);
   const files = ['__init__.py', 'plugin.yaml', 'cli.py', 'automem_policy.py'];
@@ -180,22 +179,29 @@ function installHermesProvider(
     const content = fs.readFileSync(sourcePath, 'utf8');
     writeFileWithBackup(targetPath, content, options);
   }
+}
 
+function enableHermesProvider(
+  paths: ReturnType<typeof resolveHermesPaths>,
+  endpoint: string,
+  apiKey: string | undefined,
+  providerToolsEnabled: boolean,
+  options: EnvFileOptions
+): void {
   const envPath = path.join(paths.home, '.env');
-  // An absent update is not a deletion — mergeHermesEnvFile drops undefined values so
-  // unrelated settings survive a partial write. So when no key resolved for this run,
-  // the persisted one has to be removed explicitly: rewriting AUTOMEM_API_URL to a new
+  // An absent value is not a deletion. So when no key resolved for this run, the
+  // persisted one has to be removed explicitly: rewriting AUTOMEM_API_URL to a new
   // endpoint while leaving the old credential in place makes the provider send that
   // credential to the new host. Both supported names go, since either authenticates.
-  if (!apiKey) {
-    removeHermesEnvKeys(envPath, [...AUTOMEM_API_KEY_NAMES], options);
-  }
-  mergeHermesEnvFile(
+  updateHermesEnvFile(
     envPath,
     {
-      AUTOMEM_API_URL: endpoint,
-      AUTOMEM_API_KEY: apiKey,
-      AUTOMEM_HERMES_PROVIDER_TOOLS: providerToolsEnabled ? 'true' : 'false',
+      remove: apiKey ? [] : AUTOMEM_API_KEY_NAMES,
+      set: {
+        AUTOMEM_API_URL: endpoint,
+        AUTOMEM_API_KEY: apiKey,
+        AUTOMEM_HERMES_PROVIDER_TOOLS: providerToolsEnabled ? 'true' : 'false',
+      },
     },
     options
   );
@@ -203,31 +209,121 @@ function installHermesProvider(
   upsertHermesMemoryProvider(paths.configPath, HERMES_PROVIDER_NAME, options);
 }
 
-export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<void> {
-  const paths = resolveHermesPaths({ dir: cliOptions.targetDir });
-  const projectName = cliOptions.projectName ?? detectProjectName();
-  const mode = cliOptions.mode ?? 'mcp';
+/**
+ * Write the entry for the MCP bridge, and its token to `.env` in header mode. The record
+ * says whether the token line is ours: only then is it changed or removed later.
+ */
+function connectHermesToBridge(
+  paths: ReturnType<typeof resolveHermesPaths>,
+  connection: RemoteConnection,
+  replaced: unknown,
+  tokenLine: { write: boolean; remove: boolean },
+  options: EnvFileOptions
+): void {
+  const envPath = path.join(paths.home, '.env');
+  const entry = withUserSettings(buildRemoteAutoMemServerEntry(connection), replaced);
+  const change = {
+    set:
+      tokenLine.write && connection.auth === 'header'
+        ? { [HERMES_BRIDGE_TOKEN_NAME]: connection.token }
+        : {},
+    remove: tokenLine.remove ? [HERMES_BRIDGE_TOKEN_NAME] : [],
+  };
+  const record = { server: HERMES_MCP_SERVER_NAME, url: connection.mcpUrl };
+  writeRemoteEntry(
+    paths.home,
+    // A line that goes stays on record until it is gone.
+    {
+      ...record,
+      env: tokenLine.write || tokenLine.remove ? HERMES_BRIDGE_TOKEN_NAME : undefined,
+    },
+    {
+      ...options,
+      writeConfig: (step) => {
+        const before = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : undefined;
+        const changed = updateHermesEnvFile(envPath, change, { ...step, run: options.run });
+        try {
+          upsertViaYaml(paths.configPath, HERMES_MCP_SERVER_NAME, entry, {
+            ...step,
+            run: options.run,
+          });
+        } catch (error) {
+          // The entry still in the config needs the token it had.
+          if (changed && before !== undefined) fs.writeFileSync(envPath, before, 'utf8');
+          else if (changed) fs.rmSync(envPath, { force: true });
+          throw error;
+        }
+      },
+    }
+  );
+  if (tokenLine.remove) writeOwnedEntry(paths.home, record, options);
+}
+
+/** The REST endpoint and key, for the local server and the provider. */
+function resolveRestApi(
+  cliOptions: HermesSetupOptions,
+  paths: ReturnType<typeof resolveHermesPaths>,
+  /** The entry under our name. */
+  current: unknown,
+  /** The entries that go in this run. */
+  removed: readonly unknown[]
+): { endpoint: string; apiKey?: string; known: boolean } {
+  const { connection } = cliOptions;
+  const given = connection?.transport === 'stdio' ? connection : undefined;
   // Preserve credentials already installed for Hermes so a re-run (e.g. to
   // switch --mode) without flags or env vars does not clobber a remote
   // endpoint/key with the local default. Explicit flags and env still win.
-  const existing = readExistingHermesCredentials(paths);
-  // `||` not `??`: an empty-string env var must fall through to the next
-  // source, matching the server's own resolution in src/index.ts.
-  const endpoint =
-    cliOptions.endpoint ||
-    process.env.AUTOMEM_API_URL ||
-    process.env.AUTOMEM_ENDPOINT ||
-    existing.endpoint ||
-    DEFAULT_AUTOMEM_API_URL;
-  // A key belongs to the endpoint it was issued for: an exported key must not follow
-  // `--endpoint <other>` to a host it was never issued for, and neither must the key
-  // already installed for Hermes when the endpoint changes underneath it.
-  const apiKey = resolveInheritedApiKey({
-    endpoint,
-    explicitKey: cliOptions.apiKey,
-    storedEndpoint: existing.endpoint,
-    storedKey: existing.apiKey,
+  return resolveLocalApi({
+    endpoint: given ? given.apiUrl : cliOptions.endpoint,
+    apiKey: given ? given.apiKey : cliOptions.apiKey,
+    configPath: paths.configPath,
+    saved: [
+      {
+        ...readExistingHermesCredentials(paths),
+        off: isHermesServerOff(current) && Boolean(readSavedApi(current).endpoint),
+      },
+      ...removed.map((entry) => ({ ...readSavedApi(entry), off: isHermesServerOff(entry) })),
+    ],
   });
+}
+
+export async function applyHermesSetup(options: HermesSetupOptions): Promise<HostSetupResult> {
+  assertEndpointFlag(options.endpoint);
+  const run: HermesRun = {};
+  const cliOptions = { ...options, run };
+  const paths = resolveHermesPaths({ dir: cliOptions.targetDir });
+  const projectName = cliOptions.projectName ?? detectProjectName();
+  // A run that names no mode keeps the one that is set up, when it keeps the connection too.
+  const setUp =
+    readHermesMemoryProvider(paths.configPath) === HERMES_PROVIDER_NAME ? 'both' : 'mcp';
+  const { connection } = cliOptions;
+  const remote =
+    connection?.transport === 'remote' && cliOptions.mode !== 'provider'
+      ? checkRemoteConnection(connection)
+      : undefined;
+  const owned = readOwnedEntry(paths.home);
+  // Without a server in this run: a remote entry of the user's own stays in every mode,
+  // and the bridge connection stays unless the run asks for the provider alone.
+  const remoteThere = connection
+    ? undefined
+    : findKeptRemote(readHermesServers(paths.configPath), {
+        host: 'hermes',
+        configPath: paths.configPath,
+        name: HERMES_MCP_SERVER_NAME,
+        owned,
+        switchCommand: sameHostCommand('hermes', {
+          dir: hostFolderFlag(paths.home, '.hermes', cliOptions.targetDir),
+          rules: cliOptions.rulesPath,
+          name: cliOptions.projectName,
+          mode: cliOptions.mode ?? (setUp === 'both' ? setUp : undefined),
+        }),
+      });
+  const kept =
+    cliOptions.keepRemote && !(remoteThere?.recorded && cliOptions.mode === 'provider')
+      ? remoteThere
+      : undefined;
+  const mode = cliOptions.mode ?? (kept ? setUp : 'mcp');
+  const onlyRefreshes = kept !== undefined && cliOptions.mode === undefined;
   const rulesPath = cliOptions.rulesPath ?? paths.agentsPath;
 
   log(`\n🔧 Setting up Hermes AutoMem for: ${projectName}`, cliOptions.quiet);
@@ -253,63 +349,182 @@ export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<
   const existingContent = fs.existsSync(rulesPath) ? fs.readFileSync(rulesPath, 'utf8') : null;
   const finalContent = upsertRulesWithMarkers(existingContent, processed, rulesPath);
 
-  if (mode === 'provider') {
-    removeMcpServerEntry(paths.configPath, HERMES_MCP_SERVER_NAME, {
-      dryRun: cliOptions.dryRun,
-      quiet: cliOptions.quiet,
-    });
-    removeMcpServerEntry(paths.configPath, 'memory', {
-      dryRun: cliOptions.dryRun,
-      quiet: cliOptions.quiet,
-      onlyIfAutoMem: true,
+  if (mode !== 'provider' && (connection || (remoteThere && !kept))) {
+    assertReplaceableMcpServer(paths.configPath, HERMES_MCP_SERVER_NAME, {
+      owned,
+      url: remote?.mcpUrl,
     });
   }
 
-  if (mode === 'mcp' || mode === 'both') {
-    removeMcpServerEntry(paths.configPath, 'memory', {
-      dryRun: cliOptions.dryRun,
-      quiet: cliOptions.quiet,
-      onlyIfAutoMem: true,
-    });
-  }
+  const servers = readHermesServers(paths.configPath);
+  // The installer's own servers under other names. Provider mode does not stop for one that
+  // the user wrote: it adds no server, and leaves that one.
+  const doubled =
+    mode === 'provider'
+      ? Object.keys(servers).filter(
+          (name) => name !== HERMES_MCP_SERVER_NAME && isOwnLocalHermesServer(name, servers[name])
+        )
+      : kept
+        ? []
+        : findDoubledHermesServers(paths.configPath, { owned, url: remote?.mcpUrl });
 
-  if (mode === 'mcp') {
-    removeHermesMemoryProvider(paths.configPath, HERMES_PROVIDER_NAME, {
-      dryRun: cliOptions.dryRun,
-      quiet: cliOptions.quiet,
-    });
-    // The provider was just uninstalled, so its dotenv credentials are dead config —
-    // and worse than dead: Hermes loads this file before MCP discovery, so a key left
-    // here for the previous endpoint is inherited by the MCP server whose entry now
-    // names a different one. Removing the endpoint names too, since they belong to the
-    // provider that is going away; a later re-run recovers both from config.yaml.
-    removeHermesEnvKeys(
-      path.join(paths.home, '.env'),
-      ['AUTOMEM_HERMES_PROVIDER_TOOLS', ...AUTOMEM_API_KEY_NAMES, ...AUTOMEM_ENDPOINT_NAMES],
-      cliOptions
+  const usesRest = !onlyRefreshes && (mode !== 'mcp' || !(remote || kept));
+  // Not one that is another server: its settings are not meant for AutoMem.
+  const current = servers[HERMES_MCP_SERVER_NAME];
+  const isOurs =
+    isAutoMemServerEntry(current, { name: HERMES_MCP_SERVER_NAME, owned }) ||
+    (remote && isRecord(current) && sameMcpUrl(current.url, remote.mcpUrl));
+  const replaced = isOurs ? current : servers[doubled[0]];
+  // This command always took the name `automem` for itself. The user has to hear of it, so
+  // it is not silenced by --quiet.
+  const isOther = !isOurs && current !== undefined && current !== null;
+  const warnAboutOtherServer = (verb: 'remove' | 'replace') =>
+    console.warn(
+      `Warning: the MCP server "${HERMES_MCP_SERVER_NAME}" in ${paths.configPath} did not look like AutoMem. ` +
+        (cliOptions.dryRun
+          ? `This run would ${verb} it, and keep the old entry in a backup.`
+          : `This run ${verb}d it. The old entry is in the backup ${run.configBackup}.`)
     );
+  const { endpoint, apiKey, known } = usesRest
+    ? resolveRestApi(
+        cliOptions,
+        paths,
+        current,
+        doubled.map((name) => servers[name])
+      )
+    : { endpoint: '', apiKey: undefined, known: true };
+  if (!known && (remote || owned)) {
+    // The default is a server on this computer. A bridge setup removes the saved API URL
+    // and key, so this would end there without a word.
+    throw unknownApiError(mode === 'mcp' ? undefined : 'The Hermes memory provider');
   }
 
-  if (mode === 'mcp' || mode === 'both') {
-    const entry = buildAutoMemServerEntry(endpoint, apiKey);
+  const ownsTokenLine = owned?.env === HERMES_BRIDGE_TOKEN_NAME;
+  const writesTokenLine =
+    remote?.auth === 'header' &&
+    planHermesTokenLine(paths, {
+      owned,
+      token: remote.token === PREVIEW_TOKEN ? undefined : remote.token,
+      replaced: [HERMES_MCP_SERVER_NAME, ...doubled],
+    });
+
+  const connect = (step: EnvFileOptions) => {
+    if (!remote) return;
+    const tokenLine = {
+      write: writesTokenLine,
+      remove: remote.auth === 'oauth' && ownsTokenLine,
+    };
+    connectHermesToBridge(paths, remote, replaced, tokenLine, step);
+  };
+  // What can still refuse the bridge has to do so before the first write.
+  if (!cliOptions.dryRun) connect({ dryRun: true, quiet: true });
+
+  if (kept) console.error(kept.text);
+  else if (remoteThere && !remoteThere.recorded) console.error(remoteThere.text);
+
+  // From here on each new place is written before the old one is removed. The old one may be
+  // the only copy of the API URL and key, and a run that fails in between can then be
+  // finished by running it again.
+  if (mode === 'provider' || mode === 'both') {
+    installHermesProviderFiles(paths, cliOptions);
+    if (!onlyRefreshes) {
+      enableHermesProvider(paths, endpoint, apiKey, mode === 'provider', cliOptions);
+    }
+  }
+  connect(cliOptions);
+  if (!remote && !kept && (mode === 'mcp' || mode === 'both')) {
+    const entry = withUserSettings(buildAutoMemServerEntry(endpoint, apiKey), replaced);
     const result = await upsertMcpServer(paths, HERMES_MCP_SERVER_NAME, entry, {
       dryRun: cliOptions.dryRun,
       quiet: cliOptions.quiet,
+      run,
     });
+    if (isOther) warnAboutOtherServer('replace');
 
     if (result.method === 'yaml' && result.changed) {
       log('✅ Registered AutoMem MCP server in config.yaml', cliOptions.quiet);
     }
   }
 
-  if (mode === 'provider' || mode === 'both') {
-    installHermesProvider(paths, endpoint, apiKey, mode === 'provider', cliOptions);
+  if (mode === 'provider') {
+    const onlyIfAutoMem = connection !== undefined || remoteThere?.recorded === false;
+    removeMcpServerEntry(paths.configPath, HERMES_MCP_SERVER_NAME, {
+      dryRun: cliOptions.dryRun,
+      quiet: cliOptions.quiet,
+      onlyIfAutoMem,
+      owned,
+      run,
+    });
+    if (isOther && !onlyIfAutoMem) warnAboutOtherServer('remove');
+    if (owned && isRecord(current) && sameMcpUrl(current.url, owned.url)) {
+      // Not silenced by --quiet: the user asked for a mode, not for this.
+      console.warn(
+        `${cliOptions.dryRun ? 'Would remove' : 'Removed'} the MCP bridge connection "${HERMES_MCP_SERVER_NAME}" from ${paths.configPath}. ` +
+          'Provider mode has no MCP server, and the provider uses the AutoMem API.'
+      );
+    }
+  }
+
+  // Beside a server that is not known to be AutoMem, what is set up now stays.
+  const settled = !kept || kept.recorded;
+  if (settled || mode === 'provider') {
+    removeMcpServerEntry(paths.configPath, 'memory', {
+      dryRun: cliOptions.dryRun,
+      quiet: cliOptions.quiet,
+      onlyIfAutoMem: true,
+      run,
+    });
+    for (const name of doubled.filter((it) => it !== 'memory')) {
+      removeMcpServerEntry(paths.configPath, name, cliOptions);
+    }
+  }
+
+  if (mode === 'mcp' && settled) {
+    removeHermesMemoryProvider(paths.configPath, HERMES_PROVIDER_NAME, {
+      dryRun: cliOptions.dryRun,
+      quiet: cliOptions.quiet,
+      run,
+    });
+    // The provider was just uninstalled, so its dotenv credentials are dead config —
+    // and worse than dead: Hermes loads this file before MCP discovery, so a key left
+    // here for the previous endpoint is inherited by the MCP server whose entry now
+    // names a different one. Removing the endpoint names too, since they belong to the
+    // provider that is going away; a later re-run recovers both from config.yaml.
+    updateHermesEnvFile(
+      path.join(paths.home, '.env'),
+      {
+        remove: [
+          'AUTOMEM_HERMES_PROVIDER_TOOLS',
+          ...AUTOMEM_API_KEY_NAMES,
+          ...AUTOMEM_ENDPOINT_NAMES,
+        ],
+      },
+      cliOptions
+    );
+  }
+
+  if (!remote && !kept) {
+    // Only provider mode gets here with another entry for the bridge; the others stop.
+    warnAboutOtherBridgeEntries(readHermesServers(paths.configPath), {
+      configPath: paths.configPath,
+      owned,
+      dryRun: cliOptions.dryRun,
+    });
+    // No entry uses the bridge now, so its token and record go too.
+    if (ownsTokenLine) {
+      updateHermesEnvFile(
+        path.join(paths.home, '.env'),
+        { remove: [HERMES_BRIDGE_TOKEN_NAME] },
+        cliOptions
+      );
+    }
+    removeOwnedFiles(paths.home, [], { dryRun: cliOptions.dryRun, unreadableRecord: true });
   }
 
   writeFileWithBackup(rulesPath, finalContent, cliOptions);
 
   log('\n📊 Configuration Status:', cliOptions.quiet);
-  if (mode === 'mcp' || mode === 'both') {
+  if (!kept && (mode === 'mcp' || mode === 'both')) {
     log(
       `  ✅ mcp_servers.${HERMES_MCP_SERVER_NAME} written to ${path.basename(paths.configPath)}`,
       cliOptions.quiet
@@ -324,7 +539,7 @@ export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<
     );
   }
   log(`  ✅ AutoMem rules installed in ${path.basename(rulesPath)}`, cliOptions.quiet);
-  if (!apiKey) {
+  if (usesRest && !apiKey) {
     log(
       '  ⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
       cliOptions.quiet
@@ -333,14 +548,18 @@ export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<
 
   log('\n✨ Hermes AutoMem setup complete! Next steps:', cliOptions.quiet);
   log('  1. Restart Hermes (or run /reload-mcp) to pick up AutoMem changes', cliOptions.quiet);
+  const verifyTools =
+    remote?.auth === 'oauth'
+      ? 'Sign in: hermes mcp login automem, then verify: hermes mcp test automem'
+      : 'Verify MCP tools: hermes mcp test automem';
   if (mode === 'mcp') {
-    log('  2. Verify MCP tools: hermes mcp test automem', cliOptions.quiet);
+    log(`  2. ${verifyTools}`, cliOptions.quiet);
     log(
       '  3. Start a task — Hermes should use the mcp_automem_* tools when relevant',
       cliOptions.quiet
     );
   } else if (mode === 'both') {
-    log('  2. Verify MCP tools: hermes mcp test automem', cliOptions.quiet);
+    log(`  2. ${verifyTools}`, cliOptions.quiet);
     log('  3. Verify provider mode: hermes memory status', cliOptions.quiet);
     log('  4. Run diagnostics: hermes automem doctor', cliOptions.quiet);
     log(
@@ -355,7 +574,26 @@ export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<
       cliOptions.quiet
     );
   }
+  return { stepsToDo: [] };
 }
+
+export const HERMES_USAGE = `HERMES SETUP:
+  ${AUTOMEM_NPX_COMMAND} hermes [options]
+
+  Options:
+    --dir <path>          Hermes home directory (default: $HERMES_HOME or ~/.hermes)
+    --name <name>         Project name (auto-detected if not provided)
+    --endpoint <url>      AutoMem endpoint (default: $AUTOMEM_API_URL or http://127.0.0.1:8001)
+    --api-key <key>       Your server's AUTOMEM_API_TOKEN (local or hosted)
+    --mode <mode>         Install mode: mcp, provider, or both (default: mcp)
+    --mcp-url <url>       Connect the MCP entry to this MCP bridge (or set AUTOMEM_MCP_URL and
+                          pass --transport or --auth). Not for --mode provider
+    --transport <stdio|remote>  Local MCP server (default for a new setup) or MCP bridge
+    --auth <oauth|header>  MCP bridge sign-in: OAuth (default) or a token, read from
+                          AUTOMEM_MCP_TOKEN and never from a flag
+    --rules <path>        Target rules file (default: <hermes-home>/AGENTS.md)
+    --dry-run             Show what would be changed
+    --quiet               Suppress output`;
 
 function parseHermesMode(value: string): HermesInstallMode {
   if (value === 'mcp' || value === 'provider' || value === 'both') {
@@ -364,21 +602,50 @@ function parseHermesMode(value: string): HermesInstallMode {
   throw new Error(`Invalid Hermes install mode: ${value}. Expected mcp, provider, or both.`);
 }
 
-function parseArgs(args: string[]): HermesSetupOptions {
+function parseArgs(args: string[]): { options: HermesSetupOptions; flags: ConnectionFlags } {
   let endpoint: string | undefined;
   let apiKey: string | undefined;
   let rulesPath: string | undefined;
   let mode: HermesInstallMode | undefined;
-  const common = parseCommonFlags(args, {
+  const raw: Parameters<typeof parseConnectionFlags>[0] = {};
+  const common = parseCommonFlags(expandConnectionArgs(args), {
     '--endpoint': { kind: 'value', set: (v) => (endpoint = v) },
     '--api-key': { kind: 'value', set: (v) => (apiKey = v) },
     '--rules': { kind: 'value', set: (v) => (rulesPath = v) },
     '--mode': { kind: 'value', set: (v) => (mode = parseHermesMode(v)) },
+    '--transport': { kind: 'value', set: (v) => (raw.transport = v) },
+    '--auth': { kind: 'value', set: (v) => (raw.auth = v) },
+    '--mcp-url': { kind: 'value', set: (v) => (raw.mcpUrl = v) },
   });
-  return { ...common, endpoint, apiKey, rulesPath, mode };
+  return {
+    options: { ...common, endpoint, apiKey, rulesPath, mode },
+    flags: parseConnectionFlags(raw),
+  };
 }
 
 export async function runHermesSetup(args: string[] = []): Promise<void> {
-  const options = parseArgs(args);
-  await applyHermesSetup(options);
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(HERMES_USAGE);
+    return;
+  }
+  const { options, flags } = parseArgs(args);
+  if (options.mode === 'provider' && asksForRemote({ ...flags, mcpUrlFromFlag: true })) {
+    throw new Error(
+      'Provider mode uses the REST API and cannot connect to an MCP bridge. Use --mode mcp or --mode both.'
+    );
+  }
+  const { connection, notes } = await resolveStandaloneConnection({
+    host: 'hermes',
+    flags,
+    env: process.env,
+    dryRun: options.dryRun,
+  });
+  // `--transport stdio` or an API URL asks for the local server.
+  const keepRemote = !options.endpoint && flags.transport !== 'stdio';
+  const { home, configPath } = resolveHermesPaths({ dir: options.targetDir });
+  await withBackupNote([configPath, path.join(home, '.env')], () =>
+    applyHermesSetup({ ...options, connection, keepRemote })
+  );
+  // What the user has to know about the connection. --quiet is for the progress lines.
+  for (const note of notes) console.error(note);
 }

@@ -10,6 +10,7 @@ import { runUninstall } from '../../src/cli/uninstall.js';
 import {
   duplicateCounts,
   hermesPythonPath,
+  hostCliEnv,
   localMcpServerCommand,
   startFakeAutoMemApi,
   type FakeAutoMemApi,
@@ -32,6 +33,33 @@ const EXPECTED_PROVIDER_TOOLS = [
   'automem_store_memory',
   'automem_update_memory',
 ].sort();
+
+/** An empty folder for each test, and the home and current directory of every Hermes it starts. */
+let projectRoot: string;
+
+/**
+ * Run the real Hermes, or its Python, without the developer's shell, home or this checkout.
+ * All it needs is PATH, HOME, TMPDIR and HERMES_HOME.
+ */
+async function runHermes(
+  command: string,
+  args: string[],
+  hermesHome: string,
+  options: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv } = {}
+): Promise<string> {
+  const { stdout } = await execFileAsync(command, args, {
+    encoding: 'utf8',
+    cwd: options.cwd ?? projectRoot,
+    timeout: options.timeout ?? 30_000,
+    maxBuffer: 1024 * 1024 * 10,
+    env: hostCliEnv(projectRoot, {
+      HERMES_HOME: hermesHome,
+      DOTENV_CONFIG_QUIET: 'true',
+      ...options.env,
+    }),
+  });
+  return stdout;
+}
 
 function configureHermesMcpServerForLocalSource(home: string, fakeApi: FakeAutoMemApi): void {
   const configPath = path.join(home, 'config.yaml');
@@ -124,19 +152,8 @@ finally:
         pass
 `;
 
-  const { stdout } = await execFileAsync(HERMES_PYTHON, ['-c', script], {
-    encoding: 'utf8',
-    cwd: REPO_ROOT,
-    timeout: 30_000,
-    maxBuffer: 1024 * 1024 * 10,
-    env: {
-      ...process.env,
-      HERMES_HOME: home,
-      HERMES_IGNORE_RULES: 'true',
-      AUTOMEM_API_KEY: '',
-      AUTOMEM_API_TOKEN: '',
-      DOTENV_CONFIG_QUIET: 'true',
-    },
+  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+    env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
     .trim()
@@ -229,19 +246,9 @@ finally:
         pass
 `;
 
-  const { stdout } = await execFileAsync(HERMES_PYTHON, ['-c', script], {
-    encoding: 'utf8',
-    cwd: REPO_ROOT,
+  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
     timeout: 45_000,
-    maxBuffer: 1024 * 1024 * 10,
-    env: {
-      ...process.env,
-      HERMES_HOME: home,
-      HERMES_IGNORE_RULES: 'true',
-      AUTOMEM_API_KEY: '',
-      AUTOMEM_API_TOKEN: '',
-      DOTENV_CONFIG_QUIET: 'true',
-    },
+    env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
     .trim()
@@ -297,19 +304,8 @@ print(json.dumps({
 }))
 `;
 
-  const { stdout } = await execFileAsync(HERMES_PYTHON, ['-c', script], {
-    encoding: 'utf8',
-    cwd: REPO_ROOT,
-    timeout: 30_000,
-    maxBuffer: 1024 * 1024 * 10,
-    env: {
-      ...process.env,
-      HERMES_HOME: home,
-      HERMES_IGNORE_RULES: 'true',
-      AUTOMEM_API_KEY: '',
-      AUTOMEM_API_TOKEN: '',
-      DOTENV_CONFIG_QUIET: 'true',
-    },
+  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+    env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
     .trim()
@@ -369,20 +365,9 @@ provider.shutdown()
 print(json.dumps(outputs))
 `;
 
-  const { stdout } = await execFileAsync(HERMES_PYTHON, ['-c', script], {
-    encoding: 'utf8',
+  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
     cwd,
-    timeout: 30_000,
-    maxBuffer: 1024 * 1024 * 10,
-    env: {
-      ...process.env,
-      HERMES_HOME: home,
-      HERMES_IGNORE_RULES: 'true',
-      PREFETCH_PROMPTS: JSON.stringify(prompts),
-      AUTOMEM_API_KEY: '',
-      AUTOMEM_API_TOKEN: '',
-      DOTENV_CONFIG_QUIET: 'true',
-    },
+    env: { HERMES_IGNORE_RULES: 'true', PREFETCH_PROMPTS: JSON.stringify(prompts) },
   });
   const lastJsonLine = stdout
     .trim()
@@ -432,19 +417,8 @@ print(json.dumps({
 }))
 `;
 
-  const { stdout } = await execFileAsync(HERMES_PYTHON, ['-c', script], {
-    encoding: 'utf8',
-    cwd: REPO_ROOT,
-    timeout: 30_000,
-    maxBuffer: 1024 * 1024 * 10,
-    env: {
-      ...process.env,
-      HERMES_HOME: home,
-      HERMES_IGNORE_RULES: 'true',
-      AUTOMEM_API_KEY: '',
-      AUTOMEM_API_TOKEN: '',
-      DOTENV_CONFIG_QUIET: 'true',
-    },
+  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+    env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
     .trim()
@@ -494,8 +468,6 @@ function addPreReleaseMemoryMcpServer(home: string): void {
 describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
   let tmpDir: string;
   let fakeApi: FakeAutoMemApi;
-
-  let projectRoot: string;
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-hermes-host-'));
@@ -772,19 +744,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const { stdout } = await execFileAsync('hermes', ['automem', 'doctor'], {
-      encoding: 'utf8',
-      cwd: REPO_ROOT,
-      timeout: 30_000,
-      maxBuffer: 1024 * 1024 * 10,
-      env: {
-        ...process.env,
-        HERMES_HOME: tmpDir,
-        AUTOMEM_API_KEY: '',
-        AUTOMEM_API_TOKEN: '',
-        DOTENV_CONFIG_QUIET: 'true',
-      },
-    });
+    const stdout = await runHermes('hermes', ['automem', 'doctor'], tmpDir);
 
     expect(stdout).toContain('AutoMem Hermes provider');
     expect(stdout).toContain('memory.provider:   automem');
@@ -803,22 +763,10 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const { stdout } = await execFileAsync(
+    const stdout = await runHermes(
       'hermes',
       ['automem', 'debug-recall', 'what do you remember about my setup?'],
-      {
-        encoding: 'utf8',
-        cwd: REPO_ROOT,
-        timeout: 30_000,
-        maxBuffer: 1024 * 1024 * 10,
-        env: {
-          ...process.env,
-          HERMES_HOME: tmpDir,
-          AUTOMEM_API_KEY: '',
-          AUTOMEM_API_TOKEN: '',
-          DOTENV_CONFIG_QUIET: 'true',
-        },
-      }
+      tmpDir
     );
 
     // The block is wrapped by Hermes' own build_memory_context_block, so this is
@@ -841,22 +789,10 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const { stdout } = await execFileAsync(
+    const stdout = await runHermes(
       'hermes',
       ['automem', 'debug-recall', '--raw', 'what do you remember about my setup?'],
-      {
-        encoding: 'utf8',
-        cwd: REPO_ROOT,
-        timeout: 30_000,
-        maxBuffer: 1024 * 1024 * 10,
-        env: {
-          ...process.env,
-          HERMES_HOME: tmpDir,
-          AUTOMEM_API_KEY: '',
-          AUTOMEM_API_TOKEN: '',
-          DOTENV_CONFIG_QUIET: 'true',
-        },
-      }
+      tmpDir
     );
 
     expect(stdout).not.toContain('<memory-context>');
