@@ -441,6 +441,23 @@ describe('hasMcpSidecarPath', () => {
     expect(hasMcpSidecarPath('https://mcp.example/MCP')).toBe(true);
   });
 
+  // Requests drop every trailing slash and the whitespace around the URL, so
+  // these all reach the bridge's /mcp.
+  it.each([
+    'https://mcp.example/mcp//',
+    'https://mcp.example/mcp///',
+    'https://mcp.example/mcp/sse//',
+    'https://mcp.example/pre//mcp//',
+    'https://mcp.example/mcp//?api_key=abc',
+    'https://mcp.example/mcp/./',
+    ' https://mcp.example/mcp ',
+    // The spaces that a copy from a web page can carry.
+    'https://mcp.example/mcp\u00a0',
+    '\ufeffhttps://mcp.example/mcp/',
+  ])('sees the same path as a request for %j', (url) => {
+    expect(hasMcpSidecarPath(url)).toBe(true);
+  });
+
   it('leaves REST API base URLs alone', () => {
     expect(hasMcpSidecarPath('https://automem.example')).toBe(false);
     expect(hasMcpSidecarPath('http://127.0.0.1:8001/')).toBe(false);
