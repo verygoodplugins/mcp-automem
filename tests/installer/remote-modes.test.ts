@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { isOwnerOnly, liveFilesContaining, snapshot } from '../helpers/file-scan.js';
 import {
@@ -76,6 +76,26 @@ const withFakeClaude = () =>
     `#!/bin/sh\nexec "${process.execPath}" "${path.join(REPO_ROOT, 'tests/e2e/fake-claude.mjs')}" "$@"\n`,
     { mode: 0o755 }
   );
+
+/** Run a printed command through a shell as a user would, who then answers yes. */
+const paste = (command: string, env: NodeJS.ProcessEnv, cwd: string) => {
+  const words = [process.execPath, ...CLI].map((word) => `"${word}"`).join(' ');
+  fs.writeFileSync(
+    path.join(bin, 'npx'),
+    `#!/bin/sh\n[ "$1" = @verygoodplugins/mcp-automem@latest ] || exit 1\nshift\nexec ${words} "$@" --yes\n`,
+    { mode: 0o755 }
+  );
+  const PATH = [bin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+  return new Promise<{ code: number; output: string }>((resolve) => {
+    execFile(
+      '/bin/sh',
+      ['-c', command],
+      { cwd, env: { PATH, HOME: root, NO_COLOR: '1', TERM: 'dumb', ...env } },
+      (error, stdout, stderr) =>
+        resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr })
+    );
+  });
+};
 
 it(
   'keeps an unattended run local, whatever the server or the environment names',
@@ -700,6 +720,64 @@ it.each([
   TIMEOUT
 );
 
+it(
+  'prints a command that finishes OpenClaw from any folder',
+  async () => {
+    const [here, elsewhere] = [at('here'), at('elsewhere')];
+    for (const folder of [here, elsewhere]) fs.mkdirSync(folder);
+    const endpoint = await startApi();
+    const openclaw = (code: number) =>
+      fs.writeFileSync(path.join(bin, 'openclaw'), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+    openclaw(1);
+    const env = { AUTOMEM_API_KEY: REST_KEY };
+    const run = await install(['--endpoint', endpoint, '--clients', 'openclaw'], env, here);
+    expect(run.code).toBe(1);
+    const said = run.output.replace(/[│\s]+/g, ' ');
+    expect(said).toMatch(
+      /Failed to install the OpenClaw plugin.*Then run this with AUTOMEM_API_KEY/
+    );
+    expect(said).not.toContain(REST_KEY);
+
+    openclaw(0);
+    const [command] = /npx \S+ openclaw --mode plugin --scope shared --endpoint \S+/.exec(said)!;
+    expect(await paste(command, env, elsewhere)).toMatchObject({ code: 0 });
+    const { plugins } = JSON.parse(read('.openclaw', 'openclaw.json'));
+    expect(plugins.entries.automem.config).toMatchObject({ endpoint, apiKey: REST_KEY });
+  },
+  TIMEOUT
+);
+
+it(
+  'keeps what OpenClaw writes to its config while it installs the plugin',
+  async () => {
+    const config = { gateway: { port: 1 }, agents: { defaults: { skipBootstrap: false } } };
+    seed({ '.openclaw/openclaw.json': JSON.stringify(config) });
+    // As OpenClaw 2026.4.21 does it: strict JSON, with its own record of the install.
+    fs.writeFileSync(
+      path.join(bin, 'openclaw'),
+      `#!${process.execPath}
+const fs = require('fs');
+const file = process.env.HOME + '/.openclaw/openclaw.json';
+const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+config.plugins = {
+  entries: { automem: { enabled: true } },
+  installs: { automem: { source: 'path', version: '1.2.3' } },
+};
+config.meta = { lastTouchedVersion: '2026.4.21' };
+fs.writeFileSync(file, JSON.stringify(config));
+`,
+      { mode: 0o755 }
+    );
+    const args = ['openclaw', '--scope', 'shared', '--endpoint', 'https://api.example'];
+    expect(await automem(args, { AUTOMEM_API_KEY: REST_KEY })).toMatchObject({ code: 0 });
+    const after = JSON.parse(read('.openclaw', 'openclaw.json'));
+    expect(after).toMatchObject({ ...config, meta: { lastTouchedVersion: '2026.4.21' } });
+    expect(after.plugins.installs).toEqual({ automem: { source: 'path', version: '1.2.3' } });
+    expect(after.plugins.entries.automem.config).toMatchObject({ apiKey: REST_KEY });
+  },
+  TIMEOUT
+);
+
 const DELETE_RULE = 'mcp__memory__delete_memory';
 const allowRules = (): string[] =>
   JSON.parse(read('.claude', 'settings.json')).permissions?.allow ?? [];
@@ -924,12 +1002,402 @@ it(
   },
   TIMEOUT
 );
+
+const cursorServers = () =>
+  fs.existsSync(at('.cursor', 'mcp.json'))
+    ? JSON.parse(read('.cursor', 'mcp.json')).mcpServers
+    : {};
+const cursorPlugin = () => at('.cursor', 'plugins', 'local', 'automem');
+
+it.each([
+  ['files', 'plugin'],
+  ['plugin', 'files'],
+])(
+  'ends with one Cursor server from local %s to a bridge in %s mode, and back',
+  async (before, after) => {
+    const env = { AUTOMEM_API_KEY: REST_KEY };
+    const mode = (name: string) => ['--clients', 'cursor', '--cursor-mode', name];
+    const local = ['--endpoint', await startApi(), ...mode(before)];
+    const remote = ['--mcp-url', await startBridge(), ...mode(after)];
+    /** The mode of each server that Cursor would load. */
+    const servers = () => [
+      ...(cursorServers().memory ? ['files'] : []),
+      ...(fs.existsSync(cursorPlugin()) ? ['plugin'] : []),
+    ];
+    expect(await install(local, env)).toMatchObject({ code: 0 });
+    expect(servers()).toEqual([before]);
+    const preview = await install([...remote, '--dry-run'], env);
+    expect(preview.output).toContain('Remove the');
+    expect(servers()).toEqual([before]);
+
+    const run = await install(remote, env);
+    expect(run).toMatchObject({ code: 0 });
+    expect(run.output).toContain('Cursor: removed the earlier AutoMem setup');
+    expect(run.output).not.toContain('twice');
+    expect(servers()).toEqual([after]);
+    expect(await install(local, env)).toMatchObject({ code: 0 });
+    expect(servers()).toEqual([before]);
+  },
+  TIMEOUT
+);
+
+it.each<[string, string, object, string]>([
+  [
+    'a changed local server',
+    '.cursor/mcp.json',
+    { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'], note: 'mine' },
+    'uninstall cursor',
+  ],
+  ['a project server', 'project/.cursor/mcp.json', { url: 'BRIDGE' }, 'by hand'],
+])(
+  'changes nothing of Cursor beside %s, and goes on with the others',
+  async (_name, file, entry, advice) => {
+    const mcpUrl = await startBridge();
+    const text = JSON.stringify({ mcpServers: { mine: entry } }).replace('BRIDGE', mcpUrl);
+    fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+    fs.mkdirSync(at('project'), { recursive: true });
+    fs.writeFileSync(at(file), text);
+    const run = await install(['--mcp-url', mcpUrl, '--clients', 'cursor,grok'], {}, at('project'));
+    expect(run.code).toBe(1);
+    const said = run.output.replace(/[│\s]+/g, ' ');
+    expect(said).toContain('Cursor was not changed, because AutoMem would load twice');
+    expect(said).toContain(advice);
+    expect(said).toContain(`--mcp-url ${mcpUrl} --clients cursor`);
+    expect(said).not.toContain('Sign in from Cursor');
+    expect(read(file)).toBe(text);
+    expect(fs.existsSync(cursorPlugin())).toBe(false);
+    expect(read('.grok', 'config.toml')).toContain(mcpUrl);
+  },
+  TIMEOUT
+);
+
+it(
+  "says that Cursor loads Claude Code's plugin, unless this run switches it off",
+  async () => {
+    withFakeClaude();
+    // Not the home folder, where ~/.cursor/mcp.json would also be the project's file.
+    const project = at('project');
+    fs.mkdirSync(project);
+    const api = ['--endpoint', await startApi()];
+    const env = { AUTOMEM_API_KEY: REST_KEY };
+    expect(await install([...api, '--clients', 'claude-code'], env)).toMatchObject({ code: 0 });
+    const bridgeFlags = ['--mcp-url', await startBridge(), '--clients'];
+    const said = (output: string) => output.replace(/[│\s]+/g, ' ');
+    const disable = 'claude plugin disable automem@verygoodplugins-mcp-automem --scope user';
+
+    const preview = await install([...bridgeFlags, 'cursor', '--dry-run']);
+    expect(said(preview.output)).toContain(disable);
+    const plugin = await install([...bridgeFlags, 'cursor']);
+    expect(plugin.code).toBe(1);
+    expect(said(plugin.output)).toContain("Cursor loads Claude Code's copy");
+    expect(said(plugin.output)).toContain(disable);
+    expect(plugin.output).not.toContain('Cursor connected to the MCP bridge');
+    expect(plugin.output).not.toContain('Sign in from Cursor');
+
+    const files = await install([...bridgeFlags, 'cursor', '--cursor-mode', 'files']);
+    expect(files.code).toBe(1);
+    expect(said(files.output)).toContain("Cursor also loads Claude Code's copy");
+    expect(files.output).toContain('Sign in from Cursor');
+    expect(files.output).not.toContain('Cursor connected to the MCP bridge');
+
+    // Beside a local Cursor plugin that copy works with the connection saved there, if it
+    // is new enough to look for it.
+    const local = async (source: string) => {
+      const manifest = at('claude-copy', '.cursor-plugin', 'plugin.json');
+      fs.mkdirSync(path.dirname(manifest), { recursive: true });
+      fs.writeFileSync(manifest, source);
+      const file = at('.claude', 'plugins', 'installed_plugins.json');
+      const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const [copy] = installed.plugins['automem@verygoodplugins-mcp-automem'];
+      copy.installPath = at('claude-copy');
+      fs.writeFileSync(file, JSON.stringify(installed));
+      const { code, output } = await install([...api, '--clients', 'cursor'], env);
+      return { code, output: said(output) };
+    };
+    const old = await local('{ "name": "automem" }');
+    expect(old.code).toBe(1);
+    expect(old.output).toContain('That copy is too old');
+    expect(old.output).toContain('are refused or go to http://127.0.0.1:8001');
+    expect(old.output).toContain('claude plugin update automem@verygoodplugins-mcp-automem');
+    expect(old.output).not.toContain('Cursor plugin installed');
+    const packaged = path.join(REPO_ROOT, 'plugins/automem/.cursor-plugin/plugin.json');
+    const recent = await local(fs.readFileSync(packaged, 'utf8'));
+    expect(recent.code).toBe(0);
+    expect(recent.output).toContain('Cursor plugin installed');
+    expect(recent.output).not.toContain(disable);
+    // In files mode it is a second server, which has no connection.
+    const localFiles = await install(
+      [...api, '--clients', 'cursor', '--cursor-mode', 'files'],
+      env,
+      project
+    );
+    expect(localFiles.code).toBe(1);
+    expect(said(localFiles.output)).toContain("Cursor also loads Claude Code's copy");
+
+    // The other way out, as printed after each run: a local plugin, which that copy works
+    // with. It is the only server of Cursor's own then.
+    for (const flags of [
+      [...bridgeFlags, 'cursor'],
+      [...bridgeFlags, 'cursor', '--cursor-mode', 'files'],
+      [...api, '--clients', 'cursor', '--cursor-mode', 'files'],
+    ]) {
+      const run = await install(flags, env, project);
+      const [, command] = /API key of your AutoMem server and run: (npx .*? YOUR_API_URL)/.exec(
+        said(run.output)
+      )!;
+      const pasted = await paste(command.replace('YOUR_API_URL', api[1]), env, project);
+      expect(pasted).toMatchObject({ code: 0 });
+      expect(pasted.output).toContain('Cursor plugin installed');
+      expect(pasted.output).not.toContain('loads twice');
+      expect(JSON.parse(read('.cursor', 'mcp.json')).mcpServers).toEqual({});
+      await automem(['uninstall', 'cursor', '--yes', '--quiet'], {}, project);
+    }
+
+    // Claude Code comes after Cursor in the list, and its local plugin goes off here.
+    const both = await install(
+      [...bridgeFlags, 'cursor,claude-code', '--cursor-mode', 'files'],
+      {},
+      project
+    );
+    expect(both).toMatchObject({ code: 0 });
+    expect(both.output).toContain('Cursor connected to the MCP bridge');
+  },
+  TIMEOUT
+);
+
+it(
+  "the commands that set up Cursor say that it loads Claude Code's plugin too",
+  async () => {
+    withFakeClaude();
+    const project = at('project');
+    fs.mkdirSync(project);
+    const api = await startApi();
+    const env = { AUTOMEM_API_KEY: REST_KEY };
+    await install(['--endpoint', api, '--clients', 'claude-code'], env);
+    const commands = [
+      ['cursor', '--endpoint', api],
+      ['migrate', '--from', 'manual', '--to', 'cursor', '--yes'],
+    ];
+    const warning = /^Warning: Cursor also loads Claude Code's copy of the AutoMem plugin, so /;
+    let line = '';
+    for (const command of commands) {
+      for (const flags of [['--dry-run'], []]) {
+        const run = await automem([...command, ...flags, '--quiet'], env, project);
+        expect(run.code).toBe(0);
+        const lines = run.output.split('\n').filter((it) => it.startsWith('Warning'));
+        expect(lines).toHaveLength(1);
+        [line] = lines;
+        expect(line).toMatch(warning);
+        expect(run.output).not.toContain(REST_KEY);
+      }
+    }
+
+    // Both ways out, as printed.
+    const toPlugin = line.split(' and run: ')[1].replace('YOUR_API_URL', api);
+    expect(await paste(toPlugin, env, project)).toMatchObject({ code: 0 });
+    expect(JSON.parse(read('.cursor', 'mcp.json')).mcpServers).toEqual({});
+    await automem(['uninstall', 'cursor', '--yes', '--quiet'], {}, project);
+
+    await paste(/ {2}(claude plugin disable .*?) ,/.exec(line)![1], {}, project);
+    const { output } = await automem([...commands[0], '--quiet'], env, project);
+    expect(output).not.toContain('Claude Code');
+  },
+  TIMEOUT
+);
+
+it.each(['bridge', 'local'])(
+  'says why a tool was not set up, without repeating its file (%s)',
+  async (kind) => {
+    const secret = 'fake-key-of-the-user';
+    const files: Array<[string, string]> = [
+      [
+        '.codex/config.toml',
+        `mcp_servers = { memory = { command = "npx", args = ["@verygoodplugins/mcp-automem"], env = { AUTOMEM_API_KEY = "${secret}" } } }\n`,
+      ],
+      ['.grok/config.toml', `[mcp_servers.other]\nkey = "${secret}\n`],
+      ['.hermes/config.yaml', `mcp_servers:\n  other: { key: "${secret}\n`],
+      ['.cursor/mcp.json', `{ "mcpServers": { "other": "${secret}" `],
+      ['.claude/settings.json', `{ "env": { "KEY": ${secret} } }`],
+    ];
+    for (const [file, text] of files) {
+      fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+      fs.writeFileSync(at(file), text);
+    }
+    const server =
+      kind === 'bridge' ? ['--mcp-url', await startBridge()] : ['--endpoint', await startApi()];
+    const run = await install([
+      ...[...server, '--clients', 'codex,grok,hermes,cursor,claude-code'],
+      ...['--hermes-mode', 'mcp', '--cursor-mode', 'files', '--claude-code-mode', 'settings'],
+    ]);
+    expect(run.code).toBe(1);
+    const said = run.output.replace(/[│\s]+/g, ' ');
+    expect(said).toContain('Codex: Could not update mcp_servers.memory in');
+    expect(said).toContain('Failed to parse Grok config at');
+    expect(said).toContain('Hermes: Failed to parse Hermes config at');
+    expect(said).toContain('Cursor: Cannot read valid JSON from');
+    if (kind === 'local') expect(said).toContain('Claude Code: Cannot parse existing settings');
+    expect(said).toContain('Then re-run npx');
+    expect(run.output).not.toContain(secret);
+    for (const [file, text] of files) expect(read(file)).toBe(text);
+  },
+  TIMEOUT
+);
+
+it(
+  'names every backup that may hold a key, whichever way a tool moves',
+  async () => {
+    const clients = ['--clients', 'grok,hermes,cursor', '--hermes-mode', 'mcp'];
+    const local = ['--endpoint', await startApi(), ...clients, '--cursor-mode', 'files'];
+    const remote = ['--mcp-url', await startBridge(), ...clients, '--cursor-mode', 'plugin'];
+    const env = { AUTOMEM_API_KEY: REST_KEY, AUTOMEM_MCP_TOKEN: BRIDGE_TOKEN };
+    const lead = 'Backups that may still hold the old key or token:';
+    const run = async (args: string[]) => {
+      const { output } = await install(args, env);
+      expect(output).not.toContain(REST_KEY);
+      expect(output).not.toContain(BRIDGE_TOKEN);
+      return output.replace(/[│\s]+/g, ' ');
+    };
+    expect(await run(local)).not.toContain(lead);
+    expect(await run(local)).not.toContain(lead);
+
+    const toBridge = await run(remote);
+    for (const file of ['.grok/config.toml.bak', '.hermes/config.yaml.bak', '.cursor/mcp.json.bak'])
+      expect(toBridge).toContain(file);
+    expect(toBridge.split(lead)).toHaveLength(2);
+    expect(toBridge).toContain('.env still holds the AutoMem API URL and API key');
+
+    expect(await run([...remote, '--auth', 'header'])).not.toContain('.hermes/.env.bak');
+    const toLocal = await run(local);
+    expect(toLocal).toContain(lead);
+    expect(toLocal).toContain('.hermes/.env.bak');
+
+    // Another key goes into the same .env.
+    env.AUTOMEM_API_KEY = 'fake-second-key';
+    expect(await run(local)).toMatch(/hold the old key or token: [^:]*\/\.env\.bak/);
+  },
+  TIMEOUT
+);
+
+const BACKUP_LEAD = 'Backups that may still hold the old key or token:';
 const seed = (files: Record<string, string>) => {
   for (const [file, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(at(file)), { recursive: true });
     fs.writeFileSync(at(file), text);
   }
 };
+
+it(
+  'names the backup of a bridge entry that signed in with another header',
+  async () => {
+    const url = await startBridge();
+    const json = (server: unknown) => JSON.stringify({ mcpServers: { memory: server } });
+    const headers = { Authorization: 'Bearer fake-old-token' };
+    seed({
+      '.codex/config.toml': `[mcp_servers.memory]\nurl = "${url}"\nbearer_token = "fake-old-token"\n`,
+      '.grok/config.toml': `[mcp_servers.memory]\nurl = "${url}"\nheaders = { authorization = "Bearer fake-old-token" }\n`,
+      '.hermes/config.yaml': `mcp_servers:\n  automem:\n    url: ${url}\n    headers:\n      x-api-key: fake-old-token\n`,
+      '.cursor/mcp.json': json({ url, headers }),
+      '.copilot/mcp-config.json': json({ type: 'http', url, headers }).replace('memory', 'automem'),
+    });
+    const project = at('project');
+    fs.mkdirSync(project);
+    const args = ['--clients', 'codex,grok,hermes,cursor', '--hermes-mode', 'mcp'];
+    const guided = await install(
+      ['--mcp-url', url, ...args, '--cursor-mode', 'files'],
+      {},
+      project
+    );
+    const said = guided.output.replace(/[│\s]+/g, ' ').split(BACKUP_LEAD)[1];
+    for (const file of ['.codex/config.toml', '.grok/config.toml', '.hermes/config.yaml'])
+      expect(said).toContain(`${file}.bak`);
+    expect(said).toContain('.cursor/mcp.json.bak');
+    const copilot = await automem(['copilot', '--mcp-url', url]);
+    expect(copilot.output.split(BACKUP_LEAD)[1]).toContain('.copilot/mcp-config.json.bak');
+    expect(guided.output + copilot.output).not.toContain('fake-old-token');
+    expect(liveFilesContaining(root, 'fake-old-token')).toEqual([]);
+  },
+  TIMEOUT
+);
+
+it.each([
+  ['plugin', '.openclaw/openclaw.json'],
+  ['skill', '.openclaw/openclaw.json'],
+  ['mcp', '.openclaw/workspace/config/mcporter.json'],
+])(
+  'the openclaw command names the backup that holds the old key (%s)',
+  async (mode, file) => {
+    fs.writeFileSync(path.join(bin, 'openclaw'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const apiKey = 'fake-old-key';
+    const config = { endpoint: 'https://old.example', apiKey };
+    seed({
+      '.openclaw/workspace/SOUL.md': '',
+      '.openclaw/openclaw.json': JSON.stringify({
+        agents: { defaults: { skipBootstrap: false } },
+        ...(mode === 'mcp' ? {} : { plugins: { entries: { automem: { config } } } }),
+      }),
+      '.openclaw/workspace/config/mcporter.json': JSON.stringify({
+        mcpServers: { automem: { command: 'npx', env: { AUTOMEM_API_KEY: apiKey } } },
+      }),
+    });
+    const run = await automem(
+      ['openclaw', '--mode', mode, '--endpoint', 'https://api.example', '--quiet'],
+      { AUTOMEM_API_KEY: REST_KEY }
+    );
+    expect(run.code).toBe(0);
+    expect(run.output.split(BACKUP_LEAD)).toHaveLength(2);
+    expect(run.output).toContain(`${file}.bak. You can delete them once the new setup works.`);
+    expect(run.output).not.toContain('fake-');
+  },
+  TIMEOUT
+);
+
+it.skipIf(process.getuid?.() === 0)(
+  'names the backup also when the run fails after it was made',
+  async () => {
+    const endpoint = await startApi();
+    const old = 'fake-old-key';
+    seed({
+      '.env': `AUTOMEM_API_URL=${endpoint}\nAUTOMEM_API_KEY=${old}\n`,
+      '.grok/config.toml': `[mcp_servers.memory]\ncommand = "npx"\nargs = ["-y", "@verygoodplugins/mcp-automem"]\nenv = { AUTOMEM_API_URL = "${endpoint}", AUTOMEM_API_KEY = "${old}" }\n`,
+    });
+    const env = { AUTOMEM_API_KEY: REST_KEY };
+    fs.mkdirSync(at('locked'), { mode: 0o500 });
+    const command = await automem(
+      ['grok', '--endpoint', endpoint, '--rules', at('locked', 'AGENTS.md'), '--quiet'],
+      env
+    );
+    // Here the copy of `.env` succeeds, and the change of it does not.
+    const failing = at('failing.mjs');
+    fs.writeFileSync(
+      failing,
+      `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const write = fs.writeFileSync;
+fs.writeFileSync = (file, ...rest) => {
+  if (String(file).endsWith('/.env')) throw new Error('EACCES: fake refusal');
+  return write(file, ...rest);
+};
+syncBuiltinESMExports();
+`
+    );
+    const guided = await install(['--endpoint', endpoint, '--clients', 'grok'], {
+      ...env,
+      NODE_OPTIONS: `--import=${pathToFileURL(failing).href}`,
+    });
+    for (const [run, backup] of [
+      [command, '.grok/config.toml.bak'],
+      [guided, '.env.bak'],
+    ] as const) {
+      expect(run.code).toBe(1);
+      expect(run.output).toContain('EACCES');
+      const note = run.output.split(BACKUP_LEAD)[1];
+      expect(note).toContain(backup);
+      expect(note).toContain('once this command has succeeded and the new setup works');
+      expect(run.output).not.toContain(old);
+    }
+  },
+  TIMEOUT
+);
 
 it.each<[string, string[], string]>([
   [
@@ -989,6 +1457,56 @@ it(
     const run = await install(flags);
     expect(run.code).toBe(1);
     expect(run.output).toContain('serves memories to anyone');
+  },
+  TIMEOUT
+);
+
+it(
+  'finishes a tool in its mode with the printed command',
+  async () => {
+    const endpoint = await startApi();
+    const config = at('.hermes', 'config.yaml');
+    fs.mkdirSync(at('.hermes'));
+    fs.writeFileSync(config, 'mcp_servers: [\n');
+    const flags = ['--endpoint', endpoint, '--clients', 'hermes', '--hermes-mode', 'both'];
+    const run = await install(flags, { AUTOMEM_API_KEY: REST_KEY });
+    expect(run.code).toBe(1);
+    const command = /npx \S+ install --clients hermes[^\n]*/.exec(run.output)?.[0] ?? '';
+    expect(command.trimEnd()).toMatch(/--hermes-mode both$/);
+
+    fs.writeFileSync(config, '');
+    const again = await paste(command, {}, root);
+    expect(again).toMatchObject({ code: 0 });
+    expect(fs.readFileSync(config, 'utf8')).toMatch(/provider: automem/);
+    expect(fs.readFileSync(config, 'utf8')).toContain(endpoint);
+  },
+  TIMEOUT
+);
+
+it(
+  'says why OpenClaw could not be set up, and how to finish it',
+  async () => {
+    const openclaw = (script: string) =>
+      fs.writeFileSync(path.join(bin, 'openclaw'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    openclaw('echo "refused fake-secret-of-openclaw" | tee /dev/stderr; exit 3');
+    const endpoint = await startApi();
+    const run = await install(['--endpoint', endpoint, '--clients', 'openclaw'], {
+      AUTOMEM_API_KEY: REST_KEY,
+    });
+    expect(run.code).toBe(1);
+    expect(run.output).not.toMatch(/fake-secret|fake-rest-key/);
+    const text = run.output.replace(/[│\s]+/g, ' ');
+    expect(text).toMatch(
+      /OpenClaw: Failed to install the OpenClaw plugin \(exit 3\)\. Then run this with .*: npx \S+ openclaw/
+    );
+
+    openclaw('exit 0');
+    const command = /npx \S+ openclaw [^\n]*/.exec(run.output)?.[0] ?? '';
+    expect(await paste(command, {}, root)).toMatchObject({ code: 0 });
+    const config = JSON.parse(read('.openclaw', 'openclaw.json'));
+    const saved = JSON.stringify(config.plugins.entries.automem);
+    expect(saved).toContain(endpoint);
+    expect(saved).toContain(REST_KEY);
   },
   TIMEOUT
 );
