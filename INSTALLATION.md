@@ -1124,7 +1124,7 @@ Check the health of the AutoMem service
 npx @verygoodplugins/mcp-automem@latest uninstall copilot --yes
 ```
 
-This also removes the AutoMem server that the installer wrote to the target Copilot `mcp-config.json`, whatever you renamed it to. An AutoMem server that you changed or wrote yourself stays, and the command names it. Add `--clean-all` to also remove an AutoMem server that you named `memory`, and any other server named `automem`.
+This also removes the AutoMem server that the installer wrote to the target Copilot `mcp-config.json`. A local server is removed also if you renamed it. A bridge connection that you renamed stays, and so does an AutoMem server that you changed or wrote yourself. The command names what stays. Remove such an entry by hand: it can still hold a working token or key. Add `--clean-all` to also remove an AutoMem server that you named `memory`, and any other server named `automem`.
 
 ---
 
