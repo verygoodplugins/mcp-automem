@@ -241,3 +241,91 @@ describe('Cursor setup', () => {
     }
   });
 });
+
+describe('Cursor files mode through the MCP bridge', () => {
+  const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example/mcp' } as const;
+  const header = { ...oauth, auth: 'header', token: 'fake-bridge-token' } as const;
+  let root: string;
+  let project: string;
+  let configPath: string;
+  const servers = () => JSON.parse(fs.readFileSync(configPath, 'utf8')).mcpServers;
+  const seed = (file: string, mcpServers: unknown) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ mcpServers }));
+  };
+  const setup = (options: Parameters<typeof applyCursorSetup>[0]) =>
+    applyCursorSetup({ projectDir: project, quiet: true, ...options });
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-cursor-remote-'));
+    project = path.join(root, 'project');
+    configPath = path.join(root, '.cursor', 'mcp.json');
+    fs.mkdirSync(project);
+    vi.spyOn(os, 'homedir').mockReturnValue(root);
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, undefined);
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('writes the URL, with the token only in header mode, to an owner-only file', async () => {
+    await setup({ connection: header });
+    expect(servers()).toEqual({
+      memory: { url: header.mcpUrl, headers: { 'X-API-Key': header.token } },
+    });
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+    }
+    await setup({ connection: oauth });
+    expect(servers()).toEqual({ memory: { url: oauth.mcpUrl } });
+  });
+
+  it.each([
+    ['the home folder', () => root],
+    ['another path to the home folder', () => path.join(root, 'link')],
+  ])('runs again from %s, whose own mcp.json is no project file', async (_label, folder) => {
+    fs.symlinkSync(root, path.join(root, 'link'), 'junction');
+    const endpoint = 'https://new.example.test';
+    const local = { projectDir: folder(), endpoint, apiKey: 'fake-key' };
+    await setup(local);
+    const first = servers();
+    expect(Object.keys(first)).toEqual(['memory']);
+    await setup(local);
+    expect(servers()).toEqual(first);
+    await setup({ projectDir: folder(), connection: oauth });
+    await setup({ projectDir: folder(), connection: oauth });
+    expect(servers()).toEqual({ memory: { url: oauth.mcpUrl } });
+  });
+
+  it('OAuth reads no REST setting, not even a broken one, and prints the sign-in step', async () => {
+    vi.stubEnv('AUTOMEM_API_URL', 'not a url');
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await setup({ connection: oauth, quiet: false });
+    expect(servers()).toEqual({ memory: { url: oauth.mcpUrl } });
+    const output = printed.mock.calls.join('\n');
+    expect(output).toContain('sign in to memory');
+    expect(output).not.toContain('fake-');
+  });
+
+  it.each([
+    ['our name', { memory: { command: 'other' } }],
+    ['the same bridge', { mine: { url: oauth.mcpUrl } }],
+  ])('refuses a project mcp.json that has %s and writes nothing', async (_label, entries) => {
+    const projectConfig = path.join(project, '.cursor', 'mcp.json');
+    seed(projectConfig, entries);
+    await expect(setup({ connection: oauth })).rejects.toThrow('Project MCP configuration');
+    expect(fs.existsSync(path.join(root, '.cursor'))).toBe(false);
+    expect(fs.readdirSync(path.dirname(projectConfig))).toEqual(['mcp.json']);
+  });
+
+  it('minds a server in the project with a key that Cursor does not read', async () => {
+    const mine = { url: oauth.mcpUrl, disabled: true };
+    seed(path.join(project, '.cursor', 'mcp.json'), { mine });
+    await expect(setup({ connection: oauth })).rejects.toThrow(/duplicates AutoMem/);
+  });
+});
