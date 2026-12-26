@@ -7,6 +7,7 @@ import { AutoMemClient } from '../automem-client.js';
 import { buildDefaultProjectTags } from '../memory-policy/shared.js';
 import { buildStartupProfileFromResults } from '../openclaw-startup-profile.js';
 import {
+  assertEndpointFlag,
   AUTOMEM_API_KEY_NAMES,
   describeMarkedBlockDefect,
   readApiKeyFrom,
@@ -15,9 +16,14 @@ import {
   sameEndpoint,
   scanMarkedBlock,
   stripMarkedBlock,
+  withBackupNote,
   type MarkedBlockMarkers,
 } from './host-toolkit.js';
+import { InstallError, jsonFileProblem } from './install-error.js';
+import { shellWord } from './kept-remote.js';
+import { withHostCommandOptions } from './plugin-command.js';
 import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
+import { refuseConnectionFlags } from './connection-input.js';
 
 export const OPENCLAW_RULES_START = '<!-- BEGIN AUTOMEM OPENCLAW RULES -->';
 export const OPENCLAW_RULES_END = '<!-- END AUTOMEM OPENCLAW RULES -->';
@@ -66,6 +72,8 @@ const BUNDLED_PLUGIN_ROOT = path.resolve(
 );
 const DEFAULT_PLUGIN_SOURCE = '@verygoodplugins/mcp-automem';
 const OPENCLAW_PLUGIN_ID = 'automem';
+const NO_WORKSPACE =
+  'Could not find an OpenClaw workspace. Use --workspace <path>, set OPENCLAW_WORKSPACE, or choose --scope shared.';
 const OPENCLAW_TOOL_NAMES = [
   'automem_store_memory',
   'automem_recall_memory',
@@ -155,6 +163,9 @@ function stripJsonComments(raw: string): string {
   return result.replace(/,\s*([}\]])/g, '$1');
 }
 
+/** A setup reads its files more than once, and says only once that one is not usable. */
+const unreadable = new Set<string>();
+
 function readJsonFile(filePath: string): JsonObject {
   if (!fs.existsSync(filePath)) {
     return {};
@@ -166,9 +177,47 @@ function readJsonFile(filePath: string): JsonObject {
     const parsed = JSON.parse(stripped) as unknown;
     return isRecord(parsed) ? (parsed as JsonObject) : {};
   } catch (error) {
-    console.warn(`Warning: Failed to parse ${filePath}, using defaults.`, (error as Error).message);
+    if (!unreadable.has(filePath)) {
+      console.warn(
+        `Warning: Failed to parse ${filePath}, using defaults. ${jsonFileProblem(error)}`
+      );
+    }
+    unreadable.add(filePath);
     return {};
   }
+}
+
+/** A file that a setup would write to, and that it cannot read. It stays as it is. */
+class UnreadableConfigError extends InstallError {
+  constructor(filePath: string, problem: string) {
+    super(`Could not read ${filePath}, so this setup did not write to it. ${problem}`);
+  }
+}
+
+/** For a file that is written back: what cannot be read must not count as empty. */
+function readJsonFileToWrite(filePath: string): JsonObject {
+  let raw: string;
+  try {
+    raw = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+  } catch (error) {
+    throw new UnreadableConfigError(filePath, jsonFileProblem(error));
+  }
+  const text = stripJsonComments(raw);
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Without the parser's text, which can repeat a line with a key.
+    throw new UnreadableConfigError(
+      filePath,
+      'The installer can read JSON, also with comments and trailing commas, but no other JSON5, such as names without quotes or text in single quotes.'
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new UnreadableConfigError(filePath, 'It does not hold a JSON object.');
+  }
+  return parsed as JsonObject;
 }
 
 function writeJsonFileWithBackup(
@@ -284,7 +333,12 @@ function resolvePluginSource(input?: string): string {
     (fs.existsSync(BUNDLED_PLUGIN_ROOT)
       ? BUNDLED_PLUGIN_ROOT
       : readCurrentPackageName() || DEFAULT_PLUGIN_SOURCE);
-  return looksLikePath(candidate) ? resolveTildePath(candidate) : candidate;
+  // OpenClaw prefers a file or folder of that name to an npm package, and it does not run in
+  // the folder that a relative one is relative to.
+  const local = candidate.replace(/^file:(?!\/\/)/i, '');
+  return looksLikePath(local) || fs.existsSync(path.resolve(local))
+    ? resolveTildePath(local)
+    : candidate;
 }
 
 function backupPath(filePath: string): string {
@@ -429,14 +483,9 @@ function readWorkspaceFromConfig(): string | null {
   return null;
 }
 
-function readOpenClawConfig(): { config: JsonObject; configPath: string } {
-  const configPath = path.join(os.homedir(), '.openclaw', 'openclaw.json');
-  return { config: readJsonFile(configPath), configPath };
-}
+const openClawConfigPath = () => path.join(os.homedir(), '.openclaw', 'openclaw.json');
 
-function readMcporterConfig(configPath: string): JsonObject {
-  return readJsonFile(configPath);
-}
+const readOpenClawConfig = (): JsonObject => readJsonFileToWrite(openClawConfigPath());
 
 /**
  * Remove old AGENTS.md AutoMem block if present from previous installs.
@@ -856,7 +905,7 @@ function installSkillTemplate(params: {
       : path.join(os.homedir(), '.openclaw', 'skills', OPENCLAW_PLUGIN_ID, 'SKILL.md');
 
   if (params.scope === 'workspace' && !params.workspaceDir) {
-    fail('Could not determine an OpenClaw workspace. Use --workspace <path> or --scope shared.');
+    throw new InstallError(NO_WORKSPACE);
   }
 
   const content = fs.readFileSync(sourcePath, 'utf8');
@@ -904,28 +953,58 @@ function archiveLegacySkillOverrides(
   return archived;
 }
 
+const PLUGIN_SOURCE_WORD = 'YOUR_PLUGIN_SOURCE';
+
+/** A plugin source for the preview. A URL can hold a token, so only a safe part is shown. */
+function printablePluginSource(source: string): string {
+  if (source.includes('://')) {
+    try {
+      const url = new URL(source);
+      return `${url.protocol}//${url.host}${url.pathname}`;
+    } catch {
+      return PLUGIN_SOURCE_WORD;
+    }
+  }
+  const npmSpec = /^(@[\w.~-]+\/)?[\w.~-]+(@[\w.~^<>=*+ -]+)?$/;
+  return path.isAbsolute(source) || npmSpec.test(source) ? shellWord(source) : PLUGIN_SOURCE_WORD;
+}
+
 function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptions) {
   if (options.dryRun) {
-    log(`[DRY RUN] Would run: openclaw plugins install ${pluginSource} --force`, options.quiet);
+    log(
+      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} --force`,
+      options.quiet
+    );
     return;
   }
 
   const timeout = options.timeoutMs ?? 120_000;
   try {
-    execFileSync('openclaw', ['plugins', 'install', pluginSource, '--force'], {
-      stdio: options.quiet ? 'ignore' : 'inherit',
-      env: process.env,
-      timeout,
-    });
+    withHostCommandOptions((host) =>
+      execFileSync('openclaw', ['plugins', 'install', pluginSource, '--force'], {
+        ...host,
+        stdio: options.quiet ? 'ignore' : 'inherit',
+        timeout,
+      })
+    );
   } catch (error) {
-    const err = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+    const err = error as NodeJS.ErrnoException & {
+      killed?: boolean;
+      signal?: string;
+      status?: number;
+    };
     if (err.killed || err.signal || err.code === 'ETIMEDOUT') {
-      fail(`OpenClaw plugin install timed out after ${timeout} ms.`);
+      throw new InstallError(`OpenClaw plugin install timed out after ${timeout} ms.`);
     }
     if (err.code === 'ENOENT') {
-      fail('OpenClaw CLI not found on PATH. Install OpenClaw before using --mode plugin.');
+      throw new InstallError(
+        'OpenClaw CLI not found on PATH. Install OpenClaw before using --mode plugin.'
+      );
     }
-    fail(`Failed to install OpenClaw plugin from ${pluginSource}. ${err.message}`);
+    // Not what Node says: that repeats the command, and a plugin source can hold a token.
+    throw new InstallError(
+      `Failed to install the OpenClaw plugin (${err.status === undefined ? err.code : `exit ${err.status}`}).`
+    );
   }
 }
 
@@ -978,7 +1057,7 @@ function resolveMcporterConfigPath(scope: OpenClawSetupScope, workspaceDir: stri
     return path.join(os.homedir(), '.mcporter', 'mcporter.json');
   }
   if (!workspaceDir) {
-    fail('Could not determine an OpenClaw workspace. Use --workspace <path> or --scope shared.');
+    throw new InstallError(NO_WORKSPACE);
   }
   return path.join(workspaceDir, 'config', 'mcporter.json');
 }
@@ -1001,6 +1080,8 @@ async function applyPluginMode(params: {
   defaultTags: string[];
 }) {
   installOpenClawPlugin(resolvePluginSource(params.options.pluginSource), params.options);
+  // OpenClaw writes its record of the install to the same file.
+  const config = params.options.dryRun ? params.config : readOpenClawConfig();
   archiveLegacySkillOverrides(params.workspaceDir, params.options);
   const client = new AutoMemClient({
     endpoint: params.endpoint,
@@ -1008,19 +1089,19 @@ async function applyPluginMode(params: {
   });
   let startupProfile: string | undefined;
 
-  const plugins = isRecord(params.config.plugins) ? { ...params.config.plugins } : {};
+  const plugins = isRecord(config.plugins) ? { ...config.plugins } : {};
   const pluginEntries = isRecord(plugins.entries) ? { ...plugins.entries } : {};
   const existingPluginEntry = isRecord(pluginEntries[OPENCLAW_PLUGIN_ID])
     ? (pluginEntries[OPENCLAW_PLUGIN_ID] as Record<string, unknown>)
     : undefined;
 
-  if (hasExplicitSkipBootstrap(params.config)) {
+  if (hasExplicitSkipBootstrap(config)) {
     log('Preserving existing agents.defaults.skipBootstrap setting.', params.options.quiet);
-  } else if (isFreshOnboardingTarget(params.config, params.workspaceDir)) {
+  } else if (isFreshOnboardingTarget(config, params.workspaceDir)) {
     const probe = await probeBootstrapBypass(client);
 
     if (probe.shouldSkipBootstrap) {
-      enableSkipBootstrap(params.config);
+      enableSkipBootstrap(config);
       startupProfile = await hydrateStartupProfile(client);
       if (startupProfile) {
         log(
@@ -1050,15 +1131,15 @@ async function applyPluginMode(params: {
     startupProfile,
   }) as JsonValue;
   plugins.entries = pluginEntries as JsonValue;
-  params.config.plugins = plugins as JsonValue;
-  allowPluginWhenAllowlistExists(params.config, OPENCLAW_PLUGIN_ID);
-  allowAutoMemTools(params.config);
-  enablePluginsCommand(params.config);
+  config.plugins = plugins as JsonValue;
+  allowPluginWhenAllowlistExists(config, OPENCLAW_PLUGIN_ID);
+  allowAutoMemTools(config);
+  enablePluginsCommand(config);
   if (params.options.replaceMemory) {
-    replaceOpenClawMemorySystem(params.config, params.options);
+    replaceOpenClawMemorySystem(config, params.options);
   }
 
-  const skills = isRecord(params.config.skills) ? { ...params.config.skills } : {};
+  const skills = isRecord(config.skills) ? { ...config.skills } : {};
   const skillEntries = isRecord(skills.entries) ? { ...skills.entries } : {};
   const existingSkillEntry = isRecord(skillEntries[OPENCLAW_PLUGIN_ID])
     ? (skillEntries[OPENCLAW_PLUGIN_ID] as Record<string, unknown>)
@@ -1066,7 +1147,7 @@ async function applyPluginMode(params: {
   if (existingSkillEntry) {
     skillEntries[OPENCLAW_PLUGIN_ID] = disableSkillEntry(existingSkillEntry) as JsonValue;
     skills.entries = skillEntries as JsonValue;
-    params.config.skills = skills as JsonValue;
+    config.skills = skills as JsonValue;
   }
 
   if (params.options.dryRun) {
@@ -1077,7 +1158,7 @@ async function applyPluginMode(params: {
     );
   }
 
-  updateOpenClawConfig(params.config, params.configPath, params.options);
+  updateOpenClawConfig(config, params.configPath, params.options);
 }
 
 function applySkillMode(params: {
@@ -1148,7 +1229,7 @@ function applyMcpMode(params: {
   });
 
   const mcporterPath = resolveMcporterConfigPath(params.options.scope, params.workspaceDir);
-  const currentMcporterConfig = readMcporterConfig(mcporterPath);
+  const currentMcporterConfig = readJsonFileToWrite(mcporterPath);
   const nextMcporterConfig = buildMcporterConfig({ existing: currentMcporterConfig });
 
   if (params.options.dryRun) {
@@ -1187,20 +1268,25 @@ export function resolveApiKey(options: OpenClawSetupOptions, endpoint: string): 
 }
 
 export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Promise<void> {
+  assertEndpointFlag(cliOptions.endpoint);
   const projectName = cliOptions.projectName ?? detectProjectName();
   const endpoint = resolveEndpoint(cliOptions);
   const apiKey = resolveApiKey(cliOptions, endpoint);
   const defaultTags = buildDefaultTags(projectName);
+  // First, because the search for a workspace also looks into this file.
+  const configPath = openClawConfigPath();
+  const config = readOpenClawConfig();
   const workspaceDir = resolveWorkspaceDir(cliOptions.workspace);
   const requiresWorkspace = cliOptions.mode !== 'plugin' || cliOptions.scope === 'workspace';
 
   if (requiresWorkspace && !workspaceDir) {
-    fail(
-      'Could not find an OpenClaw workspace. Use --workspace <path>, set OPENCLAW_WORKSPACE, or choose --scope shared.'
-    );
+    throw new InstallError(NO_WORKSPACE);
   }
 
-  const { config, configPath } = readOpenClawConfig();
+  if (cliOptions.mode === 'mcp') {
+    // Before anything is written.
+    readJsonFileToWrite(resolveMcporterConfigPath(cliOptions.scope, workspaceDir));
+  }
 
   log(`Setting up OpenClaw AutoMem for ${projectName}`, cliOptions.quiet);
   log(`Mode: ${cliOptions.mode} (${resolveModeSummary(cliOptions.mode)})`, cliOptions.quiet);
@@ -1365,13 +1451,66 @@ export function parseArgs(args: string[]): OpenClawSetupOptions {
   return options;
 }
 
+/** The files that can hold a key and that a run with these options may back up. */
+function configFilesOf(options: OpenClawSetupOptions): string[] {
+  const files = [openClawConfigPath()];
+  if (options.mode !== 'mcp') return files;
+  const workspaceDir = options.scope === 'shared' ? null : resolveWorkspaceDir(options.workspace);
+  // Without a workspace the setup itself stops, and says so.
+  if (options.scope !== 'shared' && !workspaceDir) return files;
+  return [...files, resolveMcporterConfigPath(options.scope, workspaceDir)];
+}
+
+/** What the setup would add to the files of OpenClaw, for a user who adds it by hand. */
+function stepsByHand(options: OpenClawSetupOptions): string {
+  const endpoint = resolveEndpoint(options);
+  const params = {
+    endpoint,
+    apiKey: resolveApiKey(options, endpoint) && 'YOUR_KEY_HERE',
+    defaultTags: buildDefaultTags(options.projectName ?? detectProjectName()),
+  };
+  const config: JsonObject = {};
+  const steps: string[] = [];
+  if (options.mode === 'plugin') {
+    steps.push(
+      `Run  openclaw plugins install ${options.pluginSource ? PLUGIN_SOURCE_WORD : shellWord(resolvePluginSource())}`
+    );
+    config.plugins = { entries: { automem: buildPluginConfigEntry(params) } } as JsonValue;
+    allowAutoMemTools(config);
+    enablePluginsCommand(config);
+    if (options.replaceMemory) replaceOpenClawMemorySystem(config, { ...options, quiet: true });
+  } else {
+    const template = options.mode === 'mcp' ? 'skill-mcp' : 'skill-legacy';
+    steps.push(
+      `Copy ${path.join(TEMPLATE_ROOT, template, 'SKILL.md')} to skills/${OPENCLAW_PLUGIN_ID}/SKILL.md in the ${options.scope === 'shared' ? 'folder ~/.openclaw' : 'OpenClaw workspace'}`
+    );
+    config.skills = { entries: { automem: buildSkillConfigEntry(params) } } as JsonValue;
+  }
+  steps.push(`Add this to ${openClawConfigPath()}:\n${JSON.stringify(config, null, 2)}`);
+  if (options.mode === 'mcp') {
+    const { mcpServers } = buildMcporterConfig({});
+    steps.push(`Add this to mcporter.json:\n${JSON.stringify({ mcpServers }, null, 2)}`);
+  }
+  return [
+    'Write the file as JSON and run this command again. Or keep it as it is, and set AutoMem up by hand:',
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
+  ].join('\n');
+}
+
 export async function runOpenClawSetup(args: string[] = []): Promise<void> {
+  let options: OpenClawSetupOptions | undefined;
   try {
-    const options = parseArgs(args);
-    await applyOpenClawSetup(options);
+    refuseConnectionFlags(args, 'openclaw');
+    const parsed = parseArgs(args);
+    options = parsed;
+    assertEndpointFlag(parsed.endpoint);
+    // Before the files are looked up, which reads this one too.
+    readOpenClawConfig();
+    await withBackupNote(configFilesOf(parsed), () => applyOpenClawSetup(parsed));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message);
+    if (options && error instanceof UnreadableConfigError) console.error(stepsByHand(options));
     process.exit(1);
   }
 }
