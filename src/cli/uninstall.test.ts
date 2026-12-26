@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS, removeManagedHookEntries } from './claude-code.js';
+import {
+  CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
+  CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
+  removeManagedHookEntries,
+} from './claude-code.js';
 import { applyCursorSetup } from './cursor.js';
 import { applyCodexSetup } from './codex.js';
 import { cursorLocalPluginDir, installCursorPlugin } from './cursor-plugin.js';
@@ -308,6 +312,32 @@ describe('uninstall hermes', () => {
     }
   });
 
+  it('removes the bridge token, also from an exported line, and keeps the backup private', async () => {
+    const envPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(envPath, 'OTHER=1\nexport AUTOMEM_MCP_TOKEN=fake-bridge-token\n', {
+      mode: 0o644,
+    });
+    // Only the record shows that the installer wrote the line.
+    fs.mkdirSync(path.join(tmpDir, 'automem'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'automem', 'mcp-entry.json'),
+      JSON.stringify({
+        owner: 'mcp-automem',
+        version: 1,
+        server: 'automem',
+        url: 'https://b.example/mcp',
+        env: 'AUTOMEM_MCP_TOKEN',
+      })
+    );
+    await runUninstall({ platform: 'hermes', projectDir: tmpDir, yes: true, quiet: true });
+    expect(fs.readFileSync(envPath, 'utf8')).toBe('OTHER=1\n');
+    const backup = fs.readdirSync(tmpDir).find((name) => name.startsWith('.env.backup.'));
+    expect(backup).toBeDefined();
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(tmpDir, backup!)).mode & 0o777).toBe(0o600);
+    }
+  });
+
   it('honors dry-run without changing Hermes files', async () => {
     writePreReleaseHermesState();
     const beforeConfig = fs.readFileSync(path.join(tmpDir, 'config.yaml'), 'utf8');
@@ -509,6 +539,7 @@ describe('uninstall claude-code', () => {
           permissions: {
             allow: [
               ...CLAUDE_CODE_PLUGIN_MCP_PERMISSIONS,
+              ...CLAUDE_CODE_REMOTE_PLUGIN_MCP_PERMISSIONS,
               'mcp__plugin_other_x__tool',
               'mcp__memory__recall_memory',
               'Bash(ls:*)',
@@ -554,9 +585,11 @@ describe('uninstall claude-code', () => {
     await runUninstall({ platform: 'claude-code', yes: true });
     const printed = logs.join('\n');
     expect(printed).toContain(
-      'Note: if you installed the Claude Code plugin, it and any endpoint and API key saved for it are left in place. To remove them, run:'
+      'Note: if you installed the local AutoMem plugin for Claude Code, it and the API URL and key saved for it are left in place.'
     );
     expect(printed).toContain('claude plugin uninstall automem@verygoodplugins-mcp-automem');
+    // The installer removes the remote one itself.
+    expect(printed).not.toContain('automem-remote@');
 
     logs.length = 0;
     await runUninstall({ platform: 'claude-code', yes: true, cleanAll: true });
@@ -656,6 +689,20 @@ describe('uninstall codex', () => {
     expect(config).not.toContain('[mcp_servers.memory]');
     expect(fs.existsSync(connectionPath)).toBe(false);
     expect(fs.existsSync(path.dirname(connectionPath))).toBe(false);
+  });
+
+  it('names a backup that an earlier run left, but not one without a key', async () => {
+    const config = path.join(tmpDir, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(config));
+    fs.writeFileSync(`${config}.bak`, 'env = { AUTOMEM_API_KEY = "fake-old-key" }\n');
+    fs.writeFileSync(`${config}.bak.1`, 'model = "any"\n');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runUninstall({ platform: 'codex', projectDir: tmpDir, yes: true, quiet: true });
+    const said = error.mock.calls.join();
+    error.mockRestore();
+    expect(said).toContain(`${config}.bak. You can delete them when you no longer need them.`);
+    expect(said).not.toContain(`${config}.bak.1`);
+    expect(said).not.toContain('fake-old-key');
   });
 
   it('leaves unrelated files in the Codex AutoMem directory on uninstall', async () => {
@@ -1024,6 +1071,23 @@ describe('Cursor uninstall round trip', () => {
     const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
     expect(hooks.version).toBe(7);
     expect(hooks.hooks.sessionStart).toEqual([{ command: 'someone-elses-script' }]);
+  });
+
+  it('says before it writes that the server goes for every project of Cursor', async () => {
+    await applyCursorSetup({ projectDir: project, quiet: true });
+    const configPath = path.join(home, '.cursor', 'mcp.json');
+    const connectedAt: boolean[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => {
+      if (String(line).includes('which Cursor shares across every project')) {
+        connectedAt.push(fs.readFileSync(configPath, 'utf8').includes('mcp-automem'));
+      }
+    });
+    const run = { platform: 'cursor', projectDir: project, yes: true } as const;
+    await runUninstall(run);
+    expect(connectedAt).toEqual([true]);
+    expect(fs.readFileSync(configPath, 'utf8')).not.toContain('mcp-automem');
+    await runUninstall(run);
+    expect(connectedAt).toHaveLength(1);
   });
 
   it('removes the custom rule selected by --rules along with project hooks and global registration', async () => {
