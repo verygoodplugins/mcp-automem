@@ -43,6 +43,7 @@ import {
   localSetupError,
   fitToColumns,
   LOCAL_SERVER_WAIT_MS,
+  unusedEnvNote,
   writeProjectEnv,
   type ResolvedInstallOptions,
 } from './install.js';
@@ -3348,6 +3349,27 @@ describe('clientsWithBlockingFailures', () => {
 // The stdio server loads the project .env at startup, so a credential left behind
 // there is live regardless of what the installer resolved in memory. These assert the
 // file contents for exactly that reason.
+it('tells what an earlier .env still holds, without its values', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-env-note-'));
+  const envPath = path.join(dir, '.env');
+  const note = (text: string) => {
+    fs.writeFileSync(envPath, text);
+    return unusedEnvNote(envPath, 'https://api.example');
+  };
+  try {
+    expect(unusedEnvNote(envPath, 'https://api.example')).toMatch(
+      /^No \.env was written.*\(https:\/\/api\.example\)/
+    );
+    expect(note('OTHER=1\nAUTOMEM_API_KEY=\n')).toMatch(/^No \.env was written/);
+    const both = note('AUTOMEM_ENDPOINT=https://old.example\nAUTOMEM_API_TOKEN=fake-key\n');
+    expect(both).toContain(`${envPath} still holds the AutoMem API URL and API key`);
+    expect(both).not.toContain('fake-key');
+    expect(note('AUTOMEM_API_KEY="fake-key"\n')).toContain('still holds the AutoMem API key of');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe('writeProjectEnv credential pairing', () => {
   let tmpDir: string;
   let envPath: string;
