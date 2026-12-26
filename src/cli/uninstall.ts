@@ -17,17 +17,31 @@ import {
   removeMcpServerEntry,
   resolveHermesPaths,
 } from './hermes-config.js';
-import { removeGrokMemoryServer, resolveGrokPaths } from './grok-config.js';
+import { removeGrokMemoryServer, resolveGrokPaths, usesPrivateFile } from './grok-config.js';
 import { GROK_RULES_END, GROK_RULES_START, stripGrokRulesMarkers } from './grok.js';
 // Marker literals come from the host modules that write them. Re-typing the strings
 // here is the hand-written duplication that caused #186; the strip logic below is
 // deliberately left as-is (its output shape differs from the install-time helper and
 // is pinned by uninstall.test.ts).
 import { CODEX_RULES_END, CODEX_RULES_START } from './codex.js';
-import { removeCodexMemory, resolveCodexPaths } from './codex-config.js';
+import {
+  isCodexHomeOfOurs,
+  isOwnCodexServer,
+  readCodexServers,
+  removeCodexMemory,
+  resolveCodexPaths,
+  type CodexPaths,
+} from './codex-config.js';
 import { COPILOT_RULES_END, COPILOT_RULES_START } from './copilot.js';
 import { HERMES_RULES_END, HERMES_RULES_START } from './hermes.js';
-import { isAutoMemServerEntry } from './host-toolkit.js';
+import { inlineTokenNote, isAutoMemServerEntry, isForMcpBridge } from './host-toolkit.js';
+import { warnAboutOtherBridgeEntries, warnAboutOtherLocalEntries } from './kept-remote.js';
+import {
+  hasOwnedFiles,
+  readOwnedEntry,
+  unusableRecordAdvice,
+  type OwnedEntry,
+} from './ownership.js';
 import {
   assertCursorHooksRemovable,
   removeCursorHook,
@@ -45,6 +59,13 @@ interface UninstallOptions {
   dryRun?: boolean;
   yes?: boolean;
   quiet?: boolean;
+}
+
+interface UninstallResult {
+  /** An entry under our name was left, because it is not the one that AutoMem wrote. */
+  keptEntry: boolean;
+  /** Something that AutoMem set up could not be removed. */
+  failed?: boolean;
 }
 
 function log(message: string, quiet?: boolean) {
@@ -397,16 +418,67 @@ async function uninstallGrok(options: UninstallOptions): Promise<void> {
   }
 }
 
-async function uninstallCodex(options: UninstallOptions): Promise<void> {
+/** Our entries, private files and record in one Codex home. */
+function uninstallCodexHome(paths: CodexPaths, options: UninstallOptions): boolean {
+  const unreadableRecord = unusableRecordAdvice(paths.home, 'memory') !== undefined;
+  const hadOwnedFiles = hasOwnedFiles(paths.home) || fs.existsSync(paths.connectionPath);
+  const owned = readOwnedEntry(paths.home);
+  const removed = removeCodexMemory({ paths, dryRun: options.dryRun, quiet: options.quiet });
+  const changedEntry = hadOwnedFiles && removed.keptEntry;
+  const servers = readCodexServers(paths.configPath);
+  const others = warnAboutOtherBridgeEntries(servers, {
+    configPath: paths.configPath,
+    owned,
+    dryRun: options.dryRun,
+    isOwn: (entry) => usesPrivateFile(entry, paths.configPath),
+  });
+  const otherLocal = warnAboutOtherLocalEntries(servers, {
+    configPath: paths.configPath,
+    name: 'memory',
+    dryRun: options.dryRun,
+    isOwn: (entry) => isOwnCodexServer(entry, paths),
+  });
+  if (changedEntry) {
+    warnAboutKeptEntry(paths.configPath, 'memory', {
+      unreadableRecord,
+      dryRun: options.dryRun,
+      extra: tokenNote(servers.memory, owned),
+    });
+  }
+  return changedEntry || others || otherLocal;
+}
+
+/**
+ * The Codex homes to clean. `codex --dir` names one, and here `--dir` also names the folder
+ * with the rules in AGENTS.md. So a folder that the installer has set up is cleaned as both.
+ */
+function codexHomes(options: UninstallOptions): CodexPaths[] {
+  const usual = resolveCodexPaths();
+  if (options.projectDir === undefined) return [usual];
+  const given = resolveCodexPaths({ dir: options.projectDir });
+  return given.home !== usual.home && isCodexHomeOfOurs(given) ? [usual, given] : [usual];
+}
+
+async function uninstallCodex(options: UninstallOptions): Promise<UninstallResult> {
   const projectDir = options.projectDir ?? process.cwd();
   const rulesFile = options.rulesPath ?? path.join(projectDir, 'AGENTS.md');
 
   log('\n🗑️  Uninstalling Codex AutoMem...', options.quiet);
-  removeCodexMemory({ paths: resolveCodexPaths(), dryRun: options.dryRun, quiet: options.quiet });
+  const homes = codexHomes(options);
+  // A file that cannot be read stops the run before anything is removed.
+  for (const { configPath } of homes) readCodexServers(configPath);
+  const kept = homes.map((paths) => uninstallCodexHome(paths, options));
+  const result = { keptEntry: kept.includes(true) };
+  if (homes.length > 1 && !options.rulesPath) {
+    log(
+      `ℹ️  ${projectDir} is a Codex home. To remove the memory rules from a project, add --rules <project>/AGENTS.md.`,
+      options.quiet
+    );
+  }
 
   if (!fs.existsSync(rulesFile)) {
     log(`ℹ️  No rules file at ${rulesFile}`, options.quiet);
-    return;
+    return result;
   }
 
   const start = CODEX_RULES_START;
@@ -417,12 +489,12 @@ async function uninstallCodex(options: UninstallOptions): Promise<void> {
 
   if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
     log(`ℹ️  No AutoMem rule block in ${rulesFile}`, options.quiet);
-    return;
+    return result;
   }
 
   if (options.dryRun) {
     log(`[DRY RUN] Would strip AutoMem block from: ${rulesFile}`, options.quiet);
-    return;
+    return result;
   }
 
   const before = raw.slice(0, startIdx).replace(/\s+$/, '');
@@ -436,7 +508,12 @@ async function uninstallCodex(options: UninstallOptions): Promise<void> {
   fs.writeFileSync(rulesFile, next, 'utf8');
   log(`🗑️  Stripped AutoMem block from ${rulesFile}`, options.quiet);
   log(`   Backup: ${backupPath}`, options.quiet);
-  log('\n✅ Codex AutoMem configuration removed', options.quiet);
+  // An entry that stays can still use the file with the API key.
+  const label = homes.some(({ connectionPath }) => fs.existsSync(connectionPath))
+    ? 'rules'
+    : removedLabel(result.keptEntry);
+  log(`\n✅ Codex AutoMem ${label} removed`, options.quiet);
+  return result;
 }
 
 async function uninstallClaudeCode(options: UninstallOptions): Promise<void> {
@@ -648,6 +725,39 @@ async function uninstallCopilot(options: UninstallOptions): Promise<void> {
   }
 }
 
+/**
+ * Not silenced by --quiet. An entry under our name stays because it is not the one we
+ * wrote, or because the record cannot say so. Our own files are removed all the same.
+ */
+function warnAboutKeptEntry(
+  configPath: string,
+  server: string,
+  details: { unreadableRecord: boolean; dryRun?: boolean; extra?: string }
+): void {
+  const [left, removed] = details.dryRun
+    ? ['would be left', 'would be removed']
+    : ['was left', 'were removed'];
+  const reason = details.unreadableRecord
+    ? 'The record of what AutoMem wrote is damaged or from a later version, so AutoMem cannot tell whose it is.'
+    : 'It is no longer the entry that AutoMem wrote: it was changed or replaced by hand.';
+  console.warn(
+    [
+      `Warning: the MCP server "${server}" ${left} in ${configPath}. ${reason}`,
+      details.extra,
+      `AutoMem's own files for it ${removed}. If this server is AutoMem, remove the entry yourself.`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  );
+}
+
+/** Whether the entry that stays is for our bridge, and holds a token itself. */
+const tokenNote = (entry: unknown, owned: OwnedEntry | undefined): string =>
+  isForMcpBridge(entry, owned?.url) ? inlineTokenNote(entry).trim() : '';
+
+const removedLabel = (keptEntry: boolean): string =>
+  keptEntry ? 'rules and private files' : 'configuration';
+
 function removeCopilotMcpServer(copilotDir: string, dryRun: boolean, quiet?: boolean): boolean {
   const configPath = path.join(copilotDir, 'mcp-config.json');
 
@@ -712,15 +822,17 @@ function isAutoMemMcpServer(server: unknown): boolean {
  * same predicate appears in the `--clean-all` and next-steps blocks below, so deleting
  * a real dispatch branch still left a match.
  */
-const UNINSTALL_HANDLERS: Record<UninstallPlatform, (options: UninstallOptions) => Promise<void>> =
-  {
-    cursor: uninstallCursor,
-    'claude-code': uninstallClaudeCode,
-    copilot: uninstallCopilot,
-    codex: uninstallCodex,
-    hermes: uninstallHermes,
-    grok: uninstallGrok,
-  };
+const UNINSTALL_HANDLERS: Record<
+  UninstallPlatform,
+  (options: UninstallOptions) => Promise<UninstallResult | void>
+> = {
+  cursor: uninstallCursor,
+  'claude-code': uninstallClaudeCode,
+  copilot: uninstallCopilot,
+  codex: uninstallCodex,
+  hermes: uninstallHermes,
+  grok: uninstallGrok,
+};
 
 /** Platforms with a registered uninstall handler, for the parity suite. */
 export function uninstallHandlerPlatforms(): string[] {
