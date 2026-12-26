@@ -32,7 +32,7 @@ export function normalizeEndpoint(value: string): string {
 }
 
 /**
- * Endpoint equality as the API client sees it: AutoMemClient strips a trailing slash,
+ * Endpoint equality as the API client sees it: AutoMemClient strips trailing slashes,
  * so `https://x` and `https://x/` are the same server. Shared because credential
  * pairing depends on it — a key must never follow a "changed" endpoint that is only
  * spelled differently, and must never ride along to one that genuinely differs.

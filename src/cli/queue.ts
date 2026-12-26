@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import fetch from 'node-fetch';
 import { AutoMemClient } from '../automem-client.js';
+import { toBaseUrl } from '../endpoint-classifier.js';
 import { readAutoMemApiKeyFromEnv } from '../env.js';
 import type { AssociateMemoryArgs, StoreMemoryArgs } from '../types.js';
 
@@ -97,7 +98,7 @@ function resolveAutoMemConfig(): AutoMemConfig {
 }
 
 async function isEndpointHealthy(endpoint: string): Promise<boolean> {
-  const url = `${endpoint.replace(/\/$/, '')}/health`;
+  const url = `${toBaseUrl(endpoint)}/health`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2000);
   try {

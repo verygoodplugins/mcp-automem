@@ -193,7 +193,11 @@ describe('Grok real host contract', () => {
         // The config's endpoint and key are what actually got used.
         expect(fakeApi.requests.length).toBeGreaterThan(0);
         expect(
-          fakeApi.requests.every((request) => request.authorization === 'Bearer grok-smoke-key')
+          fakeApi.requests.every(
+            (request) =>
+              request.authorization ===
+              (request.path === '/health' ? undefined : 'Bearer grok-smoke-key')
+          )
         ).toBe(true);
       } finally {
         await client.close();

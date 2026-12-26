@@ -25,6 +25,7 @@ const runtimeFiles = [
   'automem-client.js',
   'types.js',
   'env.js',
+  'endpoint-classifier.js',
   'memory-policy/shared.js',
 ];
 

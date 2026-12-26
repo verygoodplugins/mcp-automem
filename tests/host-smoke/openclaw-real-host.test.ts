@@ -122,7 +122,11 @@ describe('OpenClaw plugin boundary', () => {
       });
 
       expect(
-        fakeApi.requests.every((request) => request.authorization === 'Bearer openclaw-smoke-key')
+        fakeApi.requests.every(
+          (request) =>
+            request.authorization ===
+            (request.path === '/health' ? undefined : 'Bearer openclaw-smoke-key')
+        )
       ).toBe(true);
     } finally {
       await fakeApi.close();
