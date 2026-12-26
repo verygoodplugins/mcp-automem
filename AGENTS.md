@@ -58,8 +58,8 @@ if a generated one is missing.
 
 ### Host packages
 
-`src/plugin-packages/` generates every host's manifest and marketplace catalog, the packaged icons,
-and all of `plugins/automem-remote/` except its README.
+`src/plugin-packages/` generates every host's manifest and marketplace catalog, the links in
+`manifest.json`, the packaged icons, and all of `plugins/automem-remote/` except its README.
 `scripts/sync-plugin-packages.ts` writes them during `prebuild`. **Never hand-edit a manifest or
 a catalog: change `src/plugin-packages/` and run `npm run build`.**
 

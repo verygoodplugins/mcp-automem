@@ -16,15 +16,15 @@
       "url": "https://{endpoint}/mcp",
       "variables": {
         "endpoint": {
-          "description": "Your deployed AutoMem MCP server URL (e.g., your-app.railway.app)",
+          "description": "Domain of your deployed AutoMem MCP bridge (e.g., your-app.railway.app)",
           "isRequired": true
         }
       },
       "headers": [
         {
           "name": "Authorization",
-          "description": "Required. Value: \"Bearer <AUTOMEM_API_TOKEN>\" (your AutoMem API token). Send the token in this header, never in the URL.",
-          "isRequired": true,
+          "description": "Leave out when your MCP bridge has OAuth turned on: the client signs in instead. Otherwise send \"Bearer <AUTOMEM_API_TOKEN>\". Send the token in this header, never in the URL.",
+          "isRequired": false,
           "isSecret": true
         }
       ]
@@ -34,7 +34,7 @@
       "url": "https://{endpoint}/mcp/sse",
       "variables": {
         "endpoint": {
-          "description": "Your deployed AutoMem MCP server URL (e.g., your-app.railway.app)",
+          "description": "Domain of your deployed AutoMem MCP bridge (e.g., your-app.railway.app)",
           "isRequired": true
         }
       },

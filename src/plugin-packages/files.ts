@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  applyDesktopMetadata,
   renderClaudeManifest,
   renderClaudeMarketplace,
   renderCodexManifest,
@@ -22,12 +23,14 @@ export interface PackageFile {
   kind: 'manifest' | 'content';
 }
 
+function readJson(repoRoot: string, file: string): JsonObject {
+  return JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8')) as JsonObject;
+}
+
 function readVersion(repoRoot: string): string {
-  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
-    version?: string;
-  };
-  if (!pkg.version) throw new Error('package.json has no version.');
-  return pkg.version;
+  const { version } = readJson(repoRoot, 'package.json');
+  if (typeof version !== 'string' || !version) throw new Error('package.json has no version.');
+  return version;
 }
 
 /** Release Please prints JSON the same way, so its version bumps never fight this generator. */
@@ -95,7 +98,10 @@ function remoteContent(repoRoot: string): PackageFile[] {
     });
 }
 
-/** Every generated package file, without touching the disk outputs themselves. */
+/**
+ * Every generated package file, without writing anything. `manifest.json` is the one output
+ * that is also an input: only its links and icon are generated.
+ */
 export function renderPackageFiles(repoRoot: string): PackageFile[] {
   const version = readVersion(repoRoot);
   return [
@@ -109,6 +115,7 @@ export function renderPackageFiles(repoRoot: string): PackageFile[] {
     manifest('.cursor-plugin/marketplace.json', renderCursorMarketplace()),
     manifest('.agents/plugins/marketplace.json', renderCodexMarketplace()),
     manifest('.grok-plugin/marketplace.json', renderGrokMarketplace()),
+    manifest('manifest.json', applyDesktopMetadata(readJson(repoRoot, 'manifest.json'))),
     ...icons(repoRoot, LOCAL_PLUGIN),
     manifest(
       `${REMOTE_PLUGIN}/.claude-plugin/plugin.json`,
