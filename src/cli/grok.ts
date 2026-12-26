@@ -256,7 +256,7 @@ export async function applyGrokSetup(cliOptions: GrokSetupOptions): Promise<Host
       title: 'Grok Build is set up. To finish:',
       steps: [
         ...(!kept && remote?.auth === 'oauth'
-          ? [{ text: `Sign in from a new session: ${signInStep('grok')}` }]
+          ? [{ text: `Sign in from Grok Build: ${signInStep('grok')}` }]
           : []),
         FIRST_RECALL_STEP,
       ],

@@ -170,7 +170,10 @@ it(
     expect(grok).toContain(`url = "${mcpUrl}"`);
     expect(grok).toContain('enabled = true');
     expect(grok).not.toContain('command');
-    expect(run.output).toContain('hermes mcp login automem');
+    // A running Hermes takes up the sign-in when it restarts, so that comes after it.
+    const signIn = run.output.indexOf('hermes mcp login automem');
+    expect(signIn).toBeGreaterThan(-1);
+    expect(run.output.indexOf('Restart Hermes')).toBeGreaterThan(signIn);
     // Only what is left to do, and the guide of each tool.
     expect(run.output).not.toMatch(
       /0\.17|No \.env was|How it all connects|FalkorDB|connectors\?modal|\.bak copy\.|INSTALLATION\.md/
@@ -1409,7 +1412,10 @@ it(
     expect((await install(local, env)).output).not.toContain('replaces the current');
     expect(await count([...remote, '--dry-run'], 'local connection')).toBe(5);
     expect(await count(remote, 'local connection')).toBe(5);
-    expect(await count(remote, 'local connection')).toBe(0);
+    const again = (await install(remote, env)).output;
+    expect(again).not.toContain('replaces the current local connection');
+    // Claude Code asks for a restart after its plugin commands. Cursor and Codex need none.
+    expect(again).toContain('Restart Claude Code and Hermes.');
     expect(await count(local, 'MCP bridge connection')).toBe(5);
   },
   TIMEOUT
@@ -1505,6 +1511,17 @@ it(
     expect(said(plugin.output)).toContain(disable);
     expect(plugin.output).not.toContain('Cursor set up for the MCP bridge');
     expect(plugin.output).not.toContain('Sign in from Cursor');
+
+    // Cursor would run a marketplace copy as well, so that goes before the sign-in too.
+    const cached = at('.cursor', 'plugins', 'cache', 'marketplace-1', 'automem', 'b'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), cached, { recursive: true });
+    const three = said((await install([...bridgeFlags, 'cursor'])).output);
+    // The plan above the ending names both copies as well.
+    const ending = three.slice(three.indexOf('AutoMem is installed'));
+    const removal = ending.indexOf('remove AutoMem if it is listed without the Local tag');
+    expect(removal).toBeGreaterThan(-1);
+    expect(removal).toBeLessThan(ending.indexOf('Then sign in: open Customize'));
+    fs.renameSync(at('.cursor', 'plugins', 'cache'), at('cursor-cache'));
 
     const files = await install([...bridgeFlags, 'cursor', '--cursor-mode', 'files']);
     expect(files.code).toBe(1);

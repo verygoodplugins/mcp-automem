@@ -403,7 +403,7 @@ async function scenario(kind) {
       assert.match(calls, /claude plugin configure automem@verygoodplugins-mcp-automem --json/);
       assert.match(calls, /claude plugin list --json/);
       assert.doesNotMatch(out, /needs API key configuration/);
-      assert.match(out, /Try it in Claude Code:|with follow-ups:/);
+      assert.match(out, /To finish in Claude Code:|with follow-ups:/);
       assert.match(out, /Your server: http:\/\/127\.0\.0\.1:\d+/);
     }
     if (kind === 'start') {
@@ -435,9 +435,12 @@ async function scenario(kind) {
         'pre-approval fix shown'
       );
       // The key was saved, so the only follow-up is the pre-approval: its row
-      // shows, and the check in a new session stays the last step (non-blocking).
+      // shows, and the restart and the check stay the last steps (non-blocking).
       assert.ok(out.includes('AutoMem is installed — with follow-ups:'), 'a follow-up');
-      assert.match(out, /1\. Claude Code: could not update[^]*2\. Start a new session/);
+      assert.match(
+        out,
+        /1\. Claude Code: could not update[^]*2\. Restart Claude Code\.\s+3\. Start a new session/
+      );
       assert.ok(
         out.includes('Claude Code plugin installed; tool pre-approval needs a manual step'),
         'pre-approval row shown'

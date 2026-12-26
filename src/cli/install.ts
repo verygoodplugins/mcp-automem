@@ -4532,6 +4532,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     /** What the user has to do for a setup that did not fail. */
     const openSteps: string[] = [];
     let claudeRefusal: InstallError | undefined;
+    let cursorHasClaudeCopy = false;
     try {
       if (needsRest && endpoint) {
         list.start('verify');
@@ -4627,6 +4628,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         const { homeDir } = environment;
         const step = claudeCopyStep({ homeDir, cursorMode: resolved.cursorMode, connection });
         if (!step) return false;
+        cursorHasClaudeCopy = true;
         agentFailures.push({
           client: 'cursor',
           message: 'Cursor loads the AutoMem plugin of Claude Code.',
@@ -5021,6 +5023,17 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         ],
       });
     }
+    // Before the sign-in, which Cursor does not even offer while it runs the other copy.
+    // Claude Code's copy does not count as a failure here: its step ends with the sign-in.
+    const marketplaceCopy =
+      installedClients.includes('cursor') || cursorHasClaudeCopy
+        ? marketplaceCopyStep({
+            homeDir: environment.homeDir,
+            cursorMode: resolved.cursorMode,
+            connection: remote.get('cursor'),
+          })
+        : undefined;
+    if (marketplaceCopy) finishSteps.push({ text: marketplaceCopy });
     for (const failure of agentFailures) {
       finishSteps.push({
         text: failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint }),
@@ -5042,26 +5055,22 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         text: `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`,
       });
     }
-    // Before the sign-in, which Cursor does not even offer while it runs the other copy.
-    const marketplaceCopy = installedClients.includes('cursor')
-      ? marketplaceCopyStep({
-          homeDir: environment.homeDir,
-          cursorMode: resolved.cursorMode,
-          connection: remote.get('cursor'),
-        })
-      : undefined;
-    if (marketplaceCopy) finishSteps.push({ text: marketplaceCopy });
-    // The others load AutoMem in their next session, which the last step asks for.
-    const restarts = [
-      ...(installedClients.includes('openclaw') ? ['the OpenClaw gateway'] : []),
-      ...(installedClients.includes('hermes') ? ['Hermes'] : []),
-    ];
-    if (restarts.length > 0) finishSteps.push({ text: `Restart ${restarts.join(' and ')}.` });
     const awaitingSignIn = installedClients.filter(
       (client) => remote.get(client)?.auth === 'oauth'
     );
     const signIn = signInStepFor(awaitingSignIn, remote, resolved, tokenNote);
     if (signIn) finishSteps.push(signIn);
+    // After the sign-in, which a running tool takes up only then. The others load AutoMem in
+    // their next session, which the last step asks for.
+    const restarts = [
+      ...(installedClients.includes('claude-code') ? ['Claude Code'] : []),
+      ...(installedClients.includes('openclaw') ? ['the OpenClaw gateway'] : []),
+      ...(installedClients.includes('hermes') ? ['Hermes'] : []),
+    ];
+    if (restarts.length > 0) {
+      const names = new Intl.ListFormat('en').format(restarts);
+      finishSteps.push({ text: `Restart ${names}.` });
+    }
     const onlyClient = chosenClients.length === 1 ? clientLabel(chosenClients[0]) : undefined;
     // Deliberate --no-agent-install runs keep the plain title; the callout is
     // for a wizard user who ended up with nothing connected.

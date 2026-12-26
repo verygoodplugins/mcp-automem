@@ -222,7 +222,8 @@ export function signInStep(
         ? 'open Settings → Tools & MCPs → memory'
         : 'open Customize → Automem → memory';
     case 'grok':
-      return 'run /mcps, select memory, press i';
+      // A session that is already open has the server of before.
+      return 'start a new session, run /mcps, select memory, press i';
     case 'hermes':
       return 'hermes mcp login automem';
     case 'copilot':

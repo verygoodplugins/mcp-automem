@@ -160,7 +160,7 @@ it('names each sign-in step', () => {
   expect(signInStep('cursor', { cursorMode: 'files' })).toBe(
     'open Settings → Tools & MCPs → memory'
   );
-  expect(signInStep('grok')).toBe('run /mcps, select memory, press i');
+  expect(signInStep('grok')).toBe('start a new session, run /mcps, select memory, press i');
   expect(signInStep('hermes')).toBe('hermes mcp login automem');
   expect(signInStep('copilot')).toBe('/mcp auth automem');
 });

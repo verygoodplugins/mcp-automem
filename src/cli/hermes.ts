@@ -614,8 +614,8 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     renderFinish({
       title: 'Hermes is set up. To finish:',
       steps: [
-        { text: 'Restart Hermes, or run /reload-mcp in it.' },
         ...(remote?.auth === 'oauth' ? [{ text: `Sign in: ${signInStep('hermes')}` }] : []),
+        { text: 'Restart Hermes, or run /reload-mcp in it.' },
         FIRST_RECALL_STEP,
       ],
       guides: [{ label: 'Hermes', url: CLIENT_GUIDES.hermes }],
