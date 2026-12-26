@@ -66,6 +66,31 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   one renderer per host. `files.ts` lists the outputs.
 - Versions come from `package.json`. A new manifest with a `version` needs a `json`
   `extra-files` entry.
+- The Cursor manifest passes `AUTOMEM_REQUIRE_API_URL=1`. Its `:-` placeholders turn an unfilled
+  API URL into a blank, and the marker makes `src/env.ts` refuse memory calls then instead of
+  sending the saved key to the localhost default. A `.env` that names a server takes the place of a
+  blank form, URL and key together. When only the key is blank, no key from the `.env` is used. The
+  server reads `.env` only from the folder it starts in. Cursor's desktop app starts plugin servers
+  in the home folder, so the `.env` of the open project is not read there.
+- Cursor fills `${NAME:-}` from an exported variable with that exact case, then from the saved
+  form in any case. A lower-case placeholder therefore skips the documented upper-case exports. The
+  two bridge fields use that, so an exported `AUTOMEM_MCP_URL` or `AUTOMEM_MCP_TOKEN` does nothing.
+  The API URL and key keep the upper case, so an export wins. The entry also passes the form's own
+  values as `AUTOMEM_FORM_API_URL` and `AUTOMEM_FORM_API_KEY`, and `src/env.ts` sends a key saved in
+  the form only to the URL saved in the form. Limits: an exported URL other than the saved one, with
+  an exported key that equals the saved key, gets no key; an exported key alone goes to the saved
+  URL; an empty export hides the saved value; an exported lower-case name such as `automem_mcp_url`
+  or `automem_api_url` counts as the form's value, so a saved key or token can then go to another
+  server; on Windows, which ignores case, every export is expected to do that, so neither rule helps
+  (not tested).
+- The marker and the form values need version 0.20.0 or newer of the local MCP server
+  (`@verygoodplugins/mcp-automem`). An older one sends a saved key to `http://127.0.0.1:8001` when
+  the URL is blank, and to any exported URL. The entry starts `@latest`, so this manifest must not
+  reach `main` long before 0.20.0 is on npm.
+- An `automem` enabled in Claude Code replaces the memory server of any copy in
+  `~/.cursor/plugins/local/automem`. It has no form in Cursor, so with nothing exported, memory
+  calls there are refused. Exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so
+  does disabling the plugin in Claude Code, which removes it there as well.
 
 ### Template version markers
 

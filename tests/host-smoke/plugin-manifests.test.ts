@@ -58,7 +58,7 @@ describe('plugin manifest parity', () => {
     expect(claude.version).toBe(pkg.version);
   });
 
-  it('declares the same stdio server with the same two inputs in both plugin formats', () => {
+  it('the Cursor stdio half matches .mcp.json', () => {
     expect(Object.keys(cursor.mcpServers)).toEqual(['memory']);
     expect(Object.keys(mcp.mcpServers)).toEqual(['memory']);
     expect(cursor.mcpServers.memory.command).toBe(mcp.mcpServers.memory.command);
@@ -66,8 +66,16 @@ describe('plugin manifest parity', () => {
     expect(Object.keys(cursor.mcpServers.memory.env).sort()).toEqual([
       'AUTOMEM_API_KEY',
       'AUTOMEM_API_URL',
+      'AUTOMEM_FORM_API_KEY',
+      'AUTOMEM_FORM_API_URL',
+      'AUTOMEM_REQUIRE_API_URL',
     ]);
+  });
+
+  it('keeps the Claude automem plugin local, with its two inputs', () => {
     expect(Object.keys(claude.userConfig).sort()).toEqual(['api_key', 'api_url']);
+    expect(claude.mcpServers).toBe('./.mcp.json');
+    expect(mcp.mcpServers.memory).not.toHaveProperty('url');
   });
 
   // npm treats any spec the current folder's package already satisfies (unpinned, ^x, or the
