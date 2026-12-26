@@ -22,8 +22,10 @@ import {
   updateClaudeMarketplace,
 } from './claude-plugin.js';
 import { claudeUserConfigPath } from './claude-remote.js';
+import { type CursorBlock, type CursorDoubling, decideCursorDoubling } from './cursor-doubling.js';
 import { InstallError, printableCause } from './install-error.js';
-import { deploysToCloud } from './client-connections.js';
+import { bridgeCandidates, deploysToCloud } from './client-connections.js';
+import type { ClientConnections } from './client-connections.js';
 import type { PluginCommandRunner } from './connection.js';
 import { asksForRemote, type ConnectionOptions } from './connection-input.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
@@ -35,6 +37,7 @@ import {
   cursorLocalPluginDir,
   detectCursorFileInstall,
   installCursorPlugin,
+  readCursorPluginConnection,
   readCursorPluginName,
   removeCursorLocalPlugin,
 } from './cursor-plugin.js';
@@ -373,10 +376,19 @@ export type CursorFileInstallPlan = {
   remove: boolean;
   /** Project .cursor/mcp.json files registering AutoMem; only ever removed by hand. */
   projectRegistrations?: string[];
+  /** Whether the installer provably wrote what `paths` hold. */
+  own?: boolean;
+  /** Whether one of the servers is an MCP bridge that the installer connected. */
+  bridge?: boolean;
 };
 
 /** An installed AutoMem Cursor plugin found next to a files-mode run. */
-export type CursorLocalPluginPlan = { path: string; remove: boolean };
+export type CursorLocalPluginPlan = {
+  path: string;
+  remove: boolean;
+  /** Whether it is connected to an MCP bridge. */
+  bridge?: boolean;
+};
 
 export const CURSOR_UNINSTALL_COMMAND = `${AUTOMEM_NPX_COMMAND} uninstall cursor`;
 const GROK_BOT_PLUGIN_STEP =
@@ -1497,6 +1509,8 @@ export function buildInstallPlan(params: {
   cursorFileInstall?: CursorFileInstallPlan;
   /** Files mode only: an installed AutoMem Cursor plugin and the removal decision. */
   cursorLocalPlugin?: CursorLocalPluginPlan;
+  /** Why Cursor stays as it is. */
+  cursorBlocked?: CursorBlock;
 }): InstallPlan {
   const options = pinLocalInstallOptions(params.options);
   const { environment } = params;
@@ -1614,6 +1628,17 @@ export function buildInstallPlan(params: {
         }
         continue;
       }
+      if (client === 'cursor' && params.cursorBlocked) {
+        actions.push({
+          kind: 'manual-step',
+          title: 'Cursor stays as it is: AutoMem would load twice',
+          detail: `${params.cursorBlocked.reason} Then run:`,
+          client,
+          paths: [],
+          commands: params.cursorBlocked.commands,
+        });
+        continue;
+      }
       if (client === 'cursor' && options.cursorMode === 'plugin') {
         actions.push(...cursorPluginActions(environment, params.cursorFileInstall));
         continue;
@@ -1665,14 +1690,16 @@ export function buildInstallPlan(params: {
 function detectCursorFileInstallPlan(
   options: ResolvedInstallOptions,
   environment: InstallEnvironment,
-  remove: boolean
+  connections?: ClientConnections,
+  quiet = false
 ): CursorFileInstallPlan | undefined {
   if (!cursorPluginSelected(options)) return undefined;
   const found = detectCursorFileInstall({
     homeDir: environment.homeDir,
     projectDir: environment.cwd,
+    mcpUrl: connections?.remote.get('cursor')?.mcpUrl,
   });
-  for (const filePath of found.unreadable) {
+  for (const filePath of quiet ? [] : found.unreadable) {
     // Plugin mode never writes this file, so an unparseable one is not fatal here.
     writeStatus(
       `Couldn't check ${tildify(filePath)} for an older AutoMem entry: it is not valid JSON.`,
@@ -1680,7 +1707,13 @@ function detectCursorFileInstallPlan(
     );
   }
   return found.paths.length > 0 || found.projectRegistrations.length > 0
-    ? { paths: found.paths, remove, projectRegistrations: found.projectRegistrations }
+    ? {
+        paths: found.paths,
+        remove: false,
+        projectRegistrations: found.projectRegistrations,
+        own: found.own,
+        bridge: found.bridge,
+      }
     : undefined;
 }
 
@@ -1710,8 +1743,44 @@ function detectCursorLocalPluginPlan(
   if (options.cursorMode !== 'files') return undefined;
   const pluginDir = cursorLocalPluginDir(environment.homeDir);
   return readCursorPluginName(pluginDir) === CURSOR_PLUGIN_NAME
-    ? { path: pluginDir, remove: false }
+    ? {
+        path: pluginDir,
+        remove: false,
+        bridge: readCursorPluginConnection(environment.homeDir) === 'bridge',
+      }
     : undefined;
+}
+
+/**
+ * What this run does about AutoMem servers that Cursor has already. `answered` holds what
+ * the user said about removing them. Without it nobody was asked.
+ */
+function planCursorDoubling(
+  options: ResolvedInstallOptions,
+  environment: InstallEnvironment,
+  connections: ClientConnections | undefined,
+  run: { answered?: { files: boolean; plugin: boolean }; quiet?: boolean; installCommand?: string }
+): CursorDoubling {
+  const { answered } = run;
+  const files = detectCursorFileInstallPlan(options, environment, connections, run.quiet);
+  const plugin = detectCursorLocalPluginPlan(options, environment);
+  return decideCursorDoubling({
+    files: files && { ...files, remove: answered?.files ?? false },
+    plugin: plugin && { ...plugin, remove: answered?.plugin ?? false },
+    toBridge: connections
+      ? connections.remote.has('cursor')
+      : asksForRemote(options) && bridgeCandidates(options).includes('cursor'),
+    asked: answered !== undefined,
+    installCommand:
+      run.installCommand ??
+      equivalentInstallCommand({
+        ...options,
+        // A command that sets up a server has to do that for every tool.
+        clients: connections ? ['cursor'] : options.clients,
+        apiKeyProvided: Boolean(options.apiKey),
+      }),
+    uninstallCommand: CURSOR_UNINSTALL_COMMAND,
+  });
 }
 
 function cursorPluginActions(
@@ -3437,6 +3506,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     process.stdout.write(renderBrandHeader(process.stdout, { compact: true }));
   }
 
+  const connections: ClientConnections = { remote: new Map(), notes: [], needsRest: true };
   if (shouldUseNonInteractivePreview({ interactive, yes: parsed.yes, dryRun: parsed.dryRun })) {
     const fallback: ResolvedInstallOptions = await resolveLocalDockerOptions(
       pinLocalInstallOptions({
@@ -3448,11 +3518,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       false
     );
     assertUsableConnection(fallback);
+    const doubling = planCursorDoubling(fallback, environment, connections, {});
     const plan = buildInstallPlan({
       options: fallback,
       environment,
-      cursorFileInstall: detectCursorFileInstallPlan(fallback, environment, false),
-      cursorLocalPlugin: detectCursorLocalPluginPlan(fallback, environment),
+      cursorFileInstall: doubling.files,
+      cursorLocalPlugin: doubling.plugin,
+      cursorBlocked: doubling.blocked,
     });
     process.stdout.write(`\n${renderInstallPlan(plan)}\n`);
     writeStatus('No TTY detected. Re-run with --yes (or AUTOMEM_YES=1) to apply automatically.');
@@ -3499,18 +3571,17 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       );
     }
 
-    // Plugin mode next to a file-mode install would register AutoMem twice. Only an
-    // interactive, applying run may remove it, and only after asking; --yes and dry
-    // runs list it in the plan with the uninstall command and never remove silently.
-    const cursorFileInstall = detectCursorFileInstallPlan(resolved, environment, false);
-    if (
-      cursorFileInstall &&
-      cursorFileInstall.paths.length > 0 &&
-      interactive &&
-      !resolved.yes &&
-      !resolved.dryRun
-    ) {
-      cursorFileInstall.remove = await cancelable(
+    // Plugin mode next to a file-mode install would register AutoMem twice, and so does
+    // files mode next to the plugin. Between two local servers only an interactive,
+    // applying run may remove the other one, and only after asking. --yes and dry runs
+    // list it in the plan with the uninstall command and never remove it silently. With
+    // an MCP bridge on either side, planCursorDoubling decides instead.
+    const asks = interactive && !resolved.yes && !resolved.dryRun;
+    const foundFiles = detectCursorFileInstallPlan(resolved, environment, connections);
+    const foundPlugin = detectCursorLocalPluginPlan(resolved, environment);
+    const answered = asks ? { files: false, plugin: false } : undefined;
+    if (answered && foundFiles && foundFiles.paths.length > 0) {
+      answered.files = await cancelable(
         promptConfirm({
           message:
             'An older file-based Cursor install of AutoMem was found. Remove it so AutoMem is not registered twice?',
@@ -3518,10 +3589,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         })
       );
     }
-    // The reverse case: files mode next to an installed plugin also loads AutoMem twice.
-    const cursorLocalPlugin = detectCursorLocalPluginPlan(resolved, environment);
-    if (cursorLocalPlugin && interactive && !resolved.yes && !resolved.dryRun) {
-      cursorLocalPlugin.remove = await cancelable(
+    if (answered && foundPlugin) {
+      answered.plugin = await cancelable(
         promptConfirm({
           message:
             'The AutoMem Cursor plugin is installed. Remove it so AutoMem is not registered twice?',
@@ -3529,11 +3598,16 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         })
       );
     }
+    const doubling = planCursorDoubling(resolved, environment, connections, {
+      answered,
+      quiet: true,
+    });
     const plan = buildInstallPlan({
       options: resolved,
       environment,
-      cursorFileInstall,
-      cursorLocalPlugin,
+      cursorFileInstall: doubling.files,
+      cursorLocalPlugin: doubling.plugin,
+      cursorBlocked: doubling.blocked,
     });
     // Deliberate, typed reveal: prose types in a word at a time, rules/tables snap
     // in whole. Slower than a dump so the review reads as it builds.
@@ -3544,11 +3618,19 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       structuralBeatMs: 72,
     });
 
+    const { files: cursorFileInstall, plugin: cursorLocalPlugin } = doubling;
     const cursorDoubleRegistration = Boolean(
-      cursorFileInstall && cursorFileInstall.paths.length > 0 && !cursorFileInstall.remove
+      !doubling.blocked && cursorFileInstall?.paths.length && !cursorFileInstall.remove
     );
-    const cursorProjectRegistrations = cursorFileInstall?.projectRegistrations ?? [];
-    const cursorPluginKept = Boolean(cursorLocalPlugin && !cursorLocalPlugin.remove);
+    const cursorProjectRegistrations = doubling.blocked
+      ? []
+      : (cursorFileInstall?.projectRegistrations ?? []);
+    const cursorPluginKept = Boolean(
+      !doubling.blocked && cursorLocalPlugin && !cursorLocalPlugin.remove
+    );
+    if (doubling.blocked) {
+      writeStatus('Cursor stays as it is, because AutoMem would load twice. See the plan.', 'warn');
+    }
     if (cursorPluginKept) {
       writeStatus(
         `WARNING: the AutoMem Cursor plugin is installed, so files mode makes Cursor load AutoMem twice. ` +
@@ -3932,6 +4014,16 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       // or absent) marks just that step ✗ and is collected for a manual-fix note —
       // it never aborts the others. Only verify/env above are fatal.
       for (const { client, key } of agentSteps) {
+        if (client === 'cursor' && doubling.blocked) {
+          const { reason, commands } = doubling.blocked;
+          list.fail(key, `${clientGlyph(client, theme)} Cursor needs a manual step`);
+          agentFailures.push({
+            client,
+            message: reason,
+            hint: `Cursor was not changed, because AutoMem would load twice. ${reason} Then run  ${commands.join('  and  ')}`,
+          });
+          continue;
+        }
         if (client === 'claude-code' && resolved.claudeCodeMode === 'plugin') {
           // Pre-approve the plugin's memory tools first, whether or not `claude`
           // is on PATH: without allow rules the first session prompts on every
@@ -4016,12 +4108,15 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             hermesMode: resolved.hermesMode,
             claudeCodeMode: resolved.claudeCodeMode,
             cursorMode: resolved.cursorMode,
-            removeCursorFiles: cursorFileInstall?.remove,
-            removeCursorPlugin: cursorLocalPlugin?.remove,
+            removeCursorFiles: doubling.files?.remove,
+            removeCursorPlugin: doubling.plugin?.remove,
             homeDir: environment.homeDir,
             cwd: environment.cwd,
             codexHome: environment.clientRoots.codex,
           });
+          if (client === 'cursor' && doubling.removalNote) {
+            installNotes.push(doubling.removalNote);
+          }
           list.done(
             key,
             client === 'cursor' && resolved.cursorMode === 'plugin'
@@ -4092,7 +4187,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       }
       if (apiKey) nextSteps.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
     }
-    if (cursorPluginKept) {
+    if (cursorPluginKept && !doubling.blocked) {
       nextSteps.push(
         `Cursor: the AutoMem plugin is still installed (loads twice). Disable it in Cursor → Customize, or delete ${tildify(cursorLocalPlugin!.path)}.`
       );
@@ -4102,7 +4197,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         `Cursor: remove the AutoMem server from ${cursorProjectRegistrations.map((p) => tildify(p)).join(', ')} by hand (loads twice).`
       );
     }
-    if (cursorDoubleRegistration) {
+    if (cursorDoubleRegistration && !doubling.blocked) {
       nextSteps.push(
         `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`
       );
