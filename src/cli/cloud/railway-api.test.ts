@@ -50,6 +50,27 @@ describe('railway-api', () => {
     await expect(fetchTemplateConfig('x', { fetchFn })).rejects.toThrow(/not authorized|template/i);
   });
 
+  it('refuses a token that cannot go in a header, without repeating it', async () => {
+    let calls = 0;
+    const fetchFn = async () => {
+      calls += 1;
+      return jsonResponse({});
+    };
+    const error = await deployTemplate(
+      {
+        token: 'fake\nsecret',
+        projectId: 'p1',
+        environmentId: 'e1',
+        templateId: 't1',
+        serializedConfig: {},
+      },
+      { fetchFn }
+    ).catch((e: Error) => e);
+    expect((error as Error).message).toContain('The Railway sign-in token contains a line break');
+    expect((error as Error).message).not.toMatch(/fake|secret/);
+    expect(calls).toBe(0);
+  });
+
   it('deployTemplate posts templateDeployV2 WITH a Bearer token and returns the workflowId', async () => {
     const calls: Array<{ auth: string | undefined; body: string }> = [];
     const fetchFn = async (

@@ -1851,9 +1851,12 @@ npx @verygoodplugins/mcp-automem@latest help
 
 `AUTOMEM_API_URL` points at the remote MCP sidecar (the service that serves `/mcp`) instead of
 the AutoMem API. The sidecar answers `/health`, so the URL looks reachable, but it has no
-`/recall` or `/memory` routes. The stdio server and the installer both detect this from the
-sidecar's `/health` payload or from a URL ending in `/mcp`. Set `AUTOMEM_API_URL` to the AutoMem API base URL, with no `/mcp`
-suffix. The sidecar's `/mcp` URL is only for clients that cannot run a local process, such as
+`/recall` or `/memory` routes. The installer refuses such a URL before it writes anything. The
+stdio server checks once before the first call, without sending the key. It recognises the sidecar
+from a URL ending in `/mcp`, from its `/health` payload, or from its OAuth metadata and `/mcp`
+route, and then refuses every call that would carry the key. A host it cannot identify still gets
+the call, and a `404` or a non-JSON answer then says the URL may be the sidecar. Set
+`AUTOMEM_API_URL` to the AutoMem API base URL, with no `/mcp` suffix. The sidecar's `/mcp` URL is only for clients that cannot run a local process, such as
 Claude on the web or on your phone.
 
 #### Authentication errors

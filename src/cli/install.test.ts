@@ -43,6 +43,7 @@ import {
   LOCAL_SERVER_WAIT_MS,
   writeProjectEnv,
 } from './install.js';
+import { API_KEY_PROMPT_CAPTION } from './cloud/installer-bridge.js';
 import { waitForDocker, type ApiContainerProbe, type DockerStatus } from './local-docker.js';
 
 describe('guided install helpers', () => {
@@ -1292,7 +1293,7 @@ describe('guided install helpers', () => {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ status: 'healthy' }),
+        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
       };
     };
 
@@ -1348,7 +1349,7 @@ describe('guided install helpers', () => {
     if (!result.ok) expect(result.message).toContain('HTTP 500');
   });
 
-  it('rejects the remote MCP sidecar even though its /health is a 200 with a status', async () => {
+  it('rejects an older MCP bridge even though its /health is a 200 with a status', async () => {
     const requests: string[] = [];
     const fetchFn = async (url: string) => {
       requests.push(url);
@@ -1369,31 +1370,169 @@ describe('guided install helpers', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.message).toContain('MCP sidecar');
+      expect(result.message).toContain('MCP bridge');
       expect(result.message).toContain('AutoMem API base URL');
     }
-    // No authenticated recall probe against the sidecar.
+    // No authenticated recall probe against the bridge.
     expect(requests).toEqual(['https://mcp.example/health']);
   });
 
+  it('asks a keyless server for recall and says when a key is needed', async () => {
+    const server = (recallStatus: number) => {
+      const paths: string[] = [];
+      return {
+        paths,
+        fetchFn: async (url: string) => {
+          paths.push(new URL(url).pathname);
+          return url.endsWith('/health')
+            ? { ok: true, status: 200, json: async () => ({ status: 'healthy', falkordb: 'ok' }) }
+            : { ok: recallStatus === 200, status: recallStatus, json: async () => ({}) };
+        },
+      };
+    };
+    const endpoint = 'https://memory.example';
+
+    // AutoMem 0.16.3 and older can run without a key.
+    const open = server(200);
+    await expect(
+      verifyAutoMemEndpoint({ endpoint, verifyRecall: true, fetchFn: open.fetchFn })
+    ).resolves.toEqual({ ok: true });
+    expect(open.paths).toEqual(['/health', '/recall']);
+
+    for (const status of [401, 403]) {
+      const locked = server(status);
+      const result = await waitForAutoMemEndpoint({
+        endpoint,
+        verifyRecall: true,
+        fetchFn: locked.fetchFn,
+        attempts: 5,
+        intervalMs: 1,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'api-key-required',
+        message: expect.stringContaining('needs an API key'),
+      });
+      // Waiting cannot fix it, so there is no second attempt.
+      expect(locked.paths).toEqual(['/health', '/recall']);
+    }
+
+    // A refused key may be a deploy still starting, so that keeps retrying.
+    const refused = server(401);
+    const result = await waitForAutoMemEndpoint({
+      endpoint,
+      apiKey: 'fake',
+      fetchFn: refused.fetchFn,
+      attempts: 2,
+      intervalMs: 1,
+    });
+    expect(result.ok).toBe(false);
+    expect(refused.paths).toHaveLength(4);
+    // A single check names it, so reusing a local server can ask for another key.
+    await expect(
+      verifyAutoMemEndpoint({ endpoint, apiKey: 'fake', fetchFn: refused.fetchFn })
+    ).resolves.toMatchObject({ ok: false, reason: 'api-key-rejected' });
+  });
+
+  it('stops waiting on a server that has no API token configured', async () => {
+    let calls = 0;
+    const result = await waitForAutoMemEndpoint({
+      endpoint: 'https://memory.example',
+      fetchFn: async () => {
+        calls += 1;
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ status: 'error', code: 503, message: 'API token not configured' }),
+        };
+      },
+      attempts: 5,
+      intervalMs: 1,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'token-not-configured',
+      message: expect.stringContaining('Set AUTOMEM_API_TOKEN on the server'),
+    });
+    expect(calls).toBe(1);
+  });
+
   it('rejects an /mcp URL without probing it', async () => {
-    // GET /mcp can stream or hang on the sidecar, so a probe would only
+    // GET /mcp can stream or hang on the bridge, so a probe would only
     // replace the hint with a timeout.
     let calls = 0;
     const fetchFn = async () => {
       calls += 1;
-      return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
+      };
     };
     for (const endpoint of ['https://mcp.example/mcp/', 'https://mcp.example/mcp?api_key=k']) {
       const result = await verifyAutoMemEndpoint({ endpoint, apiKey: 'sk-test', fetchFn });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.message).toContain('MCP sidecar');
+        expect(result.message).toContain('MCP bridge');
         expect(result.message).toContain('AutoMem API base URL');
         expect(result.message).not.toContain('api_key');
       }
     }
     expect(calls).toBe(0);
+  });
+
+  it('stops at once on a URL or key that cannot be used, without a request or a copy of it', async () => {
+    let calls = 0;
+    const fetchFn = async () => {
+      calls += 1;
+      return { ok: true, status: 200, json: async () => ({ status: 'healthy', falkordb: 'ok' }) };
+    };
+    const wait = (endpoint: string, apiKey: string) =>
+      waitForAutoMemEndpoint({ endpoint, apiKey, fetchFn, attempts: 5, intervalMs: 60_000 });
+
+    const url = await wait('https://user:fake-secret@memory.example', 'fake');
+    expect(url).toMatchObject({ ok: false, reason: 'invalid-url' });
+    const key = await wait('https://memory.example', 'fake-secret\nsplit');
+    expect(key).toMatchObject({ ok: false, reason: 'invalid-api-key' });
+    expect(JSON.stringify([url, key])).not.toMatch(/fake-secret|split/);
+    expect(calls).toBe(0);
+  });
+
+  it('probes recall on the same base as /health', async () => {
+    const urls: string[] = [];
+    await verifyAutoMemEndpoint({
+      endpoint: 'https://memory.example/pre//',
+      apiKey: 'fake',
+      fetchFn: async (url: string) => {
+        urls.push(url);
+        return { ok: true, status: 200, json: async () => ({ status: 'healthy', falkordb: 'ok' }) };
+      },
+    });
+    expect(urls).toEqual([
+      'https://memory.example/pre/health',
+      'https://memory.example/pre/recall?limit=1',
+    ]);
+  });
+
+  it('says where the key of a server this installer set up is', async () => {
+    const result = await verifyAutoMemEndpoint({
+      endpoint: 'https://memory.example',
+      verifyRecall: true,
+      fetchFn: async (url: string) =>
+        url.endsWith('/health')
+          ? { ok: true, status: 200, json: async () => ({ status: 'healthy', falkordb: 'ok' }) }
+          : { ok: false, status: 401 },
+    });
+    // The directory prepareLocalServer writes the token to by default.
+    const { localDir } = buildInstallPlan({
+      options: { ...parseInstallArgs([], {}), target: 'local' },
+      environment: detectInstallEnvironment({ homeDir: '~', commandExists: () => true, env: {} }),
+    });
+    for (const text of [result.ok ? '' : result.message, API_KEY_PROMPT_CAPTION]) {
+      expect(text).toContain('AUTOMEM_API_TOKEN set on the server');
+      expect(text).toContain(`${localDir}/.env`);
+      expect(text).toContain('test-token only when Docker Compose was started with no token set');
+    }
   });
 
   it('accepts degraded /health by default but rejects it when requireHealthy is set', async () => {
@@ -1476,7 +1615,7 @@ describe('guided install helpers', () => {
             status: 200,
             json: () =>
               new Promise((resolve) => {
-                setTimeout(() => resolve({ status: 'healthy' }), 30);
+                setTimeout(() => resolve({ status: 'healthy', falkordb: 'connected' }), 30);
               }),
           };
         }
@@ -1520,7 +1659,7 @@ describe('guided install helpers', () => {
             status: 200,
             json: () =>
               new Promise((resolve) => {
-                setTimeout(() => resolve({ status: 'healthy' }), 40);
+                setTimeout(() => resolve({ status: 'healthy', falkordb: 'connected' }), 40);
               }),
           };
         }
@@ -1563,7 +1702,7 @@ describe('guided install helpers', () => {
       return {
         ok: attempts === 3,
         status: attempts === 3 ? 200 : 503,
-        json: async () => ({ status: 'healthy' }),
+        json: async () => ({ status: 'healthy', falkordb: 'connected' }),
       };
     };
 
@@ -1670,7 +1809,11 @@ describe('guided install helpers', () => {
     let recallCalls = 0;
     const fetchFn = async (url: string) => {
       if (url.includes('/health')) {
-        return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'healthy', falkordb: 'connected' }),
+        };
       }
       // recall flickers: ok, FAIL(404), ok, ok — mirrors an early-boot blueprint flap.
       recallCalls += 1;
@@ -2641,7 +2784,7 @@ describe('claude plugin auto-install', () => {
 
     // stale-key is a note, never a failure: no follow-up, no exit code.
     const staleNote =
-      'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. If this server needs no key, or a different one, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
+      'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. AutoMem 0.17.0 and later always needs a key, including local Docker installs. If this server uses a different key, or is 0.16.3 or older and has none, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
     expect(claudeCodePluginOutcome('stale-key', false, false)).toEqual({
       ok: true,
       row: installed,
@@ -3457,7 +3600,11 @@ describe('local server wait', () => {
       const start = Date.now();
       const fetchFn = async () => {
         if (Date.now() - start < 90_000) throw new TypeError('fetch failed');
-        return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'healthy', falkordb: 'connected' }),
+        };
       };
       const promise = waitForLocalServer({
         endpoint: ENDPOINT,
