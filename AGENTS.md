@@ -105,6 +105,13 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   is no such file and calls are refused.
   Then exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so does disabling the
   plugin in Claude Code, which removes it there as well.
+- `enabledTools` in the Cursor manifest is a request, not a guard: Cursor 3.36.4 lists and enables
+  `delete_memory` all the same. The host smoke tests apply that list themselves, so they do not
+  show it. Do not write in docs that the plugin hides the tool.
+- Cursor builds the configuration form from the `variables` it stored when it indexed the
+  marketplace, not from the plugin files it downloads. A new field shows up only after the user
+  refreshes or re-adds the marketplace. A marketplace copy and the installer's local copy give
+  their server the same id, and Cursor runs the marketplace one (`marketplaceCopyStep`).
 - `plugins/automem-remote/` is for Claude Code. The Cursor, Codex and Grok catalogs leave it out.
   Cursor also loads plugins enabled in Claude Code, so the folder has a Cursor manifest that adds
   nothing. Do not delete it: Cursor would then load the Claude manifest, with literal

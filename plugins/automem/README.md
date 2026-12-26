@@ -121,13 +121,20 @@ any exported API URL.
 The Cursor manifest also adds an always-on rule (`rules/automem.mdc`) and a
 Cursor-native `sessionStart` hook (`cursor/hooks.json` and
 `cursor/session-start.mjs`) that derives the project slug from the workspace
-folder, and it hides `delete_memory` through `enabledTools`. Claude Code ignores
-those files; Cursor ignores `hooks/hooks.json` because the manifest declares its
-own hooks. Cursor also loads the plugins you enabled in Claude Code, but
+folder. Its `enabledTools` list leaves out `delete_memory`, but Cursor 3.36.4
+enables all six tools: switch that one off in Cursor if you do not want it.
+Claude Code ignores those files; Cursor ignores `hooks/hooks.json` because the
+manifest declares its own hooks. Cursor also loads the plugins you enabled in Claude Code, but
 `automem-remote` adds nothing there. The guided installer configures its local
 copy automatically. If you copy this directory by hand into
 `~/.cursor/plugins/local/automem`, configure the connection under Cursor →
 Customize → Automem → Configure.
+
+If you have AutoMem from a Cursor marketplace and the installer's copy (tagged
+**Local**), Cursor starts the marketplace one. Keep one of the two. If you keep the
+marketplace one, fill in its form before you remove the Local copy: a blank form
+uses the connection that is saved in the Local copy. If the marketplace form has no **Remote MCP URL** field, Cursor still shows the form it
+indexed earlier: refresh that marketplace, or remove it and add it again.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
 that copy, not of the one in `~/.cursor/plugins/local/automem`. The Claude Code

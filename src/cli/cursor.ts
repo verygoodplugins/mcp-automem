@@ -96,7 +96,7 @@ export async function applyCursorSetup(options: CursorSetupOptions): Promise<Hos
     options.quiet
   );
   if (options.connection?.transport === 'remote' && options.connection.auth === 'oauth') {
-    log(`Then open Settings, MCP, and sign in to ${mcp.serverName}.`, options.quiet);
+    log(`Then open Settings → Tools & MCPs and sign in to ${mcp.serverName}.`, options.quiet);
   }
   return { stepsToDo: [] };
 }

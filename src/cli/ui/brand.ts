@@ -1,4 +1,11 @@
-import { makeTheme, padEndVisible, repeatVisible, visibleLength, type Theme } from './theme.js';
+import {
+  makeTheme,
+  padEndVisible,
+  repeatVisible,
+  visibleLength,
+  wrapVisible,
+  type Theme,
+} from './theme.js';
 import { centerBlock, centerLine, renderMascot, renderWordmark } from '../install-ui.js';
 
 const TAGLINE = "your agents' memory, everywhere";
@@ -81,9 +88,12 @@ export function renderSuccessCard(
   );
   const top = theme.style.gold(`╭${repeatVisible('─', innerWidth + 2)}╮`);
   const bottom = theme.style.gold(`╰${repeatVisible('─', innerWidth + 2)}╯`);
-  const rows = content.map(
-    (line) => `${theme.style.gold('│')} ${padEndVisible(line, innerWidth)} ${theme.style.gold('│')}`
-  );
+  const rows = content
+    .flatMap((line) => wrapVisible(line, innerWidth))
+    .map(
+      (line) =>
+        `${theme.style.gold('│')} ${padEndVisible(line, innerWidth)} ${theme.style.gold('│')}`
+    );
   return [
     '',
     renderMascot({ state: 'done', color: theme.color, sparkleFrame: 0 }),
@@ -93,6 +103,29 @@ export function renderSuccessCard(
     bottom,
     '',
   ].join('\n');
+}
+
+/**
+ * A titled list below the card. It has no border, which would end up in every command or
+ * link that is copied from it. Only prose is wrapped: a wrapped command does not paste.
+ */
+export function renderNotes(
+  title: string,
+  notes: string[],
+  stream: NodeJS.WriteStream = process.stdout
+): string {
+  if (notes.length === 0) return '';
+  const theme = makeTheme(stream);
+  const command = /(?<![\w.])(npx|claude|codex|hermes|openclaw|uv|env) \S/;
+  const rows = notes.flatMap((note) => {
+    // An indented line belongs to the one above it, such as a command to run.
+    const bullet = note.startsWith(' ') ? ' ' : theme.symbol.bullet;
+    if (!theme.color || command.test(note)) return [`  ${bullet} ${note}`];
+    return wrapVisible(note, theme.width - 4, { keepWords: true }).map(
+      (row, index) => `  ${index === 0 ? bullet : ' '} ${row}`
+    );
+  });
+  return [theme.style.bold(title), ...rows, ''].join('\n');
 }
 
 export type { Theme };

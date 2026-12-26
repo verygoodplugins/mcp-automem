@@ -156,7 +156,14 @@ it('names each sign-in step', () => {
   expect(signInStep('claude-code')).toBe('claude mcp login plugin:automem-remote:memory');
   expect(signInStep('claude-code', { claudeCodeMode: 'settings' })).toBe('claude mcp login memory');
   expect(signInStep('codex')).toBe('codex mcp login memory');
-  expect(signInStep('cursor')).toBe('open Settings, MCP, and sign in to memory');
+  for (const modes of [undefined, { cursorMode: 'plugin' }]) {
+    expect(signInStep('cursor', modes)).toBe(
+      'open Customize → Automem → memory and sign in (this Local copy has no form to fill in)'
+    );
+  }
+  expect(signInStep('cursor', { cursorMode: 'files' })).toBe(
+    'open Settings → Tools & MCPs and sign in to memory'
+  );
   expect(signInStep('grok')).toBe('run /mcps, select memory, press i');
   expect(signInStep('hermes')).toBe('hermes mcp login automem');
   expect(signInStep('copilot')).toBe('/mcp auth automem');

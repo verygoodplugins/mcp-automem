@@ -1478,14 +1478,14 @@ it(
     expect(plugin.code).toBe(1);
     expect(said(plugin.output)).toContain("Cursor loads Claude Code's copy");
     expect(said(plugin.output)).toContain(disable);
-    expect(plugin.output).not.toContain('Cursor connected to the MCP bridge');
+    expect(plugin.output).not.toContain('Cursor set up for the MCP bridge');
     expect(plugin.output).not.toContain('Sign in from Cursor');
 
     const files = await install([...bridgeFlags, 'cursor', '--cursor-mode', 'files']);
     expect(files.code).toBe(1);
     expect(said(files.output)).toContain("Cursor also loads Claude Code's copy");
     expect(files.output).toContain('Sign in from Cursor');
-    expect(files.output).not.toContain('Cursor connected to the MCP bridge');
+    expect(files.output).not.toContain('Cursor set up for the MCP bridge');
 
     // Beside a local Cursor plugin that copy works with the connection saved there, if it
     // is new enough to look for it.
@@ -1547,7 +1547,54 @@ it(
       project
     );
     expect(both).toMatchObject({ code: 0 });
-    expect(both.output).toContain('Cursor connected to the MCP bridge');
+    expect(both.output).toContain('Cursor set up for the MCP bridge, sign-in comes next');
+  },
+  TIMEOUT
+);
+
+it(
+  'says to remove a marketplace copy, which Cursor runs instead of the installed one',
+  async () => {
+    const bridgeFlags = ['--mcp-url', await startBridge(), '--clients', 'cursor'];
+    const said = (output: string) => output.replace(/[│\s]+/g, ' ');
+    const warning = 'remove AutoMem if it is listed without the Local tag';
+
+    const clean = await install(bridgeFlags);
+    expect(clean.code).toBe(0);
+    expect(said(clean.output)).not.toContain(warning);
+    expect(clean.output).not.toContain('marketplace');
+
+    // As Cursor leaves it. The folder stays when the plugin is removed, so it is a hint only.
+    const cached = at('.cursor', 'plugins', 'cache', 'marketplace-1', 'automem', 'a'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), cached, { recursive: true });
+    const before = snapshot(at('.cursor', 'plugins', 'cache'));
+
+    const preview = await install([...bridgeFlags, '--dry-run']);
+    expect(preview.code).toBe(0);
+    expect(said(preview.output)).toContain(warning);
+    const run = await install(bridgeFlags);
+    expect(run.code).toBe(0);
+    expect(run.output).not.toContain('with follow-ups');
+    const text = said(run.output);
+    const done = text.slice(text.indexOf('AutoMem is installed'));
+    expect(done).toContain(warning);
+    expect(done.indexOf(warning)).toBeLessThan(done.indexOf('Sign in from Cursor'));
+    // The way to keep that copy names the field, and removes the one from this run.
+    expect(done).toContain('Remote MCP URL');
+    expect(done).toContain('uninstall cursor');
+    expect(snapshot(at('.cursor', 'plugins', 'cache'))).toEqual(before);
+
+    // With the AutoMem API it is the same, but there is no bridge URL to enter.
+    const api = ['--endpoint', await startApi(), '--clients', 'cursor'];
+    const local = await install(api, { AUTOMEM_API_KEY: REST_KEY });
+    expect(local.code).toBe(0);
+    expect(said(local.output)).toContain('fill in its form before you remove the Local copy');
+    expect(local.output).not.toContain('Remote MCP URL');
+
+    // Files mode installs no plugin, and the marketplace one is a second server there.
+    const files = await install([...bridgeFlags, '--cursor-mode', 'files']);
+    expect(files.code).toBe(0);
+    expect(said(files.output)).toContain('remove AutoMem if it is listed there');
   },
   TIMEOUT
 );

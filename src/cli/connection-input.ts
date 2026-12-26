@@ -217,7 +217,10 @@ export function signInStep(
     case 'codex':
       return 'codex mcp login memory';
     case 'cursor':
-      return 'open Settings, MCP, and sign in to memory';
+      // Cursor shows a local plugin by its folder name.
+      return modes.cursorMode === 'files'
+        ? 'open Settings → Tools & MCPs and sign in to memory'
+        : 'open Customize → Automem → memory and sign in (this Local copy has no form to fill in)';
     case 'grok':
       return 'run /mcps, select memory, press i';
     case 'hermes':

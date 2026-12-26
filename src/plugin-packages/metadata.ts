@@ -38,6 +38,7 @@ export const PACKAGE_METADATA = {
 /**
  * The tools Cursor and Grok Bot may call. `delete_memory` stays out: a Bot that reads mail
  * and web pages is prompt-injectable, and delete-by-tag has no dry run.
+ * A request only: Cursor 3.36.4 enables the tool all the same.
  */
 export const PLUGIN_ENABLED_TOOLS: readonly string[] = [
   'recall_memory',

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CLAUDE_CODE_PLUGIN_REF, claudePluginEnabled } from './claude-plugin.js';
 import { signInStep } from './connection-input.js';
 import type { RemoteConnection } from './connection.js';
+import { hasCursorMarketplaceDownload } from './cursor-plugin.js';
 import { sameFile } from './host-toolkit.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import type { CursorFileInstallPlan, CursorLocalPluginPlan } from './install.js';
@@ -113,6 +114,42 @@ export function claudeCopyStep(params: {
       // Last, so that it can be pasted.
       `set AUTOMEM_API_KEY to the API key of your AutoMem server and run: ${first}${AUTOMEM_NPX_COMMAND} ` +
       'install --clients cursor --cursor-mode plugin --transport stdio --target existing --endpoint YOUR_API_URL',
+  };
+}
+
+/**
+ * What to do about an AutoMem plugin from a Cursor marketplace, which the installer can
+ * neither see for sure nor remove. `keep` is the other way out, for a bridge.
+ */
+export function marketplaceCopyStep(params: {
+  homeDir: string;
+  cursorMode: 'plugin' | 'files';
+  connection?: RemoteConnection;
+}): { remove: string; keep: string[] } | undefined {
+  if (!hasCursorMarketplaceDownload(params.homeDir)) return undefined;
+  const { connection } = params;
+  const token =
+    connection?.auth === 'header' ? 'enter your token below it' : 'leave its token empty';
+  let remove =
+    'Cursor: first open Customize and remove AutoMem if it is listed without the Local tag. Cursor runs that marketplace copy instead of this one.';
+  if (params.cursorMode === 'files') {
+    remove =
+      'Cursor: open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.';
+  } else if (!connection) {
+    remove =
+      'Cursor: if Customize lists AutoMem without the Local tag as well, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
+  }
+  return {
+    remove,
+    // With the AutoMem API that copy needs nothing: it has a form of its own, or uses the
+    // connection that this run saves.
+    keep: connection
+      ? [
+          `To keep Cursor's marketplace copy instead: open its Configure form, enter the MCP bridge address as Remote MCP URL and ${token}. ` +
+            'If the form has no such field, refresh that marketplace in Cursor, or remove and add it again. Then remove the Local copy:',
+          `  ${AUTOMEM_NPX_COMMAND} uninstall cursor`,
+        ]
+      : [],
   };
 }
 

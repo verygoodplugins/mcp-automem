@@ -45,6 +45,7 @@ import { readCurrentConnection } from './current-connection.js';
 import {
   type CursorBlock,
   claudeCopyStep,
+  marketplaceCopyStep,
   type CursorDoubling,
   decideCursorDoubling,
   nameCursorFiles,
@@ -175,7 +176,12 @@ import { playInstallerSplash, shouldUseInstallerAnimation } from './install-ui.j
 import { makeTheme } from './ui/theme.js';
 import { keyValueRows, type TableRow } from './ui/table.js';
 import { sectionTitle } from './ui/messages.js';
-import { renderBrandHeader, renderSuccessCard, renderWorkingMascot } from './ui/brand.js';
+import {
+  renderBrandHeader,
+  renderNotes,
+  renderSuccessCard,
+  renderWorkingMascot,
+} from './ui/brand.js';
 import { startSpinner } from './ui/tasks.js';
 import {
   DOCKER_DOWNLOAD_URL,
@@ -1891,6 +1897,17 @@ export function buildInstallPlan(params: {
           connection: connections?.remote.get('cursor'),
         })
       : undefined;
+  const marketplaceCopy =
+    !pending &&
+    !options.noAgentInstall &&
+    options.clients.includes('cursor') &&
+    !params.cursorBlocked
+      ? marketplaceCopyStep({
+          homeDir: environment.homeDir,
+          cursorMode: options.cursorMode,
+          connection: connections?.remote.get('cursor'),
+        })
+      : undefined;
 
   return {
     target: options.target,
@@ -1905,7 +1922,11 @@ export function buildInstallPlan(params: {
     ),
     dryRun: options.dryRun,
     noAgentInstall: Boolean(options.noAgentInstall),
-    notes: [...(connections?.notes ?? []), ...(claudeCopy ? [claudeCopy.hint] : [])],
+    notes: [
+      ...(connections?.notes ?? []),
+      ...(claudeCopy ? [claudeCopy.hint] : []),
+      ...(marketplaceCopy ? [marketplaceCopy.remove] : []),
+    ],
     actions,
   };
 }
@@ -2625,7 +2646,7 @@ export function unusedEnvNote(envPath: string, endpoint?: string): string {
     ...(has(AUTOMEM_ENDPOINT_NAMES) ? ['API URL'] : []),
     ...(has(AUTOMEM_API_KEY_NAMES) ? ['API key'] : []),
   ];
-  const commands = `The commands ${AUTOMEM_NPX_COMMAND} recall and queue`;
+  const commands = 'The AutoMem commands recall and queue';
   return parts.length > 0
     ? `${tildify(envPath)} still holds the AutoMem ${parts.join(' and ')} of an earlier setup, and this run did not change it. ` +
         `The tools of this run do not need it. ${commands} use it when you run them in that folder. If nothing else there uses AutoMem, delete the AUTOMEM_ lines, or the file if it holds nothing else.`
@@ -4663,7 +4684,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             const row = `${clientGlyph(client, theme)} ${clientLabel(client)}`;
             const claudeCopy = client === 'cursor' && pushClaudeCopyStep(connection);
             if (stepsToDo.length > 0 || claudeCopy) list.fail(key, `${row} needs a manual step`);
-            else list.done(key, `${row} connected to the MCP bridge`);
+            else if (connection.auth === 'oauth') {
+              list.done(key, `${row} set up for the MCP bridge, sign-in comes next`);
+            } else list.done(key, `${row} connected to the MCP bridge`);
             if (client === 'claude-code') {
               const doubled = doubledConnectorNote(connection.mcpUrl, defaultPluginCommand);
               if (doubled) installNotes.push(doubled);
@@ -4944,6 +4967,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }
 
     const bridge = [...remote.values()][0];
+    // The card holds only what to do now. The rest goes below it, without a border.
+    const byHand: string[] = [];
+    const goodToKnow: string[] = [];
     const nextSteps: string[] = [
       ...(endpoint ? [`endpoint  ${theme.link(endpoint)}`] : []),
       ...(bridge ? [`MCP bridge  ${theme.link(bridge.mcpUrl)}`] : []),
@@ -4983,6 +5009,18 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (installedClients.includes('codex')) {
       nextSteps.push('Codex: a new session will load AutoMem.');
     }
+    // Before the sign-in, which Cursor does not even offer while it runs the other copy.
+    const marketplaceCopy = installedClients.includes('cursor')
+      ? marketplaceCopyStep({
+          homeDir: environment.homeDir,
+          cursorMode: resolved.cursorMode,
+          connection: remote.get('cursor'),
+        })
+      : undefined;
+    if (marketplaceCopy) {
+      nextSteps.push(marketplaceCopy.remove);
+      goodToKnow.push(...marketplaceCopy.keep);
+    }
     const awaitingSignIn = resolved.clients.filter(
       (client) => remote.get(client)?.auth === 'oauth' && installedClients.includes(client)
     );
@@ -5012,37 +5050,36 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       );
     }
     if (installedClients.length > 0) nextSteps.push('Try it: ask "what do you remember about me?"');
-    nextSteps.push(`Docs: ${theme.link('https://automem.ai')}`);
     if (claudePluginIsManual) {
-      nextSteps.push('Claude Code plugin — run these inside Claude Code:');
+      byHand.push('Claude Code plugin — run these inside Claude Code:');
       const connection = remote.get('claude-code');
       const goFirst = claudeBridgeRemovalCommands(environment.homeDir);
-      if (goFirst.length > 0) nextSteps.push(`  ${bridgeGoesFirst(environment.homeDir)}`);
+      if (goFirst.length > 0) byHand.push(`  ${bridgeGoesFirst(environment.homeDir)}`);
       const commands = connection
         ? remoteClaudePluginSteps(connection)
         : CLAUDE_CODE_PLUGIN_COMMANDS;
       for (const cmd of [...goFirst, ...commands]) {
-        nextSteps.push(`  ${cmd}`);
+        byHand.push(`  ${cmd}`);
       }
-      if (apiKey && !connection) nextSteps.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
+      if (apiKey && !connection) byHand.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
     }
     if (cursorPluginKept && !doubling.blocked) {
-      nextSteps.push(
+      byHand.push(
         `Cursor: the AutoMem plugin is still installed (loads twice). Disable it in Cursor → Customize, or delete ${tildify(cursorLocalPlugin!.path)}.`
       );
     }
     if (cursorProjectRegistrations.length > 0) {
-      nextSteps.push(
+      byHand.push(
         `Cursor: remove the AutoMem server from ${cursorProjectRegistrations.map((p) => tildify(p)).join(', ')} by hand (loads twice).`
       );
     }
     if (cursorDoubleRegistration && !doubling.blocked) {
-      nextSteps.push(
+      byHand.push(
         `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`
       );
     }
     if (installedClients.includes('grok') && !remote.has('grok')) {
-      nextSteps.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
+      goodToKnow.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
     }
     if (bridge && (bridge.auth === 'oauth' || bridgeHasGap)) {
       installNotes.push(bridgeGapNote(bridge.auth));
@@ -5052,7 +5089,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }
     const backups = newBackups();
     if (backups) installNotes.push(backups);
-    nextSteps.push(...installNotes);
+    goodToKnow.push(...installNotes);
+    const followUps: string[] = [];
     if (agentFailures.length > 0) {
       // Count tools, not entries: one tool can carry two follow-ups.
       const failedToolCount = new Set(agentFailures.map((failure) => failure.client)).size;
@@ -5060,31 +5098,32 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         failedToolCount === 1
           ? '1 AI tool needs a manual step:'
           : `${failedToolCount} AI tools need a manual step:`;
-      nextSteps.push(subject);
+      followUps.push(subject);
       for (const failure of agentFailures) {
-        nextSteps.push(
-          `  ${failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint })}`
+        followUps.push(
+          `${failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint })}`
         );
       }
     }
     const connectorLink = bridge && claudeConnectorLink(bridge.mcpUrl);
-    nextSteps.push(
+    goodToKnow.push(
       connectorLink
         ? `Claude on the web and your phone: add AutoMem as a connector  ${theme.link(connectorLink)}`
         : resolved.target === 'local'
           ? 'Moving to the cloud later? Your tools keep working — see INSTALLATION.md → Moving to another host.'
           : 'Claude on your phone: see INSTALLATION.md → Remote MCP via HTTP (Sidecar).'
     );
-    nextSteps.push('Backups: every changed file keeps a <file>.bak copy.');
+    goodToKnow.push(
+      'Backups: every changed file keeps a <file>.bak copy.',
+      `Docs: ${theme.link('https://automem.ai')}`
+    );
     // The card is a box, so rows snap in whole (never half-drawn) but slowly —
     // a deliberate beat per row so the finish lands instead of flashing past.
     // Deliberate --no-agent-install runs keep the plain title; the callout is
     // for a wizard user who ended up with nothing connected.
     const zeroAgents = !resolved.noAgentInstall && resolved.clients.length === 0;
     if (zeroAgents) {
-      nextSteps.splice(
-        1,
-        0,
+      byHand.unshift(
         `Connect one, here Claude Code: ${AUTOMEM_NPX_COMMAND} install --clients claude-code`
       );
     }
@@ -5100,6 +5139,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       lineBeatMs: 75,
       structuralBeatMs: 120,
     });
+    const [followUpTitle = '', ...followUpSteps] = followUps;
+    for (const notes of [
+      renderNotes(followUpTitle, followUpSteps),
+      renderNotes('Still to do by hand', byHand),
+    ]) {
+      if (notes) process.stdout.write(`${notes}\n`);
+    }
     // A partial install (some agents needed a manual step) still completes the
     // rest, but exits non-zero so scripts/CI notice the follow-ups.
     if (agentFailures.length > 0) process.exitCode = 1;
@@ -5119,6 +5165,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         theme,
       })}\n`
     );
+    process.stdout.write(`\n${renderNotes('Good to know', goodToKnow)}`);
 
     // The tour is an ordinary user message, offered once after a successful
     // setup. Headless, --yes, dry-run and explicitly skipped installs never
