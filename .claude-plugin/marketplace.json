@@ -14,7 +14,7 @@
       "name": "automem",
       "source": "./plugins/automem",
       "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
-      "version": "0.19.3",
+      "version": "0.20.0",
       "author": {
         "name": "Very Good Plugins"
       },
@@ -24,7 +24,7 @@
       "name": "automem-remote",
       "source": "./plugins/automem-remote",
       "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
-      "version": "0.19.3",
+      "version": "0.20.0",
       "author": {
         "name": "Very Good Plugins"
       },
