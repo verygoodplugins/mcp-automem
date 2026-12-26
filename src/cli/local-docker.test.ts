@@ -300,14 +300,18 @@ describe('local Docker preflight', () => {
   it('does not treat a healthy but authentication-protected server as connected without a key', async () => {
     const fetchFn = async (url: string) =>
       url.endsWith('/health')
-        ? { ok: true, status: 200, json: async () => ({ status: 'healthy' }) }
+        ? {
+            ok: true,
+            status: 200,
+            json: async () => ({ status: 'healthy', falkordb: 'connected' }),
+          }
         : { ok: false, status: 401 };
     await expect(
       verifyAutoMemEndpoint({ endpoint: 'http://localhost:8001', verifyRecall: true, fetchFn })
     ).resolves.toMatchObject({ ok: false, message: expect.stringContaining('401') });
   });
 
-  it('does not mistake a generic health endpoint or the MCP sidecar for AutoMem', async () => {
+  it('does not mistake a generic health endpoint or the MCP bridge for AutoMem', async () => {
     const run: CapturedCommand = (_command, args) => ({
       ok: true,
       stdout:

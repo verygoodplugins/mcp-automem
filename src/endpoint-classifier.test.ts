@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutoMemClient } from './automem-client.js';
+import { verifyAutoMemEndpoint } from './cli/install.js';
 import {
   bearerAuthorization,
   classifyAutoMemEndpoint,
@@ -350,6 +351,14 @@ describe('which hosts get the API key', () => {
       () => 'no error',
       (error: Error) => error.message
     );
+
+  it.each(Object.entries(UNVERIFIED))('the installer never sends it to %s', async (_n, routes) => {
+    const { fetchFn, seen } = host(routes);
+    expect((await verifyAutoMemEndpoint({ endpoint: ORIGIN, apiKey: KEY, fetchFn })).ok).toBe(
+      false
+    );
+    expectNoCredential(seen);
+  });
 
   it.each(Object.entries(UNVERIFIED))(
     'the client sends it to %s after one keyless check',
@@ -702,8 +711,60 @@ describe('which hosts get the API key', () => {
     });
   });
 
+  const { bridgeWithOAuth, bridgeBehindAnotherPublicUrl, bridgeWithoutOAuth, olderBridge } = HOSTS;
+  const bridges = {
+    bridgeWithOAuth,
+    bridgeBehindAnotherPublicUrl,
+    bridgeWithoutOAuth,
+    olderBridge,
+  };
+
+  it.each(Object.entries({ ...bridges, tokenlessRest: HOSTS.tokenlessRest }))(
+    '%s never receives it',
+    async (name, routes) => {
+      const { fetchFn, seen } = host(routes);
+      vi.stubGlobal('fetch', fetchFn);
+
+      const verified = await verifyAutoMemEndpoint({ endpoint: ORIGIN, apiKey: KEY, fetchFn });
+      expect(verified.ok).toBe(false);
+
+      const health = await newClient().checkHealth();
+      expect(health.status).toBe('error');
+      const recall = await newClient()
+        .recallMemory({ query: 'x' })
+        .catch((error: Error) => error);
+      expect(recall).toBeInstanceOf(Error);
+      const stored = await newClient()
+        .storeMemory({ content: 'private text' })
+        .catch((error: Error) => error);
+      expect(stored).toBeInstanceOf(Error);
+
+      expect(seen.length).toBeGreaterThan(0);
+      expectNoCredential(seen);
+      expect(paths(seen)).not.toContain('/recall');
+      expect(paths(seen)).not.toContain('/memory');
+
+      const messages = [
+        verified.ok ? '' : verified.message,
+        health.error,
+        (recall as Error).message,
+        (stored as Error).message,
+      ];
+      if (name in bridges) {
+        for (const message of messages) {
+          expect(message).toContain('MCP bridge');
+          expect(message).toContain('AutoMem API base URL');
+          expect(message).toContain('remote MCP connection');
+        }
+      }
+      if (name === 'tokenlessRest') {
+        for (const message of messages) expect(message).toContain('AUTOMEM_API_TOKEN');
+      }
+    }
+  );
+
   it.each(['/mcp', '/mcp//', '/mcp/sse//', '/mcp\u00a0'])(
-    'a URL ending in %j is refused by keyed calls without a request',
+    'a URL ending in %j is refused by keyed calls and the installer without a request',
     async (path) => {
       const { fetchFn, seen } = host({});
       vi.stubGlobal('fetch', fetchFn);
@@ -711,9 +772,43 @@ describe('which hosts get the API key', () => {
       const client = new AutoMemClient({ endpoint, apiKey: KEY });
       await expect(client.recallMemory({ query: 'x' })).rejects.toThrow('is the MCP bridge');
       expect((await client.checkHealth()).error).toContain('is the MCP bridge');
+      expect(await verifyAutoMemEndpoint({ endpoint, apiKey: KEY, fetchFn })).toMatchObject({
+        ok: false,
+        reason: 'mcp-bridge',
+      });
       expect(seen).toEqual([]);
     }
   );
+
+  it('a healthy REST API gets one keyless /health, then keyed calls, and no bridge probe', async () => {
+    const { fetchFn, seen } = host({
+      '/health': { body: REST_HEALTH },
+      '/recall': { body: { results: [], count: 0 } },
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const client = new AutoMemClient({ endpoint: ORIGIN, apiKey: KEY });
+    await Promise.all([client.recallMemory({ query: 'a' }), client.recallMemory({ query: 'b' })]);
+    await client.recallMemory({ query: 'c' });
+    expect(paths(seen)).toEqual(['/health', '/recall', '/recall', '/recall']);
+    expect(seen.map((request) => request.headers.authorization)).toEqual([
+      undefined,
+      `Bearer ${KEY}`,
+      `Bearer ${KEY}`,
+      `Bearer ${KEY}`,
+    ]);
+
+    seen.length = 0;
+    const checked = new AutoMemClient({ endpoint: ORIGIN, apiKey: KEY });
+    expect((await checked.checkHealth()).status).toBe('healthy');
+    await checked.recallMemory({ query: 'd' });
+    expect(paths(seen)).toEqual(['/health', '/recall']);
+
+    seen.length = 0;
+    expect(await verifyAutoMemEndpoint({ endpoint: ORIGIN, apiKey: KEY, fetchFn })).toEqual({
+      ok: true,
+    });
+    expect(paths(seen)).toEqual(['/health', '/recall']);
+  });
 
   it('a keyless client names the bridge when a REST route is missing', async () => {
     const { fetchFn } = host(HOSTS.bridgeWithOAuth);

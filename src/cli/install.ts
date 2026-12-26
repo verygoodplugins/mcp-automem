@@ -27,9 +27,18 @@ import {
   DEFAULT_AUTOMEM_API_URL,
   MCP_SIDECAR_FIX,
   hasMcpSidecarPath,
-  isMcpSidecarHealth,
+  normalizeAutoMemEndpoint,
   sameAutoMemEndpoint,
 } from '../env.js';
+import {
+  bearerAuthorization,
+  classifyAutoMemEndpoint,
+  describeInvalidApiKey,
+  describeInvalidApiUrl,
+  runTimedProbe,
+  toBaseUrl,
+  type EndpointFetch,
+} from '../endpoint-classifier.js';
 import {
   AUTOMEM_API_KEY_NAMES,
   mergeEnvContent,
@@ -38,7 +47,15 @@ import {
   sameEndpoint,
   writeFileWithBackup,
 } from './host-toolkit.js';
-import { provisionViaInstaPodsLink, provisionViaRailway } from './cloud/installer-bridge.js';
+import {
+  API_KEY_LOCATION,
+  API_KEY_PROMPT,
+  API_KEY_PROMPT_CAPTION,
+  provisionViaInstaPodsLink,
+  provisionViaRailway,
+  validateApiKeyAnswer,
+  validateEndpointAnswer,
+} from './cloud/installer-bridge.js';
 import { promptWelcomeTarget, startWelcome, welcomeTargets } from './welcome.js';
 import {
   LOCAL_PORTS,
@@ -329,7 +346,7 @@ const CLAUDE_CODE_PLUGIN_PRE_APPROVAL_ROW =
 // A note, not a follow-up: the setup works, so it never counts as a manual step
 // or changes the exit code.
 export const CLAUDE_CODE_PLUGIN_STALE_KEY_NOTE =
-  'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. If this server needs no key, or a different one, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
+  'Claude Code still has an AutoMem API key saved by an earlier install and may keep sending it to this server. AutoMem 0.17.0 and later always needs a key, including local Docker installs. If this server uses a different key, or is 0.16.3 or older and has none, run  claude plugin uninstall automem@verygoodplugins-mcp-automem  and re-run the installer.';
 export const CLAUDE_CODE_PLUGIN_KEY_NOT_SAVED_HINT =
   'Claude Code plugin: the API key could not be saved. Update Claude Code and re-run the installer, or export AUTOMEM_API_URL and AUTOMEM_API_KEY before using Claude Code.';
 // plugin-outdated: also reached when `plugin list --json` could not be read, so
@@ -516,15 +533,7 @@ type DetectOptions = {
 type VerifyEndpointOptions = {
   endpoint: string;
   apiKey?: string;
-  fetchFn?: (
-    url: string,
-    init?: { headers?: Record<string, string>; signal?: AbortSignal }
-  ) => Promise<{
-    ok: boolean;
-    status: number;
-    json?: () => Promise<unknown>;
-    text?: () => Promise<string>;
-  }>;
+  fetchFn?: EndpointFetch;
   /** Per-request network timeout (ms). Default 10000. */
   timeoutMs?: number;
   /**
@@ -534,7 +543,7 @@ type VerifyEndpointOptions = {
    * any AutoMem status string (the original identity check).
    */
   requireHealthy?: boolean;
-  /** Probe recall even without a key, for a reused server whose auth is unknown. */
+  /** Probe recall even without a key, to find out whether the server needs one. */
   verifyRecall?: boolean;
   /**
    * Absolute `Date.now()` cutoff for the whole verify (health + optional recall).
@@ -544,6 +553,16 @@ type VerifyEndpointOptions = {
    */
   deadlineAt?: number;
 };
+
+/** Failures that waiting cannot fix, so a caller can stop and say what to do. */
+export type EndpointSetupProblem =
+  'mcp-bridge' | 'token-not-configured' | 'api-key-required' | 'invalid-url' | 'invalid-api-key';
+
+/** `api-key-rejected` may also be a fresh deploy still starting, so waits retry it. */
+export type VerifyFailureReason = EndpointSetupProblem | 'api-key-rejected';
+
+export type VerifyEndpointResult =
+  { ok: true } | { ok: false; message: string; reason?: VerifyFailureReason };
 
 type WaitEndpointOptions = VerifyEndpointOptions & {
   attempts?: number;
@@ -1486,11 +1505,11 @@ export function buildInstallPlan(params: {
     actions.push({
       kind: 'verify-endpoint',
       title: 'Verify AutoMem endpoint',
-      detail: `Check ${endpoint.replace(/\/$/, '')}/health${options.apiKey ? ' and an authenticated recall probe' : ''}.`,
+      detail: `Check ${normalizeAutoMemEndpoint(endpoint)}/health${options.apiKey ? ' and an authenticated recall probe' : ''}.`,
       paths: [],
       command: options.apiKey
-        ? `curl -H "Authorization: Bearer ${REDACTED}" ${endpoint.replace(/\/$/, '')}/recall?limit=1`
-        : `curl ${endpoint.replace(/\/$/, '')}/health`,
+        ? `curl -H "Authorization: Bearer ${REDACTED}" ${normalizeAutoMemEndpoint(endpoint)}/recall?limit=1`
+        : `curl ${normalizeAutoMemEndpoint(endpoint)}/health`,
       secret: Boolean(options.apiKey),
     });
   }
@@ -1750,153 +1769,173 @@ export function validateInstallPrerequisites(
 
 export async function verifyAutoMemEndpoint(
   options: VerifyEndpointOptions
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  const endpoint = options.endpoint.replace(/\/$/, '');
+): Promise<VerifyEndpointResult> {
   const fetchFn = options.fetchFn ?? globalThis.fetch;
   if (!fetchFn) {
     return { ok: false, message: 'fetch is not available in this Node runtime.' };
   }
 
-  // Bound each probe — headers AND body — with its own AbortController. Sharing
-  // one timer across /health then /recall would let a slow health body steal the
-  // recall budget (Codex: 7s health + 4s recall against a 10s per-request cap).
+  // Each request is bounded on its own. Sharing one timer across /health then
+  // /recall would let a slow health body steal the recall budget (Codex: 7s
+  // health + 4s recall against a 10s per-request cap).
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const runTimed = async <T>(
-    work: (helpers: {
-      signal: AbortSignal;
-      raceAbort: <U>(promise: Promise<U>) => Promise<U>;
-    }) => Promise<T>
-  ): Promise<T> => {
-    const controller = new AbortController();
-    const remainingMs =
-      options.deadlineAt === undefined ? timeoutMs : options.deadlineAt - Date.now();
-    if (remainingMs <= 0) {
-      const err = new Error('aborted');
-      err.name = 'AbortError';
-      throw err;
-    }
-    const probeTimeoutMs = Math.min(timeoutMs, remainingMs);
-    const timer = setTimeout(() => controller.abort(), probeTimeoutMs);
-    const raceAbort = async <U>(promise: Promise<U>): Promise<U> => {
-      if (controller.signal.aborted) {
-        const err = new Error('aborted');
-        err.name = 'AbortError';
-        throw err;
-      }
-      return await new Promise<U>((resolve, reject) => {
-        const onAbort = () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        };
-        controller.signal.addEventListener('abort', onAbort, { once: true });
-        promise.then(resolve, reject).finally(() => {
-          controller.signal.removeEventListener('abort', onAbort);
-        });
-      });
-    };
-    try {
-      return await work({ signal: controller.signal, raceAbort });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  const limits = { timeoutMs, deadlineAt: options.deadlineAt };
 
-  // An /mcp URL is the remote MCP sidecar. Probing it would only turn the hint
-  // into a timeout or a JSON 401 (GET /mcp can stream), and the message leaves
-  // the URL out because sidecar URLs can carry ?api_key=.
-  if (hasMcpSidecarPath(endpoint)) {
+  // An /mcp URL is the MCP bridge; no probe is needed to say so. The message
+  // leaves the URL out because bridge URLs can carry ?api_key=.
+  if (hasMcpSidecarPath(options.endpoint)) {
     return {
       ok: false,
-      message: `This URL ends in /mcp, which is the remote MCP sidecar, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
+      reason: 'mcp-bridge',
+      message: `This URL ends in /mcp, which is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
     };
   }
 
-  try {
-    const health = await runTimed(async ({ signal, raceAbort }) => {
-      const res = await fetchFn(`${endpoint}/health`, { signal });
-      let body: unknown;
-      try {
-        body = typeof res.json === 'function' ? await raceAbort(res.json()) : undefined;
-      } catch (error) {
-        const err = error as Error;
-        if (err.name === 'AbortError') throw err;
-        return {
-          kind: 'not-json' as const,
-          status: res.status,
-        };
-      }
-      return { kind: 'ok' as const, res, body };
-    });
-    if (health.kind === 'not-json') {
-      return {
-        ok: false,
-        message: `Health check returned HTTP ${health.status} but the body was not JSON — is ${endpoint} really an AutoMem endpoint?`,
-      };
-    }
-    if (!health.res.ok) {
-      return { ok: false, message: `Health check failed with HTTP ${health.res.status}.` };
-    }
-    // The sidecar's own /health is a 200 with a status, so check it before the
-    // status field and never send the API key to its /recall.
-    if (isMcpSidecarHealth(health.body)) {
-      return {
-        ok: false,
-        message: `This URL is the remote MCP sidecar, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
-      };
-    }
+  const invalidUrl = describeInvalidApiUrl(options.endpoint);
+  if (invalidUrl) return { ok: false, reason: 'invalid-url', message: invalidUrl };
+  const invalidKey = options.apiKey ? describeInvalidApiKey(options.apiKey) : undefined;
+  if (invalidKey) return { ok: false, reason: 'invalid-api-key', message: invalidKey };
+  const endpoint = toBaseUrl(options.endpoint);
 
-    // A 200 alone is not proof this is AutoMem — a reverse-proxy login wall,
-    // captive portal, or unrelated service can return 200 with an HTML body.
-    // Require a JSON body carrying a string `status` field. AutoMem returns
-    // "healthy" or "degraded" (when Qdrant is down); accept any status string,
-    // reject non-JSON bodies and JSON without a status.
-    const healthPayload = health.body as {
-      status?: unknown;
-      falkordb?: unknown;
-      qdrant?: unknown;
-    } | null;
-    const status = healthPayload?.status;
-    if (typeof status !== 'string') {
-      return {
-        ok: false,
-        message: `Health check returned HTTP ${health.res.status} without an AutoMem status field — is ${endpoint} really an AutoMem endpoint?`,
-      };
-    }
-    if (options.requireHealthy && status !== 'healthy') {
-      const stores = [
-        typeof healthPayload?.falkordb === 'string' ? `FalkorDB ${healthPayload.falkordb}` : '',
-        typeof healthPayload?.qdrant === 'string' ? `Qdrant ${healthPayload.qdrant}` : '',
-      ].filter(Boolean);
-      return {
-        ok: false,
-        message: stores.length
-          ? `AutoMem is ${status} (${stores.join(', ')}).`
-          : `AutoMem is ${status}, not healthy yet.`,
-      };
-    }
-
-    if (options.apiKey || options.verifyRecall) {
-      const recall = await runTimed(async ({ signal }) =>
-        fetchFn(`${endpoint}/recall?limit=1`, {
-          signal,
-          ...(options.apiKey ? { headers: { Authorization: `Bearer ${options.apiKey}` } } : {}),
-        })
-      );
-      if (!recall.ok) {
-        return {
-          ok: false,
-          message: `Authenticated recall probe failed with HTTP ${recall.status}.`,
-        };
-      }
-    }
-
-    return { ok: true };
-  } catch (error) {
+  const unreachable = (error: unknown): VerifyEndpointResult => {
     const err = error as Error;
     const reason = err.name === 'AbortError' ? `timed out after ${timeoutMs / 1000}s` : err.message;
     return { ok: false, message: `Could not reach AutoMem endpoint ${endpoint}: ${reason}` };
+  };
+
+  // Classified without the API key, which is sent only once the host has proved
+  // to be the REST API.
+  const service = await classifyAutoMemEndpoint(endpoint, { fetchFn, ...limits });
+  switch (service.kind) {
+    case 'rest-api':
+      break;
+    case 'unreachable':
+      return unreachable(service.error);
+    case 'invalid-url':
+      return { ok: false, reason: 'invalid-url', message: service.message };
+    case 'mcp-bridge':
+      return {
+        ok: false,
+        reason: 'mcp-bridge',
+        message: `This URL is the MCP bridge, not the AutoMem API: ${MCP_SIDECAR_FIX}.`,
+      };
+    case 'rest-api-no-token':
+      return {
+        ok: false,
+        reason: 'token-not-configured',
+        message:
+          'The AutoMem server has no API token configured, so it refuses every request. Set AUTOMEM_API_TOKEN on the server, restart it, and use the same value as the API key here.',
+      };
+    case 'unknown':
+      switch (service.reason) {
+        case 'invalid-json':
+          return {
+            ok: false,
+            message: `Health check returned HTTP ${service.httpStatus} but the body was not JSON — is ${endpoint} really an AutoMem endpoint?`,
+          };
+        case 'http-error':
+          return { ok: false, message: `Health check failed with HTTP ${service.httpStatus}.` };
+        case 'redirected':
+          return {
+            ok: false,
+            message: `This URL redirects to ${service.redirectOrigin}. Use that address as the AutoMem API URL.`,
+          };
+        case 'no-status':
+          return {
+            ok: false,
+            message: `Health check returned HTTP ${service.httpStatus} without an AutoMem status field — is ${endpoint} really an AutoMem endpoint?`,
+          };
+        default:
+          return {
+            ok: false,
+            message: `Health check returned HTTP ${service.httpStatus} with a status field but no AutoMem database details — is ${endpoint} really an AutoMem endpoint?`,
+          };
+      }
   }
+
+  const { status, falkordb, qdrant } = service.health;
+  if (options.requireHealthy && status !== 'healthy') {
+    const stores = [
+      typeof falkordb === 'string' ? `FalkorDB ${falkordb}` : '',
+      typeof qdrant === 'string' ? `Qdrant ${qdrant}` : '',
+    ].filter(Boolean);
+    return {
+      ok: false,
+      message: stores.length
+        ? `AutoMem is ${status} (${stores.join(', ')}).`
+        : `AutoMem is ${status}, not healthy yet.`,
+    };
+  }
+
+  if (!options.apiKey && !options.verifyRecall) return { ok: true };
+  try {
+    const recall = await runTimedProbe(limits, async ({ signal }) =>
+      fetchFn(`${endpoint}/recall?limit=1`, {
+        signal,
+        ...(options.apiKey
+          ? { headers: { Authorization: bearerAuthorization(options.apiKey) } }
+          : {}),
+      })
+    );
+    if (recall.ok) return { ok: true };
+    const refused = recall.status === 401 || recall.status === 403;
+    if (refused && !options.apiKey) {
+      return {
+        ok: false,
+        reason: 'api-key-required',
+        message: `This AutoMem server needs an API key: recall without one was refused (${recall.status}). ${API_KEY_LOCATION}`,
+      };
+    }
+    return {
+      ok: false,
+      ...(refused ? { reason: 'api-key-rejected' as const } : {}),
+      message: `${options.apiKey ? 'Authenticated recall' : 'Recall'} probe failed with HTTP ${recall.status}.`,
+    };
+  } catch (error) {
+    return unreachable(error);
+  }
+}
+
+const CLOUD_MACHINE_STATE =
+  'Your cloud deployment exists — no AutoMem files were written on this machine yet.';
+
+/** The final error for a server that answers but cannot be used as configured. */
+export function endpointSetupError(params: {
+  reason: EndpointSetupProblem;
+  message: string;
+  machineState: string;
+  retryCommand: string;
+}): InstallError {
+  const headline: Record<EndpointSetupProblem, string> = {
+    'api-key-required': 'Your AutoMem server needs an API key.',
+    'token-not-configured': 'Your AutoMem server has no API token configured.',
+    'mcp-bridge': 'That URL is the MCP bridge, not the AutoMem API.',
+    'invalid-url': 'That AutoMem API URL cannot be used.',
+    'invalid-api-key': 'That AutoMem API key cannot be used.',
+  };
+  // The command would only repeat the wrong URL.
+  const next =
+    params.reason === 'mcp-bridge' || params.reason === 'invalid-url'
+      ? 'Re-run the installer with the AutoMem API base URL.'
+      : `Then re-run:\n  ${params.retryCommand}`;
+  return new InstallError(
+    headline[params.reason],
+    `${params.machineState}\n${params.message}\n${next}`
+  );
+}
+
+/**
+ * Refuse a URL or key that can never work, before the plan or a re-run command
+ * prints it. A URL is refused for what it could leak, so the text never repeats it.
+ */
+function assertUsableConnection(options: { endpoint?: string; apiKey?: string }): void {
+  const invalidUrl = options.endpoint ? describeInvalidApiUrl(options.endpoint) : undefined;
+  const invalidKey = options.apiKey ? describeInvalidApiKey(options.apiKey) : undefined;
+  if (!invalidUrl && !invalidKey) return;
+  throw new InstallError(
+    invalidUrl ? 'That AutoMem API URL cannot be used.' : 'That AutoMem API key cannot be used.',
+    `Nothing was installed — your machine wasn't changed.\n${invalidUrl ?? invalidKey}\nFix it where it is set (${invalidUrl ? '--endpoint, AUTOMEM_API_URL' : '--api-key, AUTOMEM_API_KEY'} or the project .env) and re-run the installer.`
+  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1907,13 +1946,15 @@ function sleep(ms: number): Promise<void> {
 
 export async function waitForAutoMemEndpoint(
   options: WaitEndpointOptions
-): Promise<{ ok: true } | { ok: false; message: string; aborted?: true }> {
+): Promise<
+  { ok: true } | { ok: false; message: string; aborted?: true; reason?: EndpointSetupProblem }
+> {
   const attempts = options.attempts ?? 30;
   const intervalMs = options.intervalMs ?? 1000;
   const stableChecks = Math.max(1, options.stableChecks ?? 1);
   const deadlineAt = options.deadlineMs === undefined ? undefined : Date.now() + options.deadlineMs;
   const defaultProbeTimeoutMs = options.timeoutMs ?? 10_000;
-  let last: { ok: true } | { ok: false; message: string } = {
+  let last: VerifyEndpointResult = {
     ok: false,
     message: 'AutoMem endpoint was not checked.',
   };
@@ -1957,6 +1998,9 @@ export async function waitForAutoMemEndpoint(
     streak = last.ok ? streak + 1 : 0;
     if (last.ok && streak >= stableChecks) {
       return last;
+    }
+    if (!last.ok && last.reason && last.reason !== 'api-key-rejected') {
+      return { ok: false, message: last.message, reason: last.reason };
     }
     if (attempt < attempts) {
       const sleepFor =
@@ -2350,12 +2394,17 @@ async function resolveLocalDockerOptions(
       !verified.ok &&
       interactive &&
       !options.yes &&
-      /recall probe failed with HTTP (401|403)/.test(verified.message)
+      (verified.reason === 'api-key-required' || verified.reason === 'api-key-rejected')
     ) {
       promptCaption('The running server requires a working API key.');
       apiKey =
         (
-          await cancelable(promptPassword({ message: 'API key for the running AutoMem server' }))
+          await cancelable(
+            promptPassword({
+              message: 'API key for the running AutoMem server',
+              validate: validateApiKeyAnswer,
+            })
+          )
         ).trim() || undefined;
       verified = await verifyAutoMemEndpoint({
         endpoint: existing.endpoint,
@@ -2937,6 +2986,11 @@ async function resolveInteractiveOptions(
     );
   }
 
+  // Before more questions, or Docker. A local install does not use an inherited URL
+  // or the key that belongs to it, so only an explicit key counts there.
+  if (target !== 'local') assertUsableConnection(parsed);
+  else if (parsed.apiKeyFromFlag) assertUsableConnection({ apiKey: parsed.apiKey });
+
   let endpoint = parsed.endpoint;
   let apiKey = parsed.apiKey;
   let localDir = parsed.localDir ?? defaultLocalDir(environment.homeDir);
@@ -3007,21 +3061,20 @@ async function resolveInteractiveOptions(
       await cancelable(
         promptText({
           message: 'AutoMem API URL',
-          validate: (value) =>
-            /^https?:\/\/\S+$/.test(value.trim()) ||
-            "That doesn't look like a URL — try something like https://your-automem.example",
+          validate: validateEndpointAnswer,
         })
       )
     ).trim();
   }
 
   if (collectEndpointHere && !apiKey) {
-    promptCaption("Its password, if it has one. Many setups don't.");
+    promptCaption(API_KEY_PROMPT_CAPTION);
     // Masked: the key must never echo in cleartext as the user types.
     const entered = (
       await cancelable(
         promptPassword({
-          message: "AutoMem API key (leave blank if you don't have one)",
+          message: API_KEY_PROMPT,
+          validate: validateApiKeyAnswer,
         })
       )
     ).trim();
@@ -3299,6 +3352,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       environment,
       false
     );
+    assertUsableConnection(fallback);
     const plan = buildInstallPlan({
       options: fallback,
       environment,
@@ -3335,6 +3389,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         'Choose an API port during local setup, or use --target existing for another endpoint.'
       );
     }
+    assertUsableConnection(resolved);
     // A redundant explicit default endpoint must not prevent a later port choice.
     if (resolved.target === 'local' && resolved.endpointFromFlag && !resolved.dryRun) {
       resolved = { ...resolved, endpointFromFlag: false };
@@ -3455,6 +3510,15 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
 
     let endpoint = resolved.endpoint ?? plan.endpoint;
     let apiKey = resolved.apiKey;
+    // Reconnects to a server that already exists. The key's value is never printed.
+    const retryExisting = (url: string, key: string | undefined) =>
+      equivalentInstallCommand({
+        ...resolved,
+        target: 'existing',
+        cloudProvider: undefined,
+        endpoint: url,
+        apiKeyProvided: Boolean(key),
+      });
 
     // Local docker/git stream their own output (inherited stdio), so they run
     // BEFORE the live checklist — a redraw region can't share the screen with it.
@@ -3602,10 +3666,22 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           attempts: 150,
           intervalMs: 2000,
           stableChecks: 3,
+          verifyRecall: true,
           onAttempt: (attempt, attempts) => spin.update(`${waiting} (${attempt}/${attempts})`),
         });
         if (ready.ok) {
           spin.stop('AutoMem is online');
+        } else if (ready.reason === 'api-key-required') {
+          // Asked for, or reported, by the endpoint check below.
+          spin.stop('AutoMem is online and needs an API key');
+        } else if (ready.reason) {
+          spin.error('AutoMem cannot be used yet');
+          throw endpointSetupError({
+            reason: ready.reason,
+            message: ready.message,
+            machineState: CLOUD_MACHINE_STATE,
+            retryCommand: retryExisting(endpoint, apiKey),
+          });
         } else {
           spin.error('AutoMem is not responding yet');
           throw new InstallError(
@@ -3618,6 +3694,20 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
 
     if (!endpoint) {
       throw new InstallError('An AutoMem endpoint is required to continue.');
+    }
+
+    // Ask here, not from the checklist below, whose redraws would overwrite a prompt.
+    if (resolved.target !== 'local' && !apiKey && interactive && !resolved.yes) {
+      const probe = await verifyAutoMemEndpoint({ endpoint, verifyRecall: true });
+      if (!probe.ok && probe.reason === 'api-key-required') {
+        promptCaption('This AutoMem server requires an API key.');
+        apiKey =
+          (
+            await cancelable(
+              promptPassword({ message: 'AutoMem API key', validate: validateApiKeyAnswer })
+            )
+          ).trim() || undefined;
+      }
     }
 
     const agentSteps = resolved.noAgentInstall
@@ -3658,6 +3748,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         apiKey,
         attempts: 8,
         intervalMs: 2000,
+        verifyRecall: true,
         // From the second try onward, show the ladder — 16 quiet seconds of
         // spinner otherwise reads as a hang.
         onAttempt: (attempt, attempts) => {
@@ -3677,21 +3768,26 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
                 ...resolved,
                 apiKeyProvided: resolved.apiKeyFromFlag,
               })
-            : equivalentInstallCommand({
-                ...resolved,
-                target: 'existing',
-                cloudProvider: undefined,
-                endpoint,
-                apiKeyProvided: Boolean(apiKey),
-              });
+            : retryExisting(endpoint, apiKey);
         // Be precise about machine state per target: a cloud deploy already
         // exists (and may bill), a local run has cloned/started containers.
         const machineState =
           resolved.target === 'cloud'
-            ? 'Your cloud deployment exists — no AutoMem files were written on this machine yet.'
+            ? CLOUD_MACHINE_STATE
             : resolved.target === 'local'
               ? 'The local server may still be starting — no agent files were changed.'
               : "Nothing was installed — your machine wasn't changed.";
+        if (verify.reason) {
+          throw endpointSetupError({
+            reason: verify.reason,
+            message: verify.message,
+            machineState,
+            retryCommand:
+              verify.reason === 'api-key-required' && resolved.target !== 'local'
+                ? retryExisting(endpoint, 'needed')
+                : retryCommand,
+          });
+        }
         throw new InstallError(
           "Couldn't reach your AutoMem server.",
           `${machineState}\n` +
@@ -3708,7 +3804,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       list.done(
         'env',
         envResult.removedKeys.length
-          ? `Wrote ${tildify(envPath)} (removed ${envResult.removedKeys.join(', ')} — issued for ${envResult.previousEndpoint})`
+          ? `Wrote ${tildify(envPath)} (removed ${envResult.removedKeys.join(', ')} — issued for ${toBaseUrl(envResult.previousEndpoint ?? '')})`
           : `Wrote ${tildify(envPath)}`
       );
 
