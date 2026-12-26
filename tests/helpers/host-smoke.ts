@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 
@@ -20,7 +21,10 @@ export function fakeMemoryId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
-export async function startFakeAutoMemApi(): Promise<FakeAutoMemApi> {
+export async function startFakeAutoMemApi(
+  /** Added to the /health answer, such as `mcp_url`. */
+  extraHealth: Record<string, unknown> = {}
+): Promise<FakeAutoMemApi> {
   const requests: FakeAutoMemApi['requests'] = [];
   let memoryCounter = 0;
 
@@ -57,6 +61,7 @@ export async function startFakeAutoMemApi(): Promise<FakeAutoMemApi> {
         falkordb: 'ok',
         qdrant: 'ok',
         graph: { nodes: memoryCounter },
+        ...extraHealth,
         timestamp: '2026-06-06T00:00:00.000Z',
       });
       return;
@@ -273,7 +278,8 @@ export class StdioMcpClient {
 export function localMcpServerCommand(repoRoot: string): { command: string; args: string[] } {
   return {
     command: process.execPath,
-    args: ['--import', 'tsx', path.join(repoRoot, 'src/index.ts')],
+    // As a full address: a host starts the server outside this checkout.
+    args: ['--import', import.meta.resolve('tsx'), path.join(repoRoot, 'src/index.ts')],
   };
 }
 
@@ -298,11 +304,9 @@ export function hermesPythonPath(): string | null {
     path.join(process.env.HOME ?? '', '.hermes', 'hermes-agent', 'venv', 'bin', 'python')
   );
 
-  for (const python of candidates) {
-    const check = spawnSync(python, ['-c', 'import hermes_cli.prompt_size'], { encoding: 'utf8' });
-    if (check.status === 0) return python;
-  }
-  return null;
+  const answers = (python: string) =>
+    answersInEmptyHome(python, ['-c', 'import hermes_cli.prompt_size']);
+  return candidates.find(answers) ?? null;
 }
 
 export function duplicateCounts(names: string[]): Record<string, number> {
@@ -312,3 +316,26 @@ export function duplicateCounts(names: string[]): Record<string, number> {
   }
   return Object.fromEntries([...counts.entries()].filter(([, count]) => count > 1));
 }
+
+/** All that a host's own CLI needs. A test never hands it the developer's shell or home. */
+export const hostCliEnv = (home: string, more: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  TMPDIR: os.tmpdir(),
+  ...more,
+});
+
+/** Whether a program ends well in an empty home that is also its folder. */
+function answersInEmptyHome(command: string, args: string[], timeout?: number): boolean {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-host-cli-'));
+  try {
+    const options = { cwd: home, env: hostCliEnv(home), stdio: 'ignore', timeout } as const;
+    return spawnSync(command, args, options).status === 0;
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Whether a host's CLI is installed. */
+export const hasHostCli = (command: string): boolean =>
+  answersInEmptyHome(command, ['--version'], 5_000);
