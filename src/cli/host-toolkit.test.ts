@@ -903,6 +903,7 @@ describe('withUserSettings', () => {
     const existing = {
       url,
       envFile: '/fake/.env',
+      http_headers_helper_env_vars: ['FAKE_VARIABLE'],
       timeout: 5,
       headers: { 'x-api-key': 'fake-old-token', 'X-Team': 'old', 'X-Mine': 'kept' },
     };
