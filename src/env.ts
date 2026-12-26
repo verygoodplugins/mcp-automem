@@ -25,6 +25,17 @@ function isUnexpandedPlaceholder(value: string | undefined): boolean {
   return UNEXPANDED_PLACEHOLDER.test(String(value ?? '').trim());
 }
 
+// A host whose plugin form fills placeholders of the `${NAME:-}` form passes an
+// unfilled API URL as a blank instead of as a template. It sets the marker
+// AUTOMEM_REQUIRE_API_URL=1 to say so: with it a blank counts as unfilled, and
+// without it a blank is deliberate.
+function isApiUrlUnfilled(env: NodeJS.ProcessEnv): boolean {
+  return (
+    isUnexpandedPlaceholder(env.AUTOMEM_API_URL) ||
+    (env.AUTOMEM_REQUIRE_API_URL === '1' && !env.AUTOMEM_API_URL?.trim())
+  );
+}
+
 // The first of the upper-case then lower-case spelling that is non-blank after
 // the placeholder rule, so a blank upper-case value never hides a real one.
 function readPluginOption(env: NodeJS.ProcessEnv, upper: string, lower: string): string {
@@ -92,30 +103,69 @@ export function resolveAutoMemApiUrl(env: NodeJS.ProcessEnv = process.env): {
 
 /**
  * The environment variable that would have named the server, had the host not
- * passed it as literal `${...}` text. Whatever URL is used instead is not the one
- * the host meant, so a key from the same environment is not sent to it.
+ * passed it as literal `${...}` text, or blank from a form that requires it.
+ * Whatever URL is used instead is not the one the host meant, so a key from the
+ * same environment is not sent to it.
  */
 function lostUrlVariable(
   env: NodeJS.ProcessEnv
 ): 'AUTOMEM_API_URL' | 'AUTOMEM_ENDPOINT' | undefined {
-  if (isUnexpandedPlaceholder(env.AUTOMEM_API_URL)) return 'AUTOMEM_API_URL';
+  if (isApiUrlUnfilled(env)) return 'AUTOMEM_API_URL';
   return isUnexpandedPlaceholder(env.AUTOMEM_ENDPOINT) &&
     resolveAutoMemApiUrl(env).source === 'default'
     ? 'AUTOMEM_ENDPOINT'
     : undefined;
 }
 
-function describeReplacedUrl(lost: string, usedFrom: string, keyWithheld: boolean): string {
-  return `The host passed ${lost} as literal placeholder text instead of your value, so the URL in ${usedFrom} is in use.${
-    keyWithheld ? ' The API key the host passed is not sent there.' : ''
+/** Why the variable lostUrlVariable names has no value, as the start of a note. */
+function describeLostUrl(env: NodeJS.ProcessEnv, lost: string): string {
+  return isUnexpandedPlaceholder(env[lost])
+    ? `The host passed ${lost} as literal placeholder text instead of your value`
+    : `The host passed no value for ${lost}`;
+}
+
+/** `keptBack` names the key that does not go to the URL in use, if there is one. */
+function describeReplacedUrl(reason: string, usedFrom: string, keptBack?: string): string {
+  return `${reason}, so the URL in ${usedFrom} is in use.${
+    keptBack ? ` ${keptBack} is not sent there.` : ''
   } Set the AutoMem API URL and API key together in the plugin settings, then fully restart the host.`;
+}
+
+const SAVED_KEY_NOTE =
+  'The key saved in the plugin form was not sent, because it goes only to the API URL saved in the form, and that is not the one in use. Save the API URL and the key you want together in the form, or export AUTOMEM_API_KEY together with AUTOMEM_API_URL (an exported key that equals the saved one counts as the saved one). If the form already has the right URL, remove the exported AUTOMEM_API_URL. Then fully restart the host.';
+
+const EMPTY_EXPORT_NOTE = `An empty AUTOMEM_API_URL is exported and hides the API URL saved in the plugin form. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Remove the empty AUTOMEM_API_URL, or export AUTOMEM_API_URL and AUTOMEM_API_KEY together, then fully restart the host.`;
+
+/**
+ * The key saved in a host's plugin form, when the URL in use is not the one saved
+ * with it. The host fills each setting from the user's exports first and the form
+ * second, so an exported URL would otherwise arrive with the saved key of another
+ * server. AUTOMEM_FORM_API_URL and AUTOMEM_FORM_API_KEY hold what the form alone
+ * says; they only tell where a value came from, and are never used as settings.
+ *
+ * A host that passed the form's own URL, or a blank for a blank one, exported
+ * nothing over it, so the rules for an unfilled URL apply as they are. They need
+ * AUTOMEM_REQUIRE_API_URL=1, so a host must set that along with the form's values.
+ *
+ * Known limits: an exported key that equals the saved one counts as the saved one.
+ * An exported key without a URL still goes to the saved URL, because an environment
+ * key wins. The rule trusts the host to say what the form holds. Cursor also takes an
+ * exported lower-case automem_api_url or automem_api_key for the form's value. On
+ * Windows it is expected to take any case (not tested), and then nothing is withheld.
+ */
+function misplacedFormKey(hostEnv: NodeJS.ProcessEnv, urlInUse: string): string | undefined {
+  const formKey = firstNonBlank([hostEnv.AUTOMEM_FORM_API_KEY]);
+  if (!formKey || readEnvironmentApiKey(hostEnv) !== formKey) return undefined;
+  const formUrl = firstNonBlank([hostEnv.AUTOMEM_FORM_API_URL]);
+  if (!formUrl) return firstNonBlank([hostEnv.AUTOMEM_API_URL]) ? formKey : undefined;
+  return sameAutoMemEndpoint(formUrl, urlInUse) ? undefined : formKey;
 }
 
 /**
  * Let the project .env supply settings the host passed as literal `${...}` text.
  * dotenv skips every name that is already set, so the template would otherwise
  * hide a real value. An explicit blank still hides it: host configs write blanks
- * to shadow .env.
+ * to shadow .env (isApiUrlUnfilled has the one blank that is not explicit).
  *
  * When the host passed a key variable as a template, a .env key under either name
  * is used only if the .env names no server, or names the one in use. Otherwise it
@@ -127,18 +177,35 @@ function describeReplacedUrl(lost: string, usedFrom: string, keyWithheld: boolea
  * Not covered: a host that passes no key variable as a template. dotenv's own rule
  * holds there, so the .env key is used for whatever server is in use.
  *
- * `hostEnv` is a copy of the environment from before the .env was read. It tells
+ * With AUTOMEM_REQUIRE_API_URL=1 the host's URL and key are one form. When both are
+ * blank, a .env URL in use brings its own key. When only the key is blank, no key from
+ * the .env is used: a server without one is legitimate, and the .env key is no stand-in.
+ *
+ * A key from the form that does not belong to the URL in use (misplacedFormKey) is
+ * treated as if the host had passed a blank key. The rules above then apply.
+ *
+ * `hostEnvBeforeProject` is a copy of the environment from before the .env was read. It tells
  * where a value came from; both sides can hold the same one.
  */
 export function fillUnexpandedSettings(
   env: NodeJS.ProcessEnv,
   projectEnv: Record<string, string> = {},
-  hostEnv: NodeJS.ProcessEnv
+  hostEnvBeforeProject: NodeJS.ProcessEnv
 ): UnexpandedSettingNotes {
-  const lost = lostUrlVariable(env);
+  const hostEnv = { ...hostEnvBeforeProject };
+  // Nothing after this function needs the form's own values, so nothing can pass them on.
+  delete env.AUTOMEM_FORM_API_URL;
+  delete env.AUTOMEM_FORM_API_KEY;
+  const fromForm = hostEnv.AUTOMEM_REQUIRE_API_URL === '1';
+  const formHasNoUrl = fromForm && isApiUrlUnfilled(hostEnv);
+  // dotenv fills in a URL the form left unset, so env alone would not show the loss.
+  const lost = formHasNoUrl ? 'AUTOMEM_API_URL' : lostUrlVariable(env);
+  const reason = lost && describeLostUrl(env, lost);
   const fill = (names: string[]) => {
     for (const name of names) {
-      if (projectEnv[name] && isUnexpandedPlaceholder(env[name])) env[name] = projectEnv[name];
+      const unfilled =
+        name === 'AUTOMEM_API_URL' ? isApiUrlUnfilled(env) : isUnexpandedPlaceholder(env[name]);
+      if (projectEnv[name] && unfilled) env[name] = projectEnv[name];
     }
   };
   fill(['AUTOMEM_API_URL', 'AUTOMEM_ENDPOINT']);
@@ -146,28 +213,61 @@ export function fillUnexpandedSettings(
   const url = resolveAutoMemApiUrl(env);
   const usesProjectUrl =
     projectUrl.source !== 'default' && sameAutoMemEndpoint(projectUrl.url, url.url);
+  const projectKey = readEnvironmentApiKey(projectEnv);
   const keyNames = ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN'];
-  if (projectUrl.source === 'default' || usesProjectUrl) {
-    if (!readEnvironmentApiKey(hostEnv)) fill(keyNames);
-  } else if (keyNames.some((name) => isUnexpandedPlaceholder(hostEnv[name]))) {
+  const misplaced = misplacedFormKey(hostEnv, url.url);
+  for (const name of keyNames) {
+    if (misplaced && hostEnv[name]?.trim() === misplaced) env[name] = hostEnv[name] = '';
+  }
+  const dropCopiedKeys = () => {
     for (const name of keyNames) {
       if (hostEnv[name] === undefined) delete env[name];
     }
+  };
+  if (projectUrl.source === 'default' || usesProjectUrl) {
+    if (!readEnvironmentApiKey(hostEnv)) fill(keyNames);
+  } else if (keyNames.some((name) => isUnexpandedPlaceholder(hostEnv[name]))) {
+    dropCopiedKeys();
   }
-  if (!lost || !usesProjectUrl) return {};
+  if (fromForm && !readEnvironmentApiKey(hostEnv)) {
+    if (formHasNoUrl && usesProjectUrl && projectKey) {
+      env.AUTOMEM_API_KEY = projectKey;
+      env.AUTOMEM_API_TOKEN = '';
+    } else if (!formHasNoUrl && keyNames.some((name) => hostEnv[name]?.trim() === '')) {
+      // dotenv skips the blank name, but still copies a key under the other one.
+      dropCopiedKeys();
+    }
+  }
+  // The .env can name the same key for its own server. Then it was sent after all.
+  const keyNote = (): UnexpandedSettingNotes =>
+    misplaced && resolveAutoMemApiKey(env) !== misplaced ? { key: SAVED_KEY_NOTE } : {};
+  // describeUnexpandedSettings refuses the calls here, but no longer sees what the form holds.
+  const emptyExport =
+    formHasNoUrl &&
+    url.source === 'default' &&
+    !isUnexpandedPlaceholder(hostEnv.AUTOMEM_API_URL) &&
+    firstNonBlank([hostEnv.AUTOMEM_FORM_API_URL]);
+  if (emptyExport) return { endpoint: EMPTY_EXPORT_NOTE, ...keyNote() };
+  if (!lost || !reason || !usesProjectUrl) return keyNote();
 
   env[lost] = url.url;
-  const projectKey = readEnvironmentApiKey(projectEnv);
   const hostKey = readEnvironmentApiKey(env);
   const keyWithheld = hostKey !== undefined && hostKey !== projectKey;
   if (keyWithheld) {
     env.AUTOMEM_API_KEY = projectKey ?? '';
     env.AUTOMEM_API_TOKEN = '';
   }
-  return { endpoint: describeReplacedUrl(lost, 'the project .env', keyWithheld) };
+  // Without a key from the host, the one replaced is a second key of the .env itself. A
+  // plugin option can hold the same key as the host. Then it was sent after all.
+  const passedKey = readEnvironmentApiKey(hostEnv);
+  const keptBack =
+    keyWithheld && passedKey && resolveAutoMemApiKey(env) !== passedKey
+      ? 'The API key the host passed'
+      : undefined;
+  return { endpoint: describeReplacedUrl(reason, 'the project .env', keptBack), ...keyNote() };
 }
 
-/** Plain-word notes on settings that arrived as literal `${...}` text. No values. */
+/** Plain-word notes on settings that did not arrive as the user meant them. No values. */
 export interface UnexpandedSettingNotes {
   /** Set when that is why the URL in use is not the one the host meant. */
   endpoint?: string;
@@ -178,7 +278,7 @@ export interface UnexpandedSettingNotes {
    * always meant the local default.
    */
   refuseCalls?: true;
-  /** Set when that is why there is no API key for the URL in use. */
+  /** Set when a key was left out: it arrived as a template, or belongs to another URL. */
   key?: string;
 }
 
@@ -190,8 +290,13 @@ export function describeUnexpandedSettings(
   const url = resolveAutoMemApiUrl(env);
   const lost = lostUrlVariable(env);
   if (url.source === 'default' && lost) {
+    // A host can also run a copy of the plugin that has no form, so name the exports.
+    const otherWays =
+      env.AUTOMEM_REQUIRE_API_URL === '1'
+        ? ', or a Remote MCP URL there to use an MCP bridge instead, or export AUTOMEM_API_URL and AUTOMEM_API_KEY together'
+        : '';
     return {
-      endpoint: `The host passed ${lost} as literal placeholder text instead of your value. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Set the AutoMem API URL (and API key) in the plugin settings, then fully restart the host.`,
+      endpoint: `${describeLostUrl(env, lost)}. Memory calls are refused, because the built-in default ${DEFAULT_AUTOMEM_API_URL} may be a different AutoMem. Set the AutoMem API URL (and API key) in the plugin settings${otherWays}, then fully restart the host.`,
       refuseCalls: true,
     };
   }
@@ -203,7 +308,12 @@ export function describeUnexpandedSettings(
       endpoint: `The host passed the AutoMem API URL as literal placeholder text instead of your value, so the built-in default ${DEFAULT_AUTOMEM_API_URL} is in use. Set the AutoMem API URL (and API key) in the plugin settings, then fully restart the host.`,
     };
   }
-  const keyWithheld = Boolean(lost && readEnvironmentApiKey(env));
+  const environmentKey = readEnvironmentApiKey(env);
+  // The key may come from the host or from a project .env, so the note names the variables.
+  const keptBack =
+    environmentKey && resolveAutoMemApiKey(env, url) !== environmentKey
+      ? 'A key in AUTOMEM_API_KEY or AUTOMEM_API_TOKEN'
+      : undefined;
   const usedFrom =
     url.source === 'CLAUDE_PLUGIN_OPTION_API_URL' ? 'the plugin settings' : url.source;
   const keyIsTemplate =
@@ -217,7 +327,9 @@ export function describeUnexpandedSettings(
       'CLAUDE_PLUGIN_OPTION_api_token',
     ]);
   return {
-    ...(lost ? { endpoint: describeReplacedUrl(lost, usedFrom, keyWithheld) } : {}),
+    ...(lost
+      ? { endpoint: describeReplacedUrl(describeLostUrl(env, lost), usedFrom, keptBack) }
+      : {}),
     ...(keyIsTemplate
       ? {
           key: 'The host passed the AutoMem API key as literal placeholder text instead of your value, so no key is sent. Set the API key in the plugin settings, then fully restart the host.',

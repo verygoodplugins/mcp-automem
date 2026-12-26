@@ -340,6 +340,342 @@ describe('unexpanded ${...} templates', () => {
     });
   });
 
+  /** As index.ts does: dotenv sets the names the host left out, then the fill runs. */
+  const start = (host: NodeJS.ProcessEnv, project: Record<string, string> = {}) => {
+    const env: NodeJS.ProcessEnv = { ...project, ...host };
+    const fillNotes = fillUnexpandedSettings(env, project, host);
+    return {
+      url: resolveAutoMemApiUrl(env).url,
+      key: resolveAutoMemApiKey(env),
+      notes: { ...describeUnexpandedSettings(env), ...fillNotes },
+      env,
+    };
+  };
+
+  describe('when the plugin form requires an API URL', () => {
+    // A host that fills `${NAME:-}` passes a blank for an empty field, so the marker is what
+    // tells an unfilled form from a blank that someone set on purpose.
+    const form = (saved: Record<string, string> = {}): NodeJS.ProcessEnv => ({
+      AUTOMEM_API_URL: '',
+      AUTOMEM_API_KEY: '',
+      AUTOMEM_REQUIRE_API_URL: '1',
+      ...saved,
+    });
+
+    it.each([{}, { AUTOMEM_API_KEY: 'fake-form-key' }])(
+      'refuses calls and withholds the key with no URL saved (%j)',
+      (saved) => {
+        const env = form(saved);
+        const { endpoint, refuseCalls } = describeUnexpandedSettings(env);
+        expect(refuseCalls).toBe(true);
+        expect(endpoint).toMatch(
+          /^The host passed no value for AUTOMEM_API_URL\. Memory calls are/
+        );
+        expect(endpoint).toContain('Remote MCP URL');
+        // The copy of a plugin that one host loads from another can have no form.
+        expect(endpoint).toContain('or export AUTOMEM_API_URL and AUTOMEM_API_KEY together');
+        expect(endpoint).not.toMatch(/placeholder|fake-form-key/);
+        expect(resolveAutoMemApiKey(env)).toBeUndefined();
+      }
+    );
+
+    it('changes nothing once the URL is saved, or without the marker', () => {
+      const env = form({ AUTOMEM_API_URL: 'https://api.example', AUTOMEM_API_KEY: 'fake-key' });
+      expect(describeUnexpandedSettings(env)).toEqual({});
+      expect(resolveAutoMemApiKey(env)).toBe('fake-key');
+
+      const plain = { AUTOMEM_API_URL: '', AUTOMEM_API_KEY: 'fake-key' };
+      expect(describeUnexpandedSettings(plain)).toEqual({});
+      expect(resolveAutoMemApiKey(plain)).toBe('fake-key');
+    });
+
+    it('never sends the form key to a URL that came from somewhere else', () => {
+      const legacy = {
+        ...form({ AUTOMEM_API_KEY: 'fake-form-key' }),
+        AUTOMEM_ENDPOINT: 'https://legacy.example',
+      };
+      expect(resolveAutoMemApiKey(legacy)).toBeUndefined();
+      expect(describeUnexpandedSettings(legacy).refuseCalls).toBeUndefined();
+      expect(describeUnexpandedSettings(legacy).endpoint).toContain('is not sent there');
+
+      const env = form({ AUTOMEM_API_KEY: 'fake-form-key' });
+      const project = { AUTOMEM_API_URL: 'https://project.example' };
+      const note = fillUnexpandedSettings(env, project, { ...env });
+      expect(resolveAutoMemApiUrl(env).url).toBe('https://project.example');
+      expect(resolveAutoMemApiKey(env)).toBeUndefined();
+      expect(note.endpoint).toMatch(/^The host passed no value for AUTOMEM_API_URL, so/);
+    });
+
+    describe('and a project .env', () => {
+      const url = 'https://project.example';
+      const formUrl = 'https://form.example';
+
+      it.each<[string, Record<string, string>]>([
+        ['AUTOMEM_API_KEY', { AUTOMEM_API_KEY: 'fake-project-key' }],
+        ['AUTOMEM_API_TOKEN', { AUTOMEM_API_TOKEN: 'fake-project-key' }],
+        ['both names', { AUTOMEM_API_KEY: 'fake-project-key', AUTOMEM_API_TOKEN: 'other' }],
+      ])('sends the .env key under %s with the .env URL when the form is blank', (_label, keys) => {
+        for (const name of ['AUTOMEM_API_URL', 'AUTOMEM_ENDPOINT']) {
+          for (const host of [form(), { AUTOMEM_REQUIRE_API_URL: '1' }]) {
+            const { notes, ...used } = start(host, { [name]: url, ...keys });
+            expect(used).toMatchObject({ url, key: 'fake-project-key' });
+            expect(notes.endpoint).toContain('the project .env is in use');
+            expect(notes.endpoint).not.toContain('is not sent there');
+            expect(notes.refuseCalls).toBeUndefined();
+          }
+        }
+      });
+
+      it('keeps the .env key off a server the .env does not name', () => {
+        for (const name of ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN']) {
+          const legacy = { ...form(), AUTOMEM_ENDPOINT: 'https://legacy.example' };
+          for (const project of [{}, { AUTOMEM_ENDPOINT: url }]) {
+            expect(start(legacy, { ...project, [name]: 'fake-project-key' })).toMatchObject({
+              url: 'https://legacy.example',
+              key: undefined,
+            });
+          }
+          const nowhere = start(form(), { [name]: 'fake-project-key' });
+          expect(nowhere.notes.refuseCalls).toBe(true);
+          expect(nowhere.key).toBeUndefined();
+        }
+      });
+
+      it('sends no key and gives no note when the form has a URL and a blank key', () => {
+        const host = form({ AUTOMEM_API_URL: formUrl });
+        for (const server of [{}, { AUTOMEM_API_URL: url }, { AUTOMEM_API_URL: formUrl }]) {
+          for (const name of ['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN']) {
+            expect(start(host, { ...server, [name]: 'fake-project-key' })).toMatchObject({
+              url: formUrl,
+              key: undefined,
+              notes: {},
+            });
+          }
+        }
+      });
+
+      it('replaces a form key that has no form URL with the key of the .env', () => {
+        const project = { AUTOMEM_API_URL: url, AUTOMEM_API_TOKEN: 'fake-project-key' };
+        const saved = form({ AUTOMEM_API_KEY: 'fake-form-key' });
+        const { AUTOMEM_API_URL: _blank, ...unset } = saved;
+        for (const host of [saved, unset]) {
+          const paired = start(host, project);
+          expect(paired).toMatchObject({ url, key: 'fake-project-key' });
+          expect(paired.notes.endpoint).toContain('is not sent there');
+          expect(start(host, { AUTOMEM_API_URL: url })).toMatchObject({ url, key: undefined });
+        }
+      });
+
+      it('leaves blanks from a host without the marker alone', () => {
+        const blanks = { AUTOMEM_API_URL: '', AUTOMEM_API_KEY: '' };
+        const project = { AUTOMEM_API_URL: url, AUTOMEM_API_KEY: 'fake-project-key' };
+        expect(start(blanks, project)).toMatchObject({
+          url: 'http://127.0.0.1:8001',
+          key: undefined,
+          notes: {},
+        });
+        const keyless = { AUTOMEM_API_URL: formUrl, AUTOMEM_API_KEY: '' };
+        expect(start(keyless, { AUTOMEM_API_TOKEN: 'fake-project-key' }).key).toBe(
+          'fake-project-key'
+        );
+      });
+    });
+  });
+
+  describe('when the host also passes what its form alone says', () => {
+    const URL_A = 'https://a.example';
+    const URL_B = 'https://b.example';
+    const KEY_A = 'fake-key-for-a';
+    /** Exports first and the form second, as the host fills them. */
+    const startWith = (
+      saved: { url?: string; key?: string },
+      exported: { url?: string; key?: string } = {},
+      extra: Record<string, string> = {},
+      project: Record<string, string> = {}
+    ) => {
+      const host: NodeJS.ProcessEnv = {
+        AUTOMEM_API_URL: exported.url ?? saved.url ?? '',
+        AUTOMEM_API_KEY: exported.key ?? saved.key ?? '',
+        AUTOMEM_REQUIRE_API_URL: '1',
+        AUTOMEM_FORM_API_URL: saved.url ?? '',
+        AUTOMEM_FORM_API_KEY: saved.key ?? '',
+        ...extra,
+      };
+      return start(host, project);
+    };
+    const pair = { url: URL_A, key: KEY_A };
+
+    it('sends a saved key to the saved URL, in any spelling of it', () => {
+      for (const exported of [{}, { url: URL_A }, { url: `${URL_A}/` }]) {
+        const used = startWith(pair, exported);
+        expect(used.key).toBe(KEY_A);
+        expect(used.notes).toEqual({});
+      }
+    });
+
+    it('does not send a saved key to an exported URL, and says why', () => {
+      // The second form has a key and no URL, so no URL in use can be the one saved with it.
+      for (const saved of [pair, { key: KEY_A }]) {
+        const { url, key, notes } = startWith(saved, { url: URL_B });
+        expect([url, key]).toEqual([URL_B, undefined]);
+        expect(notes).toEqual({
+          key: expect.stringMatching(
+            /^The key saved in the plugin form was not sent, .*export AUTOMEM_API_KEY together with AUTOMEM_API_URL .*remove the exported/
+          ),
+        });
+        expect(notes.key).not.toMatch(/example|fake/);
+        // It must hold for a form without a URL as well, and its first remedy must work there.
+        expect(notes.key).toContain('goes only to the API URL saved in the form');
+        expect(notes.key).toContain('Save the API URL and the key you want together in the form');
+        expect(startWith({ url: URL_B, key: KEY_A }, { url: URL_B }).key).toBe(KEY_A);
+      }
+    });
+
+    it('recognizes a saved key with spaces around it, and under the old name', () => {
+      for (const [saved, extra] of [
+        [{ url: URL_A, key: ` ${KEY_A} ` }, {}],
+        [pair, { AUTOMEM_API_TOKEN: KEY_A }],
+      ] as const) {
+        const { key, notes } = startWith(saved, { url: URL_B }, extra);
+        expect(key).toBeUndefined();
+        expect(notes.key).toContain('was not sent');
+      }
+    });
+
+    it('says that an empty export hides the saved URL when nothing else names a server', () => {
+      const hidden = startWith(pair, { url: '' });
+      expect(hidden.notes.refuseCalls).toBe(true);
+      expect(hidden.notes.endpoint).toMatch(
+        /^An empty AUTOMEM_API_URL is exported and hides .*Memory calls are refused, .*Remove the empty/
+      );
+      expect(hidden.notes.endpoint).not.toMatch(/a\.example|fake/);
+      for (const saved of [{}, { key: KEY_A }]) {
+        expect(startWith(saved).notes.endpoint).toMatch(/^The host passed no value/);
+      }
+    });
+
+    it('lets an exported key win, with or without an exported URL', () => {
+      const exported = { url: URL_B, key: 'fake-key-for-b' };
+      expect(startWith(pair, exported)).toMatchObject({ ...exported, notes: {} });
+      // An accepted limit: an exported key alone goes to the saved URL.
+      expect(startWith(pair, { key: 'fake-key-for-b' })).toMatchObject({
+        url: URL_A,
+        key: 'fake-key-for-b',
+        notes: {},
+      });
+    });
+
+    it('cannot tell an exported key from a saved one with the same value', () => {
+      const { key, notes } = startWith(pair, { url: URL_B, key: KEY_A });
+      expect(key).toBeUndefined();
+      expect(notes.key).toContain('an exported key that equals the saved one counts as');
+    });
+
+    it.each(['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN'])(
+      'treats the withheld key as a blank one beside a project .env %s',
+      (name) => {
+        const project = { AUTOMEM_API_URL: URL_B, [name]: 'fake-project-key' };
+        // The host still named a server, so the .env key is no stand-in for a blank one.
+        expect(startWith(pair, { url: URL_B }, {}, project).key).toBeUndefined();
+        // An exported empty URL leaves the server to the .env, which brings its own key.
+        const cleared = startWith(pair, { url: '' }, {}, project);
+        expect(cleared).toMatchObject({ url: URL_B, key: 'fake-project-key' });
+        expect(cleared.notes.endpoint).toContain('the project .env is in use');
+        expect(cleared.notes.endpoint).not.toContain('is not sent there');
+        expect(cleared.notes.key).toContain('was not sent');
+        // The .env may name the saved server, or hold the same key for its own.
+        expect(startWith(pair, { url: '' }, {}, { AUTOMEM_API_URL: URL_A }).key).toBe(undefined);
+        const same = startWith(pair, { url: '' }, {}, { ...project, [name]: KEY_A });
+        expect(same.key).toBe(KEY_A);
+        expect(same.notes.key).toBeUndefined();
+      }
+    );
+
+    it('keeps a saved key from AUTOMEM_ENDPOINT and from the localhost default', () => {
+      const legacy = startWith(pair, { url: '' }, { AUTOMEM_ENDPOINT: URL_B });
+      expect(legacy).toMatchObject({ url: URL_B, key: undefined });
+      expect(legacy.notes.key).toContain('was not sent');
+      const nowhere = startWith(pair, { url: '' });
+      expect(nowhere.notes.refuseCalls).toBe(true);
+      expect(nowhere.key).toBeUndefined();
+    });
+
+    it('lets a key exported under the old name stand in for a withheld one', () => {
+      const extra = { AUTOMEM_API_TOKEN: 'fake-exported-token' };
+      expect(startWith(pair, { url: URL_B }, extra).key).toBe('fake-exported-token');
+    });
+
+    it('ignores the form values of a project .env and removes them from the environment', () => {
+      const project = { AUTOMEM_FORM_API_KEY: KEY_A, AUTOMEM_FORM_API_URL: URL_A };
+      const host = { AUTOMEM_API_URL: URL_B, AUTOMEM_API_KEY: KEY_A };
+      const env: NodeJS.ProcessEnv = { ...project, ...host };
+      expect(fillUnexpandedSettings(env, project, host)).toEqual({});
+      expect(env).toEqual(host);
+      for (const exported of [{}, { url: URL_B }, { url: '' }]) {
+        const names = Object.keys(startWith(pair, exported).env);
+        expect(names.filter((name) => name.includes('FORM'))).toEqual([]);
+      }
+    });
+  });
+
+  describe('notes on a replaced URL say only what is true', () => {
+    const marked = { AUTOMEM_API_URL: '', AUTOMEM_API_KEY: '', AUTOMEM_REQUIRE_API_URL: '1' };
+    const pluginUrl = { CLAUDE_PLUGIN_OPTION_API_URL: 'https://plugin.example' };
+
+    it('does not call the plugin settings empty when their URL is in use', () => {
+      const { endpoint } = describeUnexpandedSettings({ ...marked, ...pluginUrl });
+      expect(endpoint).toMatch(
+        /^The host passed no value for AUTOMEM_API_URL, so the URL in the plugin settings is in use\. Set/
+      );
+    });
+
+    it('does not say that the host passed a key that a project .env supplied', () => {
+      // dotenv skips the blank AUTOMEM_API_KEY and copies the .env token.
+      const env = {
+        ...marked,
+        AUTOMEM_API_TOKEN: 'fake-project-key',
+        AUTOMEM_ENDPOINT: 'https://legacy.example',
+      };
+      expect(resolveAutoMemApiKey(env)).toBeUndefined();
+      expect(describeUnexpandedSettings(env).endpoint).toContain(
+        'AUTOMEM_ENDPOINT is in use. A key in AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is not sent there.'
+      );
+      const { endpoint } = fillUnexpandedSettings(
+        { AUTOMEM_API_URL: '${X}', AUTOMEM_API_KEY: '', AUTOMEM_API_TOKEN: 'fake-second' },
+        {
+          AUTOMEM_API_URL: 'https://project.example',
+          AUTOMEM_API_KEY: 'fake-first',
+          AUTOMEM_API_TOKEN: 'fake-second',
+        },
+        { AUTOMEM_API_URL: '${X}', AUTOMEM_API_KEY: '' }
+      );
+      expect(endpoint).toContain('the project .env is in use');
+      expect(endpoint).not.toContain('not sent');
+    });
+
+    it('does not say that a key is kept back when the plugin settings send the same one', () => {
+      const env = {
+        ...marked,
+        ...pluginUrl,
+        AUTOMEM_API_KEY: 'fake-key',
+        CLAUDE_PLUGIN_OPTION_API_KEY: 'fake-key',
+      };
+      expect(resolveAutoMemApiKey(env)).toBe('fake-key');
+      expect(describeUnexpandedSettings(env).endpoint).not.toContain('not sent');
+      expect(
+        describeUnexpandedSettings({ ...env, AUTOMEM_API_KEY: 'fake-other' }).endpoint
+      ).toContain('is not sent there');
+
+      const project = { AUTOMEM_API_URL: 'https://project.example' };
+      const host = { AUTOMEM_API_URL: '${X}', AUTOMEM_API_KEY: 'fake-key' };
+      const same = start({ ...host, CLAUDE_PLUGIN_OPTION_API_KEY: 'fake-key' }, project);
+      expect(same.key).toBe('fake-key');
+      expect(same.notes.endpoint).toContain('the project .env is in use');
+      expect(same.notes.endpoint).not.toContain('not sent');
+      expect(start(host, project).notes.endpoint).toContain('is not sent there');
+    });
+  });
+
   it('explains a missing key only when a template caused it', () => {
     const url = { AUTOMEM_API_URL: 'https://memory.example' };
     const note = describeUnexpandedSettings({ ...url, AUTOMEM_API_KEY: '${AUTOMEM_API_KEY}' });

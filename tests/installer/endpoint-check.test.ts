@@ -442,6 +442,119 @@ describe('install --yes against servers that need setup, and a host that fills i
     }
   }, 30_000);
 
+  // The settings of a host whose plugin form requires an API URL.
+  const formClient = (settings: Record<string, string>, cwd = root) =>
+    new StdioMcpClient(
+      process.execPath,
+      CLI,
+      { PATH: process.env.PATH, HOME: root, AUTOMEM_REQUIRE_API_URL: '1', ...settings },
+      cwd
+    );
+  type ToolResult = { content: Array<{ text: string }>; isError?: boolean };
+
+  it.each([
+    ['a key but no API URL', 'fake-form-key', undefined, '.'],
+    ['nothing, and .env has only a key', '', 'AUTOMEM_API_KEY=fake-project-key\n', '.'],
+    // Cursor's desktop app starts plugin servers in the home folder, not in the open project.
+    [
+      'nothing, and .env is not in the folder the server starts in',
+      '',
+      'AUTOMEM_API_URL=http://127.0.0.1:9\nAUTOMEM_API_KEY=fake-project-key\n',
+      'elsewhere',
+    ],
+  ])(
+    'sends nothing when the plugin form has %s',
+    async (_label, formKey, dotenv, folder) => {
+      if (dotenv) fs.writeFileSync(path.join(root, '.env'), dotenv);
+      const cwd = path.join(root, folder);
+      fs.mkdirSync(cwd, { recursive: true });
+      // Any request would go to the built-in default, so that is refused before it is sent.
+      const client = formClient({ AUTOMEM_API_URL: '', AUTOMEM_API_KEY: formKey }, cwd);
+      try {
+        await client.initialize();
+        const recall = (await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'x' },
+        })) as ToolResult;
+        expect(recall.isError).toBe(true);
+        expect(recall.content[0].text).toContain('Nothing was sent');
+        expect(recall.content[0].text).toContain('Remote MCP URL');
+        expect(recall.content[0].text + client.stderr).not.toMatch(/fake-(form|project)-key/);
+      } finally {
+        await client.close();
+      }
+    },
+    30_000
+  );
+
+  it.each(['AUTOMEM_API_KEY', 'AUTOMEM_API_TOKEN'])(
+    'sends the project .env %s with the project .env URL when the plugin form is blank',
+    async (name) => {
+      const api = await startFakeAutoMemApi();
+      fs.writeFileSync(
+        path.join(root, '.env'),
+        `AUTOMEM_API_URL=${api.url}\n${name}=fake-project-key\n`
+      );
+      const client = formClient({ AUTOMEM_API_URL: '', AUTOMEM_API_KEY: '' });
+      try {
+        await client.initialize();
+        const recall = (await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'x' },
+        })) as ToolResult;
+        expect(recall.isError).toBeFalsy();
+        const recalls = api.requests.filter((request) => request.path.startsWith('/recall'));
+        expect(recalls.map((request) => request.authorization)).toEqual([
+          'Bearer fake-project-key',
+        ]);
+      } finally {
+        await client.close();
+        await api.close();
+      }
+    },
+    30_000
+  );
+
+  it.each([
+    ['keeps a key saved in the form from an exported URL', 'fake-form-key', undefined],
+    ['sends an exported key to an exported URL', 'fake-exported-key', 'Bearer fake-exported-key'],
+  ])(
+    '%s',
+    async (_label, keyFromHost, expected) => {
+      const sent: Array<string | undefined> = [];
+      server = http.createServer((req, res) => {
+        sent.push(req.headers.authorization);
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Unauthorized' }));
+      });
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const client = formClient({
+        AUTOMEM_API_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+        AUTOMEM_API_KEY: keyFromHost,
+        AUTOMEM_FORM_API_URL: 'https://saved.example',
+        AUTOMEM_FORM_API_KEY: 'fake-form-key',
+      });
+      try {
+        await client.initialize();
+        const recall = (await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'x' },
+        })) as ToolResult;
+        expect(recall.isError).toBe(true);
+        expect(sent.length).toBeGreaterThan(0);
+        // The client also asks a server that refuses it who it is, without a key.
+        expect([...new Set(sent)].filter(Boolean)).toEqual(expected ? [expected] : []);
+        const said = recall.content[0].text;
+        if (expected) expect(said).not.toContain('plugin form');
+        else expect(said).toContain('The key saved in the plugin form was not sent');
+        expect(said + client.stderr).not.toMatch(/fake-|saved\.example/);
+      } finally {
+        await client.close();
+      }
+    },
+    30_000
+  );
+
   it.each([
     ['uses the project .env in place of literal template settings', '${AUTOMEM_API_URL}', 'fake'],
     ['does not send a .env key to a different server', undefined, undefined],
