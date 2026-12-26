@@ -22,6 +22,8 @@ import { AUTOMEM_NPX_COMMAND } from './cli/templates.js';
 import { AutoMemClient } from './automem-client.js';
 import { parseWatchdogIntervalMs, startParentWatchdog } from './lifecycle.js';
 import {
+  describeUnexpandedSettings,
+  fillUnexpandedSettings,
   isLegacyEndpointShadowedByPlugin,
   isPluginApiKeyWithheld,
   readAutoMemConnectionFile,
@@ -94,7 +96,13 @@ if (isServerMode) {
   console.warn = logToStderr;
 }
 
-config({ quiet: shouldSilenceDotenv });
+// Copied before dotenv adds the project .env, to tell the two apart afterwards.
+const hostEnv = { ...process.env };
+const projectEnvNotes = fillUnexpandedSettings(
+  process.env,
+  config({ quiet: shouldSilenceDotenv }).parsed,
+  hostEnv
+);
 
 // Optional: allow upstream supervisors (AutoHub, etc.) to set a stable process title for safe cleanup.
 // This prevents "kill by package name" from taking down other running MCP clients (Codex/Cursor/etc.).
@@ -418,6 +426,7 @@ if (command === 'recall') {
   const client = new AutoMemClient({
     endpoint: AUTOMEM_API_URL,
     apiKey: AUTOMEM_API_KEY,
+    settingNotes: { ...describeUnexpandedSettings(), ...projectEnvNotes },
   });
 
   // Parse CLI args
@@ -481,7 +490,11 @@ if (!localConnection && isLegacyEndpointShadowedByPlugin()) {
   );
 }
 
-if (automemApiUrlSource === 'default') {
+// A connection file does not depend on what the host passed.
+const settingNotes = localConnection ? {} : { ...describeUnexpandedSettings(), ...projectEnvNotes };
+if (settingNotes.endpoint) {
+  console.warn(`⚠️  ${settingNotes.endpoint}`);
+} else if (automemApiUrlSource === 'default') {
   if (isInteractiveTerminal()) {
     console.warn(
       `⚠️  AUTOMEM_API_URL not set. Run \`${AUTOMEM_NPX_COMMAND} install\` or export the environment variable before connecting.`
@@ -496,6 +509,7 @@ if (automemApiUrlSource === 'default') {
 const clientConfig: AutoMemConfig = {
   endpoint: AUTOMEM_API_URL,
   apiKey: AUTOMEM_API_KEY,
+  settingNotes,
 };
 
 const client = new AutoMemClient(clientConfig);

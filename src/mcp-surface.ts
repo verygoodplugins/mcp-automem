@@ -854,6 +854,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
           type: 'string',
           description: 'Set when status is error',
         },
+        warning: { type: 'string' },
       },
       required: ['status', 'backend'],
     },
@@ -1135,13 +1136,16 @@ export function createAutoMemMcpServer({
             statsText += `\nTimestamp: ${health.statistics.timestamp}`;
           }
 
-          const errorText = health.error ? `\nError: ${health.error}` : '';
+          const errorText =
+            (health.error ? `\nError: ${health.error}` : '') +
+            (health.warning ? `\nWarning: ${health.warning}` : '');
 
           const output = {
             status: health.status,
             backend: health.backend,
             statistics: health.statistics,
             error: health.error,
+            ...(health.warning ? { warning: health.warning } : {}),
           };
 
           return {
