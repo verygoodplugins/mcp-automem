@@ -4,11 +4,13 @@ import path from 'path';
 import { execFileSync, execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { AutoMemClient } from '../automem-client.js';
+import { toBaseUrl } from '../endpoint-classifier.js';
 import { buildDefaultProjectTags } from '../memory-policy/shared.js';
 import { buildStartupProfileFromResults } from '../openclaw-startup-profile.js';
 import {
   assertEndpointFlag,
   AUTOMEM_API_KEY_NAMES,
+  AUTOMEM_ENDPOINT_NAMES,
   describeMarkedBlockDefect,
   readApiKeyFrom,
   readEndpointFrom,
@@ -107,12 +109,14 @@ function fail(message: string): never {
 }
 
 /**
- * Strip JSON5-style comments without corrupting URLs or strings containing `//`.
- * Handles single-line, block, and trailing commas.
+ * Strip JSON5-style comments and trailing commas, and leave every string as it is, also one
+ * with a URL or a comma before a bracket in it.
  */
 function stripJsonComments(raw: string): string {
   let result = '';
   let inString = false;
+  /** Where the last comma is in the result, while only space has followed it. */
+  let comma = -1;
   let i = 0;
 
   while (i < raw.length) {
@@ -135,6 +139,7 @@ function stripJsonComments(raw: string): string {
 
     if (ch === '"') {
       inString = true;
+      comma = -1;
       result += ch;
       i += 1;
       continue;
@@ -156,11 +161,28 @@ function stripJsonComments(raw: string): string {
       continue;
     }
 
+    if (ch === ',') {
+      comma = result.length;
+    } else if (/\S/.test(ch)) {
+      if (comma !== -1 && /[}\]]/.test(ch)) {
+        result = result.slice(0, comma) + result.slice(comma + 1);
+      }
+      comma = -1;
+    }
     result += ch;
     i += 1;
   }
 
-  return result.replace(/,\s*([}\]])/g, '$1');
+  return result;
+}
+
+/** Parse JSON, also with comments and trailing commas. */
+function parseJsonWithComments(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return JSON.parse(stripJsonComments(raw));
+  }
 }
 
 /** A setup reads its files more than once, and says only once that one is not usable. */
@@ -173,8 +195,7 @@ function readJsonFile(filePath: string): JsonObject {
 
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
-    const stripped = stripJsonComments(raw);
-    const parsed = JSON.parse(stripped) as unknown;
+    const parsed = parseJsonWithComments(raw);
     return isRecord(parsed) ? (parsed as JsonObject) : {};
   } catch (error) {
     if (!unreadable.has(filePath)) {
@@ -202,11 +223,10 @@ function readJsonFileToWrite(filePath: string): JsonObject {
   } catch (error) {
     throw new UnreadableConfigError(filePath, jsonFileProblem(error));
   }
-  const text = stripJsonComments(raw);
-  if (!text.trim()) return {};
+  if (!stripJsonComments(raw).trim()) return {};
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseJsonWithComments(raw);
   } catch {
     // Without the parser's text, which can repeat a line with a key.
     throw new UnreadableConfigError(
@@ -372,6 +392,13 @@ export function redactSensitiveValue(value: unknown): unknown {
   return '<redacted>';
 }
 
+/** The API URL for a line of output. One with a sign-in or a query can hold a secret. */
+const printableEndpoint = (endpoint: string): string =>
+  /[@?#]/.test(endpoint) ? toBaseUrl(endpoint) : endpoint;
+
+/** The keys that hold the API URL in the entries of OpenClaw. */
+const ENDPOINT_KEYS: readonly string[] = ['endpoint', ...AUTOMEM_ENDPOINT_NAMES];
+
 export function redactConfigForOutput(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => redactConfigForOutput(entry));
@@ -385,6 +412,10 @@ export function redactConfigForOutput(value: unknown): unknown {
   for (const [key, entry] of Object.entries(value)) {
     if (SENSITIVE_KEY_PATTERN.test(key)) {
       result[key] = redactSensitiveValue(entry);
+      continue;
+    }
+    if (ENDPOINT_KEYS.includes(key) && typeof entry === 'string') {
+      result[key] = printableEndpoint(entry);
       continue;
     }
     result[key] = redactConfigForOutput(entry);
@@ -1304,7 +1335,7 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
   if (cliOptions.mode !== 'plugin') {
     log(`Scope: ${cliOptions.scope}`, cliOptions.quiet);
   }
-  log(`Endpoint: ${endpoint}`, cliOptions.quiet);
+  log(`Endpoint: ${printableEndpoint(endpoint)}`, cliOptions.quiet);
   log(
     `Default store tags: ${defaultTags.length > 0 ? defaultTags.join(', ') : '(none - semantic recall only)'}`,
     cliOptions.quiet
@@ -1465,7 +1496,7 @@ function configFilesOf(options: OpenClawSetupOptions): string[] {
 function stepsByHand(options: OpenClawSetupOptions): string {
   const endpoint = resolveEndpoint(options);
   const params = {
-    endpoint,
+    endpoint: printableEndpoint(endpoint),
     apiKey: resolveApiKey(options, endpoint) && 'YOUR_KEY_HERE',
     defaultTags: buildDefaultTags(options.projectName ?? detectProjectName()),
   };
