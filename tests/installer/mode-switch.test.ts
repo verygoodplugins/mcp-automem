@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,8 +9,10 @@ import { applyCodexSetup, runCodexSetup } from '../../src/cli/codex.js';
 import type { Connection } from '../../src/cli/connection.js';
 import { applyCopilotSetup, runCopilotSetup } from '../../src/cli/copilot.js';
 import { applyCursorSetup, runCursorSetup } from '../../src/cli/cursor.js';
+import { installCursorPlugin } from '../../src/cli/cursor-plugin.js';
 import { applyGrokSetup, runGrokSetup } from '../../src/cli/grok.js';
 import { applyHermesSetup, runHermesSetup } from '../../src/cli/hermes.js';
+import { runMigration } from '../../src/cli/migrate.js';
 import { runUninstall } from '../../src/cli/uninstall.js';
 import {
   backupsContaining,
@@ -67,6 +70,33 @@ function renameEntry(host: HostRow, to: string): void {
       .replace(`  ${host.serverName}:`, `  ${to}:`)
   );
   expect(Object.keys(host.entries()).sort()).toEqual([to, 'other'].sort());
+}
+/** Run the command that a message ends with, through a shell as a user would. */
+async function paste(message: string): Promise<void> {
+  const command = message.trim().split('\n').at(-1)?.split(' run: ')[1] ?? '';
+  const bin = path.join(root, 'bin');
+  write(path.join(bin, 'npx'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\n');
+  fs.chmodSync(path.join(bin, 'npx'), 0o755);
+  const words = execFileSync('/bin/sh', ['-c', command], {
+    env: { PATH: bin },
+    cwd: project,
+    encoding: 'utf8',
+  });
+  const [name, host, ...args] = words.trimEnd().split('\n');
+  expect(name).toBe('@verygoodplugins/mcp-automem@latest');
+  const run = {
+    codex: runCodexSetup,
+    grok: runGrokSetup,
+    hermes: runHermesSetup,
+    cursor: runCursorSetup,
+    copilot: runCopilotSetup,
+  }[host];
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(project);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.stubEnv('AUTOMEM_API_KEY', 'fake-new-key');
+  vi.stubEnv('AUTOMEM_API_URL', '');
+  await run?.(args.map((it) => (it === 'YOUR_API_URL' ? 'https://api.example' : it)));
+  cwd.mockRestore();
 }
 /** Replace every MCP server in the host's config. */
 function writeServers(host: HostRow, servers: Record<string, unknown>): void {
@@ -593,6 +623,513 @@ describe.each<[string, () => HostRow, object]>([
   });
 });
 
+describe.each(ROWS.filter(([name]) => name !== 'copilot'))(
+  'the %s command and a local server under another name',
+  (name, make) => {
+    let host: HostRow;
+    beforeEach(async () => {
+      host = make();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      host.seedForeign();
+      await host.apply(LOCAL);
+    });
+    /** The URL and key that the host ends with, wherever it keeps them. */
+    const saved = (leftAlone?: string) => {
+      const own = Object.entries(host.entries()).filter(
+        ([it]) => it !== 'other' && it !== leftAlone
+      );
+      expect(own).toHaveLength(1);
+      const { env } = own[0][1] as { env: Record<string, string> };
+      if (!env.AUTOMEM_CONNECTION_FILE) return [env.AUTOMEM_API_URL, env.AUTOMEM_API_KEY];
+      const file = JSON.parse(fs.readFileSync(env.AUTOMEM_CONNECTION_FILE, 'utf8'));
+      return [file.endpoint, file.apiKey];
+    };
+
+    /** Two entries of the installer with different values. */
+    const twoServers = () => {
+      const own = host.entries()[host.serverName] as { env: Record<string, string> };
+      const two = { AUTOMEM_API_URL: 'https://two.example', AUTOMEM_API_KEY: 'fake-second-key' };
+      const [one, second] = [
+        ['https://api.example', 'fake-rest-key'],
+        ['https://two.example', 'fake-second-key'],
+      ];
+      // Codex keeps the connection of its own entry in a file, so there the other one differs.
+      if (name === 'codex') {
+        const first = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'], env: two };
+        return { first, mine: own, values: { first: second, mine: one } };
+      }
+      const mine = { ...own, env: { ...own.env, ...two } };
+      return { first: own, mine, values: { first: one, mine: second } };
+    };
+
+    it('keeps its API URL and key', async () => {
+      renameEntry(host, 'mine');
+      await host.command?.();
+      expect(saved()).toEqual(['https://api.example', 'fake-rest-key']);
+    });
+
+    it('sends its key to no other server', async () => {
+      renameEntry(host, 'mine');
+      await host.command?.('--endpoint', 'https://two.example');
+      expect(saved()).toEqual(['https://two.example', '']);
+      expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+    });
+
+    it.each([
+      ['ours', 'off', 'on'],
+      ['the other', 'on', 'off'],
+      ['both', 'off', 'off'],
+    ])('is not stopped by a second one that is off: %s', async (_which, ours, theirs) => {
+      if (name === 'cursor files') return; // Cursor has no such key.
+      const { first, mine, values } = twoServers();
+      const off = { enabled: false };
+      const other = { command: 'other' };
+      const forms: Array<() => void> = [
+        () =>
+          writeServers(host, {
+            other,
+            [host.serverName]: ours === 'off' ? { ...first, ...off } : first,
+            mine: theirs === 'off' ? { ...mine, ...off } : mine,
+          }),
+      ];
+      if (name === 'grok') {
+        const names = [ours === 'off' && host.serverName, theirs === 'off' && 'mine'].filter(
+          Boolean
+        );
+        forms.push(() => {
+          writeServers(host, { other, [host.serverName]: first, mine });
+          const config = path.join(host.home, 'config.toml');
+          const text = fs.readFileSync(config, 'utf8');
+          write(config, `disabled_mcp_servers = ${JSON.stringify(names)}\n${text}`);
+        });
+      }
+      for (const form of forms) {
+        form();
+        await host.command?.();
+        // The one that was in use, or else the one under our name. What is off may stay,
+        // because it loads nothing.
+        expect(saved(theirs === 'off' ? 'mine' : undefined)).toEqual(
+          theirs === 'on' ? values.mine : values.first
+        );
+      }
+    });
+
+    it('stops when two disagree and the run does not say which', async () => {
+      const { first, mine } = twoServers();
+      writeServers(host, { other: { command: 'other' }, [host.serverName]: first, mine });
+      const before = snapshot(root);
+      for (const flags of [['--dry-run'], []]) {
+        const error = await host.command?.(...flags).catch((it: Error) => it.message);
+        expect(error).toMatch(/have different API URLs or keys/);
+        expect(error).not.toMatch(/fake-|two\.example/);
+      }
+      expect(snapshot(root)).toEqual(before);
+      await host.command?.('--endpoint', 'https://two.example');
+      expect(saved()).toEqual(['https://two.example', 'fake-second-key']);
+      expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+    });
+  }
+);
+
+// Two entries for AutoMem give a host every memory tool twice.
+describe.each(ROWS.filter(([name]) => /codex|grok|hermes/.test(name)))(
+  '%s uninstall with the local server under another name',
+  (name, make) => {
+    let host: HostRow;
+    let printed: string[];
+    const uninstall = (isQuiet: boolean) =>
+      runUninstall({
+        platform: name as 'codex' | 'grok' | 'hermes',
+        projectDir: name === 'codex' ? project : host.home,
+        yes: true,
+        quiet: isQuiet,
+      });
+    beforeEach(async () => {
+      host = make();
+      host.seedForeign();
+      await host.apply(LOCAL);
+      renameEntry(host, 'mine');
+      printed = [];
+      const keep = (...args: unknown[]) => void printed.push(args.join(' '));
+      for (const method of ['log', 'warn', 'error'] as const)
+        vi.spyOn(console, method).mockImplementation(keep);
+    });
+
+    it('removes it with its key', async () => {
+      await uninstall(false);
+      expect(host.entries()).toEqual({ other: { command: 'other' } });
+      expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+      expect(printed.filter((line) => line.startsWith('Warning'))).toEqual([]);
+      expect(printed.join()).toContain('Uninstall complete');
+    });
+
+    it.each([true, false])(
+      'leaves one that the user changed, and says so: quiet %s',
+      async (is) => {
+        const mine = { ...(host.entries().mine as object), args: ['-y', '/fake/mcp-automem'] };
+        writeServers(host, { other: { command: 'other' }, mine });
+        await uninstall(is);
+        expect(host.entries()).toEqual({ other: { command: 'other' }, mine });
+        const warnings = printed.filter((line) => line.startsWith('Warning'));
+        expect(warnings).toEqual([expect.stringMatching(/"mine" was left in .*working API key/)]);
+        expect(printed.join('\n')).not.toMatch(
+          /configuration removed|Uninstall complete|fake-rest/
+        );
+      }
+    );
+  }
+);
+
+describe.each(ROWS)('%s ends with one server', (_n, make) => {
+  let host: HostRow;
+  let configFile: string;
+  beforeEach(async () => {
+    host = make();
+    host.seedForeign();
+    configFile = path.join(
+      host.home,
+      fs
+        .readdirSync(host.home)
+        .find((file) => /^(config\.|mcp(-config)?\.json$)/.test(file)) as string
+    );
+  });
+  const rename = () => renameEntry(host, 'mine');
+
+  it.each([
+    ['OAuth', OAUTH],
+    ['header', HEADER],
+  ])('%s removes a renamed local entry of the installer', async (_mode, connection) => {
+    await host.apply(LOCAL);
+    rename();
+    const before = snapshot(root);
+    await host.apply(connection, true);
+    expect(snapshot(root)).toEqual(before);
+    await host.apply(connection);
+    expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+    expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+    expect(backupsContaining(root, 'fake-rest-key').filter((it) => !isOwnerOnly(it))).toEqual([]);
+  });
+
+  it.each([URL, `${URL}/`, `${URL}/sse`])(
+    'stops for %s under another name, and writes nothing',
+    async (url) => {
+      host.seedForeign(url, 'mine');
+      for (const dryRun of [true, false]) {
+        const before = snapshot(root);
+        await expect((async () => host.apply(OAUTH, dryRun))()).rejects.toThrow(
+          /^Refusing to add a second AutoMem server: .* already has one, "mine"/
+        );
+        expect(snapshot(root)).toEqual(before);
+      }
+    }
+  );
+
+  it('stops for a local entry that the user changed', async () => {
+    await host.apply(LOCAL);
+    rename();
+    write(configFile, fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0'));
+    const before = snapshot(root);
+    await expect((async () => host.apply(HEADER))()).rejects.toThrow(/"mine"/);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it('a server that is switched off is left alone and stops nothing', async () => {
+    await host.apply(LOCAL);
+    rename();
+    // Pinned, so that it is the user's own.
+    const pinned = fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0');
+    if (configFile.endsWith('.json')) return; // Cursor and Copilot have no such key.
+    const forms = configFile.endsWith('.toml')
+      ? [pinned.replace('enabled = true', 'enabled = false')]
+      : ['false', 'off'].map((no) => pinned.replace('  mine:\n', `  mine:\n    enabled: ${no}\n`));
+    if (host.home.endsWith('.grok')) forms.push(`disabled_mcp_servers = ["mine"]\n${pinned}`);
+    for (const form of forms) {
+      expect(form).not.toBe(pinned);
+      for (const connection of [HEADER, LOCAL]) {
+        fs.rmSync(path.join(host.home, 'automem'), { recursive: true, force: true });
+        write(configFile, form);
+        const { mine } = host.entries();
+        await host.apply(connection);
+        expect(Object.keys(host.entries()).sort()).toEqual(
+          [host.serverName, 'mine', 'other'].sort()
+        );
+        expect(host.entries().mine).toEqual(mine);
+      }
+    }
+  });
+
+  it('a key that the host does not read switches nothing off', async () => {
+    const mine = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem@0.19.0'] };
+    const keys = [
+      { disabled: true },
+      ...(configFile.endsWith('.json') ? [{ enabled: false }] : []),
+    ];
+    for (const key of keys) {
+      writeServers(host, { other: { command: 'other' }, mine: { ...mine, ...key } });
+      const before = snapshot(root);
+      await expect((async () => host.apply(HEADER))()).rejects.toThrow(/^Refusing to add a second/);
+      expect(snapshot(root)).toEqual(before);
+    }
+  });
+
+  it('a local setup leaves one server too', async () => {
+    await host.apply(LOCAL);
+    rename();
+    await host.apply(LOCAL);
+    // Cursor updates the one registration it finds, under the name it has.
+    const kept = host.home.endsWith('.cursor') ? 'mine' : host.serverName;
+    expect(Object.keys(host.entries()).sort()).toEqual([kept, 'other'].sort());
+
+    if (kept === 'mine') return;
+    rename();
+    write(configFile, fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0'));
+    const before = snapshot(root);
+    await expect((async () => host.apply(LOCAL))()).rejects.toThrow(/"mine"/);
+    expect(snapshot(root)).toEqual(before);
+  });
+});
+
+/**
+ * Run `work` again and again, each time with a later file operation that fails, until none
+ * is left. After every failure it is run once more without one. A full disk fails every
+ * operation from there on, so what the installer does to put things back fails too.
+ */
+async function failEachStep(
+  prepare: () => Promise<unknown>,
+  work: () => Promise<unknown>,
+  diskFull: boolean
+) {
+  const names = ['writeFileSync', 'openSync', 'copyFileSync', 'renameSync', 'unlinkSync'] as const;
+  for (let failing = 1; ; failing += 1) {
+    await prepare();
+    let step = 0;
+    const spies = names.map((method) => {
+      const real = fs[method] as (...args: unknown[]) => unknown;
+      return vi.spyOn(fs, method).mockImplementation(((...args: unknown[]) => {
+        step += 1;
+        if (step === failing || (diskFull && step > failing))
+          throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+        return real(...args);
+      }) as never);
+    });
+    await work().catch(() => undefined);
+    for (const spy of spies) spy.mockRestore();
+    if (step < failing) return failing;
+    // Backups are named by the millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await work();
+  }
+}
+
+describe.each(ROWS)('%s, run again after a failure', (_n, make) => {
+  let host: HostRow;
+  beforeEach(() => {
+    host = make();
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation(() => {});
+    }
+  });
+  const connected = async () => {
+    fs.rmSync(host.home, { recursive: true, force: true });
+    host.seedForeign();
+    await host.apply(HEADER);
+  };
+
+  it.each([false, true])('finishes the uninstall (disk full: %s)', async (diskFull) => {
+    const uninstall = async () => {
+      await host.uninstall();
+      if (vi.isMockFunction(fs.writeFileSync)) return;
+      expect(liveFilesContaining(root, 'fake-bridge-token')).toEqual([]);
+      expect(Object.keys(host.entries())).toEqual(['other']);
+      expect(fs.existsSync(path.join(host.home, 'automem'))).toBe(false);
+    };
+    expect(await failEachStep(connected, uninstall, diskFull)).toBeGreaterThan(3);
+  });
+
+  it.each([
+    ['OAuth', false, OAUTH],
+    ['OAuth', true, OAUTH],
+    ['local', false, LOCAL],
+    ['local', true, LOCAL],
+  ])('finishes the move to %s (disk full: %s)', async (_mode, diskFull, connection) => {
+    const move = async () => {
+      await host.apply(connection);
+      if (vi.isMockFunction(fs.writeFileSync)) return;
+      expect(liveFilesContaining(root, 'fake-bridge-token')).toEqual([]);
+      expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+    };
+    expect(await failEachStep(connected, move, diskFull)).toBeGreaterThan(3);
+  });
+});
+
+describe.each(ROWS)('the %s command with an --endpoint that is no URL', (_name, make) => {
+  it.each(['YOUR_API_URL', 'ftp://api.example', 'localhost:8001'])(
+    'refuses %s and keeps the bridge entry',
+    async (value) => {
+      const host = make();
+      host.seedForeign();
+      await host.apply(HEADER);
+      const before = snapshot(root);
+      for (const more of [['--dry-run'], []]) {
+        const run = host.command?.('--endpoint', value, ...more);
+        if (!run) return;
+        await expect(run).rejects.toThrow(/valid http|HTTP or HTTPS URL/);
+        await expect(run).rejects.not.toThrow(value);
+      }
+      expect(snapshot(root)).toEqual(before);
+    }
+  );
+});
+
+describe.each(ROWS)('the %s command without a server', (_name, make) => {
+  let host: HostRow;
+  let printed: () => string;
+  const command = (...args: string[]) => host.command?.(...args);
+  beforeEach(() => {
+    host = make();
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    printed = () => spy.mock.calls.flat().join('\n');
+  });
+
+  it('leaves a remote server that the user wrote, and installs the rules', async () => {
+    host.seedForeign('https://mine.example/mcp');
+    const before = host.entries();
+    await command('--dry-run');
+    expect(fs.existsSync(host.rules as string)).toBe(false);
+    await command();
+    expect(host.entries()).toEqual(before);
+    expect(fs.existsSync(host.rules as string)).toBe(true);
+    expect(printed()).toContain(`Left the remote MCP server "${host.serverName}" in`);
+    // A server in the command is a request to replace it, which is refused.
+    await expect(command('--endpoint', 'https://api.example')).rejects.toThrow(
+      'Refusing to overwrite'
+    );
+    expect(host.entries()).toEqual(before);
+  });
+
+  it.each([HEADER, OAUTH])('keeps the bridge connection of the installer: %j', async (to) => {
+    host.seedForeign();
+    await host.apply(LOCAL);
+    await host.apply(to);
+    const before = snapshot(root);
+    fs.rmSync(host.rules as string);
+    await command('--dry-run');
+    expect(fs.existsSync(host.rules as string)).toBe(false);
+    await command();
+    expect(snapshot(root)).toEqual(before);
+    // Also with a server in the environment, which the user did not name for this run.
+    vi.stubEnv('AUTOMEM_API_URL', 'https://env.example');
+    await command();
+    expect(snapshot(root)).toEqual(before);
+
+    const lines = printed().split('\n');
+    expect(new Set(lines).size).toBe(1);
+    expect(lines[0]).toContain(`Kept the MCP bridge connection "${host.serverName}" in`);
+    expect(lines[0]).toContain(
+      'set AUTOMEM_API_KEY to the API key of your AutoMem server and run: '
+    );
+    expect(lines[0]).not.toContain('fake-');
+
+    // The command that it prints does what it says.
+    await paste(printed());
+    expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+    expect(host.entries()[host.serverName]).toHaveProperty('command', 'npx');
+    expect(liveFilesContaining(root, 'https://api.example')).not.toEqual([]);
+    expect(liveFilesContaining(root, 'fake-new-key')).not.toEqual([]);
+    expect(liveFilesContaining(root, 'fake-bridge-token')).toEqual([]);
+    expect(fs.existsSync(path.join(host.home, 'automem', 'mcp-entry.json'))).toBe(false);
+  });
+
+  it('prints a command for the folder in use', async () => {
+    host.seedForeign();
+    await host.apply(OAUTH);
+    const folder = path.join(root, "it's a folder");
+    if (host.home.endsWith('.cursor')) {
+      // Cursor has one server file. There the option is for the rules.
+      await command('--dir', folder);
+      fs.rmSync(folder, { recursive: true });
+      await paste(printed());
+      expect(fs.readdirSync(folder)).toEqual(['automem.mdc']);
+      return;
+    }
+    fs.renameSync(host.home, folder);
+    await command('--dir', folder);
+    await paste(printed());
+    expect(fs.existsSync(host.home)).toBe(false);
+    fs.renameSync(folder, host.home);
+    expect(host.entries()[host.serverName]).toHaveProperty('command', 'npx');
+  });
+
+  it('does not deny an entry that it wrote and the user changed since', async () => {
+    host.seedForeign();
+    await host.apply(OAUTH);
+    writeServers(host, {
+      ...host.entries(),
+      [host.serverName]: { url: 'https://changed.example/mcp' },
+    });
+    const before = host.entries();
+    await command();
+    expect(host.entries()).toEqual(before);
+    expect(printed()).toContain('wrote an entry with that name, but it was changed since');
+    expect(printed()).not.toContain('did not write');
+  });
+
+  it('keeps the bridge connection under a name that the user gave it', async () => {
+    host.seedForeign();
+    await host.apply(OAUTH);
+    renameEntry(host, 'mine');
+    const before = host.entries();
+    await command();
+    expect(host.entries()).toEqual(before);
+    expect(printed()).toContain('Kept the MCP bridge connection "mine"');
+    expect(printed()).toContain('To use a local server instead, remove that entry, set ');
+    // Nothing proves that the entry with this name is the installer's, so setting up a
+    // local server stops instead of removing it or adding a second one.
+    const files = snapshot(root);
+    await expect((async () => host.apply(LOCAL))()).rejects.toThrow(
+      /^Refusing to add a second AutoMem server: .* already has one, "mine"/
+    );
+    expect(snapshot(root)).toEqual(files);
+  });
+
+  it('does not guess an address when the user deleted the bridge entry', async () => {
+    host.seedForeign();
+    await host.apply(OAUTH);
+    host.seedForeign();
+    const before = snapshot(root);
+    await expect(command()).rejects.toThrow('Set AUTOMEM_API_URL and AUTOMEM_API_KEY');
+    expect(snapshot(root)).toEqual(before);
+    vi.stubEnv('AUTOMEM_API_URL', 'https://env.example');
+    await command();
+    expect(host.entries()[host.serverName]).toHaveProperty('command', 'npx');
+  });
+
+  it('switches to the local server that the command names', async () => {
+    host.seedForeign();
+    await host.apply(HEADER);
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    await command('--endpoint', 'https://api.example');
+    expect(host.entries()[host.serverName]).toHaveProperty('command', 'npx');
+    expect(liveFilesContaining(root, 'fake-bridge-token')).toEqual([]);
+    const backups = backupsContaining(root, 'fake-bridge-token');
+    if (backups.length === 0) expect(printed()).toBe('');
+    else expect(printed()).toMatch(/^Backups that may still hold the old key or token: .*\.$/);
+    for (const backup of backups) expect(printed()).toContain(backup);
+    expect(printed()).not.toContain('fake-');
+  });
+});
+
+it('the cursor command adds no server beside the installed plugin', async () => {
+  const host = cursorRow();
+  installCursorPlugin({ homeDir: root, connection: OAUTH, quiet });
+  const before = snapshot(root);
+  const refusal = 'Refusing to add a second AutoMem server';
+  await expect(host.command?.()).rejects.toThrow(refusal);
+  const migration = { from: 'none', to: 'cursor', projectDir: project, quiet } as const;
+  await expect(runMigration(migration)).rejects.toThrow(refusal);
+  expect(snapshot(root)).toEqual(before);
+});
+
 it.each([
   // By its private file, and by the name that an early Hermes setup used.
   ['codex', codexRow, HEADER, 'mine'],
@@ -611,3 +1148,37 @@ it.each([
     expect(host.entries()[host.serverName]).toHaveProperty('my_timeout', 5);
   }
 );
+
+it.each([
+  ['codex', codexRow],
+  ['grok', grokRow],
+  ['hermes', hermesRow],
+] as const)(
+  '%s prints the same rules file in the command for a local server',
+  async (name, make) => {
+    const host = make();
+    host.seedForeign();
+    await host.apply(OAUTH);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const rules = path.join(root, 'RULES.md');
+    await host.command?.('--rules', rules);
+    expect(error.mock.calls.join()).toContain(`${name} --rules ${rules}`);
+  }
+);
+
+it.each([
+  ['codex', codexRow],
+  ['grok', grokRow],
+] as const)('%s can replace a renamed entry with its own token file', async (_name, make) => {
+  const host = make();
+  host.seedForeign();
+  await host.apply(HEADER);
+  renameEntry(host, 'mine');
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await host.command?.();
+  const said = error.mock.calls.flat().join('\n');
+  expect(said).toContain('Kept the MCP bridge connection "mine"');
+  expect(said).not.toContain('remove that entry');
+  await paste(said);
+  expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+});
