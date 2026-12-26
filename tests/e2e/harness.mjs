@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
+import { childEnv } from './child-env.mjs';
 import { keyFingerprint } from './key-fingerprint.mjs';
 import { createMock } from './mock-automem.mjs';
 
@@ -112,8 +113,12 @@ async function claudePluginFallbackCommonAsserts(ctx) {
 // (tests/e2e/fake-claude.mjs): it prints the output shapes real Claude Code
 // prints, logs argv to $HOME/.e2e-claude-calls.log, and records a saved key
 // only as a fingerprint in $HOME/.e2e-claude-state.json. FAKE_CLAUDE_MODE picks
-// the behavior; it reaches the fake through the installer's inherited env.
-const FAKE_CLAUDE_STUB = `#!/bin/sh\nexec "${process.execPath}" "${path.join(HERE, 'fake-claude.mjs')}" "$@"\n`;
+// the behavior. It is written into the stub, because the installer passes a host CLI
+// only the variables that the real one needs. The seed 'earlier-install' starts the fake
+// as if an earlier install had added the marketplace, installed the plugin and saved a
+// (different) API key.
+const fakeClaudeStub = (mode, seed = '') =>
+  `#!/bin/sh\nexport FAKE_CLAUDE_MODE=${mode} FAKE_CLAUDE_SEED=${seed}\nexec "${process.execPath}" "${path.join(HERE, 'fake-claude.mjs')}" "$@"\n`;
 
 // Fixed follow-up hints from src/cli/install.ts (the closing summary prints them).
 const HINT_KEY_NOT_SAVED =
@@ -127,9 +132,7 @@ const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The summary card may wrap a long hint and draws a border: compare words only.
 const flat = (text) => text.replace(/[│┃║]/g, ' ').replace(/\s+/g, ' ').trim();
 
-// `seed: 'earlier-install'` starts the fake as if an earlier install had added
-// the marketplace, installed the plugin and saved a (different) API key.
-function claudePluginAutoinstallSteps(ctx, mode, { seed, withKey = true } = {}) {
+function claudePluginAutoinstallSteps(ctx, { withKey = true } = {}) {
   return [
     {
       kind: 'direct',
@@ -144,7 +147,6 @@ function claudePluginAutoinstallSteps(ctx, mode, { seed, withKey = true } = {}) 
         '--clients',
         'claude-code',
       ],
-      env: { FAKE_CLAUDE_MODE: mode, ...(seed ? { FAKE_CLAUDE_SEED: seed } : {}) },
     },
   ];
 }
@@ -186,15 +188,17 @@ async function claudePluginAutoinstallCommonAsserts(ctx) {
 }
 
 function baseEnv(home) {
-  // Curated env: do NOT inherit ambient CI/CODEX/CLAUDE_CODE — those flip the
-  // installer's headless detection and would make scenarios non-deterministic.
-  return {
-    PATH: process.env.PATH,
+  return childEnv({
     HOME: home,
+    // An inherited CI flips the installer's headless detection, and would make the
+    // scenarios depend on where they run.
+    CI: undefined,
+    TERM: undefined,
+    FORCE_COLOR: undefined,
     NPM_CONFIG_CACHE: NPM_CACHE,
     NO_COLOR: '1',
     TMPDIR: process.env.TMPDIR || '/tmp',
-  };
+  });
 }
 
 // Stub-bin so claude-presence is deterministic regardless of the host: the
@@ -594,8 +598,8 @@ const SCENARIOS = [
     description:
       'Plugin mode with `claude` on PATH installs the plugin, saves the endpoint and key in Claude Code (key on stdin, never argv), confirms both reach the memory server, and exits 0.',
     mock: { mode: 'healthy', expectToken: TOKEN },
-    claudeStub: FAKE_CLAUDE_STUB,
-    steps: (ctx) => claudePluginAutoinstallSteps(ctx, 'happy'),
+    claudeStub: fakeClaudeStub('happy'),
+    steps: (ctx) => claudePluginAutoinstallSteps(ctx),
     assert: async (ctx) => {
       const r = await claudePluginAutoinstallCommonAsserts(ctx);
       const last = ctx.steps.at(-1);
@@ -650,8 +654,8 @@ const SCENARIOS = [
     description:
       'A Claude Code that rejects `configure --values-stdin`, over an earlier install that saved a different key: the read-back says a key is configured, yet the failed save means not-saved; the installer says so and exits non-zero.',
     mock: { mode: 'healthy', expectToken: TOKEN },
-    claudeStub: FAKE_CLAUDE_STUB,
-    steps: (ctx) => claudePluginAutoinstallSteps(ctx, 'old-cli', { seed: 'earlier-install' }),
+    claudeStub: fakeClaudeStub('old-cli', 'earlier-install'),
+    steps: (ctx) => claudePluginAutoinstallSteps(ctx),
     assert: async (ctx) => {
       const r = await claudePluginAutoinstallCommonAsserts(ctx);
       const last = ctx.steps.at(-1);
@@ -693,8 +697,8 @@ const SCENARIOS = [
     description:
       'An installed plugin that does not pass its options to the memory server, and refreshing the marketplace plus `claude plugin update` cannot fix it: the installer says the plugin cannot use the saved settings yet and exits non-zero.',
     mock: { mode: 'healthy', expectToken: TOKEN },
-    claudeStub: FAKE_CLAUDE_STUB,
-    steps: (ctx) => claudePluginAutoinstallSteps(ctx, 'unmapped'),
+    claudeStub: fakeClaudeStub('unmapped'),
+    steps: (ctx) => claudePluginAutoinstallSteps(ctx),
     assert: async (ctx) => {
       const r = await claudePluginAutoinstallCommonAsserts(ctx);
       const last = ctx.steps.at(-1);
@@ -727,8 +731,8 @@ const SCENARIOS = [
     description:
       'An installed plugin without the option mapping is updated once by the installer, which then confirms the mapping and exits 0.',
     mock: { mode: 'healthy', expectToken: TOKEN },
-    claudeStub: FAKE_CLAUDE_STUB,
-    steps: (ctx) => claudePluginAutoinstallSteps(ctx, 'update-fixes'),
+    claudeStub: fakeClaudeStub('update-fixes'),
+    steps: (ctx) => claudePluginAutoinstallSteps(ctx),
     assert: async (ctx) => {
       const r = await claudePluginAutoinstallCommonAsserts(ctx);
       const last = ctx.steps.at(-1);
@@ -757,9 +761,8 @@ const SCENARIOS = [
     description:
       'A keyless install over an earlier install that saved a key: the plugin is installed, the installer prints a note about the saved key (not a manual step) and exits 0.',
     mock: { mode: 'healthy' },
-    claudeStub: FAKE_CLAUDE_STUB,
-    steps: (ctx) =>
-      claudePluginAutoinstallSteps(ctx, 'happy', { seed: 'earlier-install', withKey: false }),
+    claudeStub: fakeClaudeStub('happy', 'earlier-install'),
+    steps: (ctx) => claudePluginAutoinstallSteps(ctx, { withKey: false }),
     assert: async (ctx) => {
       const r = await claudePluginAutoinstallCommonAsserts(ctx);
       const last = ctx.steps.at(-1);
