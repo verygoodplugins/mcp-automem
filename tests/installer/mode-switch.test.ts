@@ -2,9 +2,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseDotenv } from 'dotenv';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { runClaudeCodeSetup } from '../../src/cli/claude-code.js';
 import { applyCodexSetup, runCodexSetup } from '../../src/cli/codex.js';
 import type { Connection } from '../../src/cli/connection.js';
 import { applyCopilotSetup, runCopilotSetup } from '../../src/cli/copilot.js';
@@ -731,6 +733,186 @@ describe.each(ROWS.filter(([name]) => name !== 'copilot'))(
   }
 );
 
+it.each(['memory', 'mine'])(
+  'hermes in provider mode takes the place of a local server named %s',
+  async (name) => {
+    const host = hermesRow();
+    host.seedForeign();
+    await host.apply(LOCAL);
+    renameEntry(host, name);
+    const before = snapshot(root);
+    await host.command?.('--mode', 'provider', '--dry-run');
+    expect(snapshot(root)).toEqual(before);
+    await host.command?.('--mode', 'provider');
+    expect(host.entries()).toEqual({ other: { command: 'other' } });
+    const env = fs.readFileSync(path.join(host.home, '.env'), 'utf8');
+    expect(env).toContain('AUTOMEM_API_URL=https://api.example');
+    expect(env).toContain('AUTOMEM_API_KEY=fake-rest-key');
+  }
+);
+
+it.each(['provider', 'both'])('hermes --mode %s refuses such an --endpoint too', async (mode) => {
+  const host = hermesRow();
+  await host.apply(HEADER);
+  const before = snapshot(root);
+  const run = host.command?.('--mode', mode, '--endpoint', 'YOUR_API_URL');
+  await expect(run).rejects.toThrow('The AutoMem API URL is not a valid http:// or https:// URL.');
+  expect(snapshot(root)).toEqual(before);
+});
+
+it('hermes in provider mode leaves a local server that the user changed', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(LOCAL);
+  const mine = { ...(host.entries().automem as object), args: ['/fake/mcp-automem'] };
+  writeServers(host, { mine });
+  await host.command?.('--mode', 'provider', '--endpoint', 'https://two.example');
+  expect(host.entries()).toEqual({ mine });
+});
+
+it.each(['mcp', 'both', 'provider'])(
+  'hermes --mode %s says that it replaced another server, and where it is',
+  async (mode) => {
+    const host = hermesRow();
+    const theirs = { command: 'their-server', args: ['--fast'] };
+    const memory = { command: 'npx', args: ['-y', '@verygoodplugins/mcp-automem'], env: {} };
+    host.seedForeign();
+    writeServers(host, { other: { command: 'other' }, automem: theirs, memory });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const before = snapshot(root);
+    const run = (...flags: string[]) =>
+      host.command?.('--mode', mode, '--endpoint', 'https://api.example', ...flags);
+    await run('--dry-run');
+    expect(warn.mock.calls.join()).toMatch(/would (remove|replace) it, and keep the old entry/);
+    expect(snapshot(root)).toEqual(before);
+
+    warn.mockClear();
+    await run();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [, verb, backup] =
+      /This run (\w+) it\. The old entry is in the backup (.*)\.$/.exec(warn.mock.calls[0][0]) ??
+      [];
+    expect(verb).toBe(mode === 'provider' ? 'removed' : 'replaced');
+    expect(parseYaml(fs.readFileSync(backup, 'utf8')).mcp_servers.automem).toEqual(theirs);
+    expect(JSON.stringify(host.entries())).not.toContain('their-server');
+
+    warn.mockClear();
+    await run();
+    expect(warn).not.toHaveBeenCalled();
+  }
+);
+
+describe('hermes in mode both with a bridge', () => {
+  let host: HostRow;
+  let said: () => string;
+  beforeEach(async () => {
+    host = hermesRow();
+    host.seedForeign();
+    const calls = (['error', 'warn'] as const).map(
+      (it) => vi.spyOn(console, it).mockImplementation(() => {}).mock.calls
+    );
+    said = () => calls.flat(2).join('\n');
+    await applyHermesSetup({
+      connection: HEADER,
+      mode: 'both',
+      endpoint: 'https://api.example',
+      apiKey: 'fake-rest-key',
+      quiet,
+    });
+  });
+  const provider = () =>
+    parseYaml(fs.readFileSync(path.join(host.home, 'config.yaml'), 'utf8')).memory;
+
+  it('keeps the mode when no mode is given, and does not touch the saved API', async () => {
+    const before = snapshot(root);
+    vi.stubEnv('AUTOMEM_API_URL', 'https://env.example');
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-env-key');
+    await host.command?.('--dry-run');
+    await host.command?.();
+    expect(snapshot(root)).toEqual(before);
+
+    const plugin = path.join(host.home, 'plugins', 'automem', 'plugin.yaml');
+    const current = fs.readFileSync(plugin, 'utf8');
+    write(plugin, 'old');
+    await host.command?.();
+    expect(fs.readFileSync(plugin, 'utf8')).toBe(current);
+
+    await paste(said());
+    expect(host.entries()[host.serverName]).toHaveProperty('command', 'npx');
+    expect(provider()).toEqual({ provider: 'automem' });
+  });
+
+  it('needs no API to keep the mode, also when the saved one is gone', async () => {
+    write(path.join(host.home, '.env'), '');
+    await host.command?.();
+    expect(said()).toContain('Kept the MCP bridge connection "automem"');
+    expect(provider()).toEqual({ provider: 'automem' });
+  });
+
+  it('still changes to the mode that is given', async () => {
+    await host.command?.('--mode', 'mcp');
+    expect(host.entries()[host.serverName]).toHaveProperty('url', URL);
+    expect(provider()).toEqual({ provider: '' });
+    expect(liveFilesContaining(root, 'fake-rest-key')).toEqual([]);
+  });
+
+  it.each([[], ['--endpoint', 'https://api.example']])(
+    'says that --mode provider removes the bridge: %j',
+    async (...flags) => {
+      const line = 'the MCP bridge connection "automem" from';
+      await host.command?.('--mode', 'provider', '--dry-run', ...flags);
+      expect(said()).toContain(`Would remove ${line}`);
+      expect(host.entries()).toHaveProperty(host.serverName);
+      await host.command?.('--mode', 'provider', ...flags);
+      expect(said()).toContain(`Removed ${line}`);
+      expect(Object.keys(host.entries())).toEqual(['other']);
+      expect(provider()).toEqual({ provider: 'automem' });
+      const times = said().split(line).length;
+      await host.command?.('--mode', 'provider', ...flags);
+      expect(said().split(line)).toHaveLength(times);
+    }
+  );
+});
+
+it.each([undefined, 'OTHER_NAME=1\n'])(
+  'hermes in mode both keeps no copy of the token it has just written, with .env %j',
+  async (before) => {
+    const host = hermesRow();
+    host.seedForeign();
+    const env = path.join(host.home, '.env');
+    if (before) write(env, before);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await applyHermesSetup({
+      connection: HEADER,
+      mode: 'both',
+      endpoint: 'https://api.example',
+      apiKey: 'fake-rest-key',
+      quiet,
+    });
+    expect(fs.readFileSync(env, 'utf8')).toContain('AUTOMEM_MCP_TOKEN=fake-bridge-token');
+    expect(fs.readFileSync(env, 'utf8')).toContain('AUTOMEM_API_KEY=fake-rest-key');
+    for (const secret of ['fake-bridge-token', 'fake-rest-key'])
+      expect(backupsContaining(root, secret)).toEqual([]);
+    const backups = fs.readdirSync(host.home).filter((it) => it.startsWith('.env.'));
+    expect(backups.map((it) => fs.readFileSync(path.join(host.home, it), 'utf8'))).toEqual(
+      before ? [before] : []
+    );
+  }
+);
+
+it('hermes in provider mode leaves another entry for the bridge, and says so', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(OAUTH);
+  renameEntry(host, 'mine');
+  const before = host.entries();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await host.command?.('--mode', 'provider', '--endpoint', 'https://api.example');
+  expect(host.entries()).toEqual(before);
+  expect(warn.mock.calls.join()).toContain('the MCP server "mine" was left in');
+});
+
 // Two entries for AutoMem give a host every memory tool twice.
 describe.each(ROWS.filter(([name]) => /codex|grok|hermes/.test(name)))(
   '%s uninstall with the local server under another name',
@@ -1130,6 +1312,25 @@ it('the cursor command adds no server beside the installed plugin', async () => 
   expect(snapshot(root)).toEqual(before);
 });
 
+it('--clean-all names the backup of the Claude Desktop config', async () => {
+  const folder =
+    process.platform === 'darwin'
+      ? ['Library', 'Application Support', 'Claude']
+      : process.platform === 'win32'
+        ? ['AppData', 'Roaming', 'Claude']
+        : ['.config', 'Claude'];
+  const config = path.join(root, ...folder, 'claude_desktop_config.json');
+  const env = { AUTOMEM_API_URL: 'https://api.example', AUTOMEM_API_KEY: 'fake-rest-key' };
+  const args = ['-y', '@verygoodplugins/mcp-automem'];
+  write(config, JSON.stringify({ mcpServers: { memory: { command: 'npx', args, env } } }));
+  const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await runUninstall({ platform: 'codex', projectDir: project, yes: true, quiet, cleanAll: true });
+  const [backup] = backupsContaining(root, 'fake-rest-key');
+  expect(backup).toContain('claude_desktop_config.json.backup.');
+  expect(said.mock.calls.join()).toContain(backup);
+  said.mockRestore();
+});
+
 it.each([
   // By its private file, and by the name that an early Hermes setup used.
   ['codex', codexRow, HEADER, 'mine'],
@@ -1148,6 +1349,68 @@ it.each([
     expect(host.entries()[host.serverName]).toHaveProperty('my_timeout', 5);
   }
 );
+
+it('hermes gives AutoMem no setting of another server that had its name', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  writeServers(host, { automem: { command: 'other', my_timeout: 5 } });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await host.command?.('--endpoint', 'https://api.example');
+  expect(host.entries().automem).toHaveProperty('command', 'npx');
+  expect(host.entries().automem).not.toHaveProperty('my_timeout');
+});
+
+it('hermes connects to /mcp without what an entry said about another way to connect', async () => {
+  const host = hermesRow();
+  const tls = { ssl_verify: false, client_cert: '/fake/cert.pem', client_key: '/fake/key.pem' };
+  const mine = { url: `${URL}/sse`, transport: 'sse', timeout: 90, ...tls };
+  host.seedForeign();
+  writeServers(host, { automem: mine });
+  await host.apply(HEADER);
+  expect(host.entries().automem).toMatchObject({ url: URL, timeout: 90, ...tls });
+  expect(host.entries().automem).not.toHaveProperty('transport');
+  await host.apply({ ...HEADER, mcpUrl: 'https://moved.example/mcp' } as Connection);
+  await host.apply(HEADER);
+  for (const key of Object.keys(tls)) expect(host.entries().automem).not.toHaveProperty(key);
+
+  writeServers(host, { automem: mine });
+  await host.apply(HEADER);
+  await host.apply(LOCAL);
+  expect(host.entries().automem).toHaveProperty('timeout', 90);
+  for (const key of Object.keys(tls)) expect(host.entries().automem).not.toHaveProperty(key);
+});
+
+it('hermes no longer claims the token line after a change to OAuth', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(HEADER);
+  await host.apply(OAUTH);
+  // The user adds a line of the same name for another server.
+  const env = path.join(host.home, '.env');
+  write(env, 'AUTOMEM_MCP_TOKEN=fake-user-token\n');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await host.uninstall();
+  expect(fs.readFileSync(env, 'utf8')).toBe('AUTOMEM_MCP_TOKEN=fake-user-token\n');
+});
+
+it('hermes still minds the saved API of its provider when an entry without one is off', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.apply(LOCAL);
+  const own = host.entries().automem as object;
+  writeServers(host, { automem: { ...own, env: {}, enabled: false }, mine: own });
+  write(path.join(host.home, '.env'), 'AUTOMEM_API_URL=https://two.example\n');
+  await expect(host.command?.()).rejects.toThrow(/have different API URLs or keys/);
+});
+
+it('the claude-code command names a backup with a key', async () => {
+  const settings = path.join(root, '.claude', 'settings.json');
+  write(settings, JSON.stringify({ env: { AUTOMEM_API_KEY: 'fake-old-key' } }));
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await runClaudeCodeSetup(['--quiet']);
+  expect(error.mock.calls.join()).toContain(`${settings}.bak`);
+  expect(error.mock.calls.join()).not.toContain('fake-old-key');
+});
 
 it.each([
   ['codex', codexRow],
@@ -1181,4 +1444,123 @@ it.each([
   expect(said).not.toContain('remove that entry');
   await paste(said);
   expect(Object.keys(host.entries()).sort()).toEqual([host.serverName, 'other'].sort());
+});
+
+it('hermes in provider mode does not say that it removed a server that it left', async () => {
+  const host = hermesRow();
+  host.seedForeign('https://mine.example/mcp');
+  const before = host.entries();
+  const calls = (['error', 'warn'] as const).map(
+    (it) => vi.spyOn(console, it).mockImplementation(() => {}).mock.calls
+  );
+  await host.command?.('--mode', 'provider');
+  expect(host.entries()).toEqual(before);
+  expect(calls.flat(2).join()).toContain('Left the remote MCP server "automem" in');
+  expect(calls.flat(2).join()).not.toMatch(/removed/i);
+});
+
+it('hermes with a local server still goes back to mode mcp when no mode is given', async () => {
+  const host = hermesRow();
+  host.seedForeign();
+  await host.command?.('--mode', 'both', '--endpoint', 'https://api.example');
+  const provider = () =>
+    parseYaml(fs.readFileSync(path.join(host.home, 'config.yaml'), 'utf8')).memory;
+  expect(provider()).toEqual({ provider: 'automem' });
+  await host.command?.();
+  expect(provider()).toEqual({ provider: '' });
+});
+
+describe('hermes keeps the API URL and key when a run fails', () => {
+  let host: HostRow;
+  beforeEach(() => {
+    host = hermesRow();
+    for (const method of ['log', 'warn', 'error'] as const)
+      vi.spyOn(console, method).mockImplementation(() => {});
+  });
+  const setUp = (mode: 'mcp' | 'provider' | 'both', connection?: Connection) =>
+    applyHermesSetup({ quiet, mode, connection });
+  const api = { AUTOMEM_API_URL: 'https://api.example', AUTOMEM_API_KEY: 'fake-rest-key' };
+  const inEnvFile = () =>
+    expect(parseDotenv(fs.readFileSync(path.join(host.home, '.env')))).toMatchObject(api);
+  const inEntry = () => expect(host.entries().automem).toMatchObject({ env: api });
+
+  it.each<[string, () => Promise<unknown>, () => Promise<unknown>, string[], () => void]>([
+    [
+      'from the local server to the provider',
+      () => setUp('mcp', LOCAL),
+      () => setUp('provider'),
+      ['other'],
+      inEnvFile,
+    ],
+    [
+      'from a local server under another name to the provider',
+      async () => {
+        await setUp('mcp', LOCAL);
+        renameEntry(host, 'mine');
+      },
+      () => setUp('provider'),
+      ['other'],
+      inEnvFile,
+    ],
+    [
+      'from a server with the old name to the provider',
+      async () => {
+        await setUp('mcp', LOCAL);
+        renameEntry(host, 'memory');
+      },
+      () => setUp('provider'),
+      ['other'],
+      inEnvFile,
+    ],
+    [
+      'from the provider to the local server',
+      () => setUp('provider', LOCAL),
+      () => setUp('mcp'),
+      ['automem', 'other'],
+      inEntry,
+    ],
+    [
+      'from a local server under another name to ours',
+      async () => {
+        await setUp('mcp', LOCAL);
+        renameEntry(host, 'mine');
+      },
+      () => setUp('mcp'),
+      ['automem', 'other'],
+      inEntry,
+    ],
+    [
+      'from the local server to a bridge and the provider',
+      () => setUp('mcp', LOCAL),
+      () => setUp('both', HEADER),
+      ['automem', 'other'],
+      inEnvFile,
+    ],
+  ])('%s', async (_case, before, work, names, keepsApi) => {
+    const prepare = async () => {
+      fs.rmSync(host.home, { recursive: true, force: true });
+      host.seedForeign();
+      await before();
+    };
+    const run = async () => {
+      await work();
+      if (vi.isMockFunction(fs.writeFileSync)) return;
+      expect(Object.keys(host.entries()).sort()).toEqual(names);
+      keepsApi();
+    };
+    for (const diskFull of [false, true])
+      expect(await failEachStep(prepare, run, diskFull)).toBeGreaterThan(3);
+  });
+
+  it.each(['mcp', 'both'] as const)('and no copy of the key it has written: %s', async (mode) => {
+    host.seedForeign();
+    const config = path.join(host.home, 'config.yaml');
+    const before = fs.readFileSync(config, 'utf8');
+    await setUp(mode, LOCAL);
+    inEntry();
+    expect(backupsContaining(root, 'fake-rest-key')).toEqual([]);
+    const backups = fs.readdirSync(host.home).filter((it) => it.startsWith('config.yaml.'));
+    expect(backups).toHaveLength(1);
+    expect(fs.readFileSync(path.join(host.home, backups[0]), 'utf8')).toBe(before);
+  });
 });
