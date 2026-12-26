@@ -1,9 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { parse as parseToml } from 'smol-toml';
 import { applyCodexSetup, CODEX_RULES_END, CODEX_RULES_START } from './codex.js';
+import { removeCodexMemory, resolveCodexPaths } from './codex-config.js';
+import { snapshot } from '../../tests/helpers/file-scan.js';
+import type { PluginCommandRunner } from './connection.js';
 
 describe('codex setup', () => {
   let tmpDir: string;
@@ -330,5 +334,132 @@ describe('codex setup', () => {
     await expect(
       applyCodexSetup({ rulesPath, projectName: 'demo', dryRun: true, quiet: true })
     ).rejects.toThrow(/found 2 start markers and 1 end marker/);
+  });
+});
+
+describe('codex setup through the MCP bridge', () => {
+  const header = {
+    transport: 'remote',
+    auth: 'header',
+    mcpUrl: 'https://b.example/mcp',
+    token: "fake-bridge-token-with-'quote'",
+  } as const;
+  const supported = { code: 0, stdout: '  http_headers_helper: <redacted>\n', stderr: '' };
+  let root: string;
+  let home: string;
+  let configPath: string;
+  let headersPath: string;
+
+  const read = (file: string) => fs.readFileSync(file, 'utf8');
+  const memory = () =>
+    (parseToml(read(configPath)) as { mcp_servers: { memory: Record<string, unknown> } })
+      .mcp_servers.memory;
+  const setup = (
+    connection: Parameters<typeof applyCodexSetup>[0]['connection'],
+    runCommand: PluginCommandRunner = () => supported
+  ) =>
+    applyCodexSetup({
+      targetDir: home,
+      rulesPath: path.join(root, 'AGENTS.md'),
+      quiet: true,
+      connection,
+      runCommand,
+    });
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-remote-'));
+    home = path.join(root, "it's a codex home");
+    configPath = path.join(home, 'config.toml');
+    headersPath = path.join(home, 'automem', 'mcp-headers.json');
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, '');
+    }
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'header mode keeps the token out of config.toml and the helper prints only headers',
+    async () => {
+      let asked = '';
+      const runCommand = vi.fn<PluginCommandRunner>((_command, _args, options) => {
+        asked = String(options?.env?.CODEX_HOME);
+        expect(read(path.join(asked, 'config.toml'))).toContain('http_headers_helper');
+        // Asked before anything of the user's is written.
+        expect(fs.existsSync(configPath)).toBe(false);
+        return supported;
+      });
+      expect(await setup(header, runCommand)).toEqual({ stepsToDo: [] });
+      expect(runCommand.mock.calls).toEqual([
+        ['codex', ['mcp', 'get', 'memory'], expect.anything()],
+      ]);
+      expect(asked).not.toBe(home);
+      expect(fs.existsSync(asked)).toBe(false);
+      expect(read(configPath)).not.toContain(header.token);
+      const { http_headers_helper: helper, ...rest } = memory();
+      expect(rest).toEqual({ url: header.mcpUrl, enabled: true });
+      const printed = execFileSync('sh', ['-c', String(helper)], { encoding: 'utf8' });
+      expect(JSON.parse(printed)).toEqual({ 'X-API-Key': header.token });
+      expect(fs.statSync(headersPath).mode & 0o777).toBe(0o600);
+    }
+  );
+
+  it.each([
+    { code: 0, stdout: 'memory\n  url: x', stderr: '' },
+    // What a Codex that knows the field prints when it did not take ours.
+    {
+      code: 0,
+      stdout: '  http_headers_helper: -\n  http_headers_helper_env_vars: X\n',
+      stderr: '',
+    },
+    { code: 1, stdout: '', stderr: '' },
+  ])('falls back honestly when Codex answers %j', async (answer) => {
+    const result = await setup(header, () => answer);
+    expect(result.stepsToDo).toEqual([expect.stringContaining('AUTOMEM_MCP_TOKEN')]);
+    expect(JSON.stringify(result)).not.toContain(header.token);
+    expect(memory()).toEqual({
+      url: header.mcpUrl,
+      enabled: true,
+      bearer_token_env_var: 'AUTOMEM_MCP_TOKEN',
+    });
+    expect(fs.readdirSync(path.dirname(headersPath))).toEqual(['mcp-entry.json']);
+    // The same run again changes nothing and adds no backup.
+    const before = snapshot(root);
+    await setup(header, () => answer);
+    expect(snapshot(root)).toEqual(before);
+    // Still ours, so a later run can switch it.
+    await setup({ transport: 'remote', auth: 'oauth', mcpUrl: header.mcpUrl });
+    expect(memory()).toEqual({ url: header.mcpUrl, enabled: true });
+  });
+
+  it('OAuth reads no REST setting and asks Codex nothing', async () => {
+    vi.stubEnv('AUTOMEM_API_URL', 'not a url');
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    const runCommand = vi.fn<PluginCommandRunner>(() => supported);
+    const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example' } as const;
+    expect(await setup(oauth, runCommand)).toEqual({ stepsToDo: [] });
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(memory()).toEqual({ url: 'https://b.example/mcp', enabled: true });
+  });
+
+  it('keeps a connection file that another server still uses', async () => {
+    await setup({ transport: 'stdio', apiUrl: 'https://api.example', apiKey: 'fake-rest-key' });
+    const connectionPath = path.join(home, 'automem', 'connection.json');
+    fs.appendFileSync(
+      configPath,
+      `\n[mcp_servers.work]\ncommand = "npx"\nenv = { AUTOMEM_CONNECTION_FILE = ${JSON.stringify(connectionPath)} }\n`
+    );
+    removeCodexMemory({ paths: resolveCodexPaths({ dir: home }), quiet: true });
+    expect(read(configPath)).not.toContain('mcp_servers.memory');
+    expect(fs.existsSync(connectionPath)).toBe(true);
+  });
+
+  it('refuses to write the rules over the header file', async () => {
+    await expect(
+      applyCodexSetup({ targetDir: home, rulesPath: headersPath, quiet: true, connection: header })
+    ).rejects.toThrow('Refusing to write Codex rules');
+    expect(fs.existsSync(home)).toBe(false);
   });
 });

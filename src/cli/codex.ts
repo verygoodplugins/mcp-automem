@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -8,16 +9,40 @@ import {
   type MarkedBlockMarkers,
   parseCommonFlags,
   replaceTemplateVars,
+  sameFile,
   upsertMarkedBlock,
+  withBackupNote,
   writeFileWithBackup,
 } from './host-toolkit.js';
-import { configureCodexMemory, resolveCodexPaths } from './codex-config.js';
+import {
+  configureCodexMemory,
+  configureCodexRemote,
+  readCodexServers,
+  resolveCodexPaths,
+  type CodexPaths,
+} from './codex-config.js';
+import type {
+  Connection,
+  HostSetupResult,
+  PluginCommandRunner,
+  RemoteConnection,
+} from './connection.js';
+import { defaultPluginCommand } from './plugin-command.js';
+import { GROK_MCP_SERVER_NAME, usesPrivateFile } from './grok-config.js';
+import { findKeptRemote, hostFolderFlag, sameHostCommand } from './kept-remote.js';
+import { readOwnedEntry } from './ownership.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
+import { refuseConnectionFlags } from './connection-input.js';
+import { InstallError } from './install-error.js';
 
 export interface CodexSetupOptions extends CommonOptions {
   rulesPath?: string; // default: ./AGENTS.md
   endpoint?: string;
   apiKey?: string;
+  /** How Codex reaches AutoMem. Without it: the local server, from the two fields above. */
+  connection?: Connection;
+  /** Runs `codex mcp get`. Tests replace it. */
+  runCommand?: PluginCommandRunner;
 }
 
 const TEMPLATE_ROOT = path.resolve(
@@ -42,25 +67,70 @@ export const CODEX_USAGE = `CODEX SETUP:
     --dry-run             Show what would be changed
     --quiet               Suppress output`;
 
-export async function applyCodexSetup(cliOptions: CodexSetupOptions): Promise<void> {
+/**
+ * Whether the installed Codex can take its headers from a command. It is asked about an
+ * entry in a temporary home, so the user's configuration is written once, in the form
+ * that this Codex reads, and the token is saved only where it is used.
+ */
+function readsHeadersHelper(runCommand: PluginCommandRunner): boolean {
+  let home: string | undefined;
+  try {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-codex-'));
+    fs.writeFileSync(
+      path.join(home, 'config.toml'),
+      `[mcp_servers.${GROK_MCP_SERVER_NAME}]\nurl = "https://bridge.invalid/mcp"\nhttp_headers_helper = "true"\n`
+    );
+    const { code, stdout } = runCommand('codex', ['mcp', 'get', GROK_MCP_SERVER_NAME], {
+      env: { CODEX_HOME: home },
+      timeoutMs: 30_000,
+    });
+    // Codex prints a field it knows but did not get as `-`, and the value it got as
+    // `<redacted>`. An older one does not print the field, or fails.
+    return code === 0 && /^\s*http_headers_helper:[ \t]*(?!-?[ \t]*$)\S/m.test(stdout);
+  } catch {
+    return false; // No temporary folder: the token then comes from the environment.
+  } finally {
+    if (home) fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function connectCodexToBridge(
+  paths: CodexPaths,
+  connection: RemoteConnection,
+  options: CodexSetupOptions
+): HostSetupResult {
+  const { dryRun, quiet, runCommand = defaultPluginCommand } = options;
+  const target = { paths, connection, dryRun, quiet };
+  if (connection.auth === 'oauth') {
+    configureCodexRemote({ ...target, tokenFrom: 'file' });
+    return { stepsToDo: [] };
+  }
+  // The helper is a POSIX shell command. A preview does not run Codex.
+  const usesFile = process.platform !== 'win32' && (dryRun || readsHeadersHelper(runCommand));
+  configureCodexRemote({ ...target, tokenFrom: usesFile ? 'file' : 'environment' });
+  if (usesFile) return { stepsToDo: [] };
+  return {
+    stepsToDo: [
+      'Codex: this Codex did not confirm that it can read the token from a file. Export AUTOMEM_MCP_TOKEN, set to the API token of the AutoMem server behind the bridge, before you start Codex.',
+    ],
+  };
+}
+
+export async function applyCodexSetup(cliOptions: CodexSetupOptions): Promise<HostSetupResult> {
   const projectName = cliOptions.projectName ?? detectProjectName();
   const rulesPath = cliOptions.rulesPath ?? path.join(process.cwd(), 'AGENTS.md');
   const paths = resolveCodexPaths({ dir: cliOptions.targetDir });
-  const identity = (file: string): string => {
-    try {
-      return fs.realpathSync(file);
-    } catch {
-      try {
-        return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
-      } catch {
-        return path.resolve(file);
-      }
-    }
-  };
   if (
-    [paths.configPath, paths.connectionPath].some((file) => identity(file) === identity(rulesPath))
+    [
+      paths.configPath,
+      paths.connectionPath,
+      paths.headersPath,
+      path.join(paths.home, 'automem', 'mcp-entry.json'),
+    ].some((file) => sameFile(file, rulesPath))
   ) {
-    throw new Error('Refusing to write Codex rules over the MCP configuration or connection file.');
+    throw new InstallError(
+      'Refusing to write Codex rules over the MCP configuration or connection file.'
+    );
   }
 
   const vars = {
@@ -80,30 +150,60 @@ export async function applyCodexSetup(cliOptions: CodexSetupOptions): Promise<vo
     CODEX_RULES_MARKERS,
     rulesPath
   );
-  configureCodexMemory({
-    paths,
-    endpoint: cliOptions.endpoint,
-    apiKey: cliOptions.apiKey,
-    dryRun: cliOptions.dryRun,
-    quiet: cliOptions.quiet,
-  });
+  const { connection } = cliOptions;
+  const kept = cliOptions.keepRemote
+    ? findKeptRemote(readCodexServers(paths.configPath), {
+        host: 'codex',
+        configPath: paths.configPath,
+        name: GROK_MCP_SERVER_NAME,
+        owned: readOwnedEntry(paths.home),
+        isOwn: (entry) => usesPrivateFile(entry, paths.configPath),
+        switchCommand: sameHostCommand('codex', {
+          dir: hostFolderFlag(paths.home, '.codex', cliOptions.targetDir),
+          rules: cliOptions.rulesPath,
+          name: cliOptions.projectName,
+        }),
+      })
+    : undefined;
+  let result: HostSetupResult = { stepsToDo: [] };
+  if (kept) {
+    console.error(kept.text);
+  } else if (connection?.transport === 'remote') {
+    result = connectCodexToBridge(paths, connection, cliOptions);
+  } else {
+    configureCodexMemory({
+      paths,
+      endpoint: connection ? connection.apiUrl : cliOptions.endpoint,
+      apiKey: connection ? connection.apiKey : cliOptions.apiKey,
+      keepRemote: cliOptions.keepRemote,
+      dryRun: cliOptions.dryRun,
+      quiet: cliOptions.quiet,
+    });
+  }
   writeFileWithBackup(rulesPath, finalContent, cliOptions);
 
   log('\n📊 Configuration Status:', cliOptions.quiet);
   log(
     cliOptions.dryRun
       ? '  ℹ️ Dry run — no files changed.'
-      : '  ✅ AutoMem MCP server and project rules installed.',
+      : `  ✅ AutoMem ${kept ? 'project rules' : 'MCP server and project rules'} installed.`,
     cliOptions.quiet
   );
-  log(
-    `  🔒 Connection ${cliOptions.dryRun ? 'would be stored' : 'stored'} in ${paths.connectionPath}`,
-    cliOptions.quiet
-  );
-  if (cliOptions.dryRun) return;
+  if (!kept && connection?.transport !== 'remote') {
+    log(
+      `  🔒 Connection ${cliOptions.dryRun ? 'would be stored' : 'stored'} in ${paths.connectionPath}`,
+      cliOptions.quiet
+    );
+  }
+  for (const step of result.stepsToDo) log(`  ⚠️  ${step}`, cliOptions.quiet);
+  if (cliOptions.dryRun) return result;
 
   log('✨ Codex AutoMem setup complete! Next steps:', cliOptions.quiet);
+  if (connection?.transport === 'remote' && connection.auth === 'oauth') {
+    log('  Sign in: codex mcp login memory', cliOptions.quiet);
+  }
   log('  Start a new Codex session to use memory.', cliOptions.quiet);
+  return result;
 }
 
 function parseArgs(args: string[]): CodexSetupOptions {
@@ -123,6 +223,9 @@ export async function runCodexSetup(args: string[] = []): Promise<void> {
     console.log(CODEX_USAGE);
     return;
   }
+  refuseConnectionFlags(args, 'codex');
   const options = parseArgs(args);
-  await applyCodexSetup(options);
+  await withBackupNote([resolveCodexPaths({ dir: options.targetDir }).configPath], () =>
+    applyCodexSetup({ ...options, keepRemote: !options.endpoint })
+  );
 }
