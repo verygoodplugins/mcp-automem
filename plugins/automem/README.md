@@ -65,16 +65,76 @@ The hooks are pure bash+sed+grep — no Python or jq required.
 ### Cursor and Grok Bot
 
 The same directory carries `.cursor-plugin/plugin.json`, which Cursor and Grok
-Bot read before the Claude manifest. It adds the configuration form
-(`AUTOMEM_API_URL`, `AUTOMEM_API_KEY`), an always-on rule
-(`rules/automem.mdc`), a Cursor-native `sessionStart` hook (`cursor/hooks.json`
-and `cursor/session-start.mjs`) that derives the project slug from the
-workspace folder, and hides `delete_memory` through `enabledTools`. Claude
-Code ignores those files; Cursor ignores `hooks/hooks.json` because the
-manifest declares its own hooks. The guided installer configures its local
-copy automatically. If you copy this directory by hand into
-`~/.cursor/plugins/local/automem`, configure the connection under Cursor →
-Customize → Automem → Configure.
+Bot read before the Claude manifest. Its configuration form has four fields.
+Fill in one pair:
+
+| Connection | Fields |
+|------------|--------|
+| Local MCP server | **AutoMem API URL** and **AutoMem API key** |
+| Remote MCP bridge | **Remote MCP URL**, plus **Remote MCP token** only if the bridge has no OAuth sign-in |
+
+If **Remote MCP URL** is filled, it wins and the API URL and key are not used.
+Leave the token blank to sign in with OAuth. If neither URL is filled and none is
+exported, memory calls are refused with a note that says what to set. Do not rely
+on a project's `.env` here: the server reads `.env` only from the folder it starts
+in, and the Cursor desktop app starts it in your home folder.
+
+The two **Remote MCP** fields are tested with the Cursor desktop app's plugin
+loader on macOS. We have not tested them on Grok Bot.
+
+If the server shows `Invalid URL`, enter the full `https://` address in **Remote
+MCP URL**, or clear the field completely. A field with only spaces counts as
+filled.
+
+`AUTOMEM_API_URL` and `AUTOMEM_API_KEY` exported in your environment override
+those two fields. Export both together:
+
+- A key saved in the form is sent only to the URL saved in the form. If you
+  export only a different URL, no key is sent there.
+- An exported key alone goes to the saved URL.
+- If the exported key is the same as the saved one, it counts as the saved one,
+  and is not sent to a different exported URL.
+- An empty exported variable counts too, and hides the saved value. Remove it.
+
+The bridge fields come from the form. Exporting `AUTOMEM_MCP_URL` or
+`AUTOMEM_MCP_TOKEN` does nothing on macOS, where we tested it, or on Linux, which
+treats names the same way.
+
+Do not export any of the four names in lower case, such as `automem_mcp_url` or
+`automem_api_url`. Cursor takes those for what you saved in the form, so a saved
+key or token can go to the exported server.
+
+Windows ignores case in variable names, so there we expect an export to replace a
+bridge field, and a saved API key to follow an exported API URL. We have not
+tested Windows.
+
+The refusal without a URL and the rule for a saved key need version 0.20.0 or
+newer of the local MCP server (`@verygoodplugins/mcp-automem`). An older version
+sends a saved key to `http://127.0.0.1:8001` when the API URL is blank, and to
+any exported API URL.
+
+The Cursor manifest also adds an always-on rule (`rules/automem.mdc`) and a
+Cursor-native `sessionStart` hook (`cursor/hooks.json` and
+`cursor/session-start.mjs`) that derives the project slug from the workspace
+folder, and it hides `delete_memory` through `enabledTools`. Claude Code ignores
+those files; Cursor ignores `hooks/hooks.json` because the manifest declares its
+own hooks. The guided installer configures its local copy automatically. If you
+copy this directory by hand into `~/.cursor/plugins/local/automem`, configure
+the connection under Cursor → Customize → Automem → Configure.
+
+If `automem` is also enabled in Claude Code, Cursor starts the memory server of
+that copy, not of the one in `~/.cursor/plugins/local/automem`. It makes no
+difference whether the installer or you made the local copy: its saved connection
+is ignored. The Claude Code copy has no form in Cursor, so with nothing exported,
+memory calls in Cursor are refused. Two things work today:
+
+- Export `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together, where Cursor sees them.
+- Disable the plugin in Claude Code. That also removes AutoMem from Claude Code.
+
+This is about the memory server only. Cursor's loader still returns both copies,
+each with its rule, skill and session-start hook.
+
+For Grok Bot, see [Grok Bot](../../INSTALLATION.md#grok-bot).
 
 ### Slash Commands
 

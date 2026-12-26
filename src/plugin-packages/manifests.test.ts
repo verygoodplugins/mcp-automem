@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   renderClaudeManifest,
   renderClaudeMarketplace,
+  renderCursorManifest,
   renderCursorMarketplace,
+  renderCursorRemoteManifest,
 } from './manifests.js';
 import { PACKAGE_LINKS } from './metadata.js';
 
@@ -23,7 +25,7 @@ describe('Claude listing', () => {
 
   it('keeps logo out of the Claude catalog and in the Cursor one', () => {
     expect(JSON.stringify(renderClaudeMarketplace('1.2.3'))).not.toMatch(/"(logo|icon)"/);
-    const cursor = renderCursorMarketplace();
+    const cursor = renderCursorMarketplace({ shape: 'switching' });
     expect(cursor.name).toBe('verygoodplugins-mcp-automem');
     expect(cursor.plugins).toEqual([
       expect.objectContaining({
@@ -33,12 +35,204 @@ describe('Claude listing', () => {
         logo: 'assets/icon.svg',
       }),
     ]);
+    expect(renderCursorMarketplace({ shape: 'two-plugin' }).plugins).toHaveLength(2);
+  });
+});
+
+// The manifests are plain JSON whose nested shape is what these cases check.
+interface CursorManifest {
+  name: string;
+  mcpServers: Record<string, Record<string, unknown>>;
+  variables: Record<string, unknown> & { properties: Record<string, Record<string, unknown>> };
+}
+const asCursor = (manifest: unknown) => manifest as CursorManifest;
+
+const switching = asCursor(
+  renderCursorManifest('1.2.3', { shape: 'switching', sendTokenHeader: true })
+);
+const twoPluginLocal = asCursor(renderCursorManifest('1.2.3', { shape: 'two-plugin' }));
+const twoPluginRemote = asCursor(renderCursorRemoteManifest('1.2.3', { sendTokenHeader: true }));
+const withoutHeader = asCursor(
+  renderCursorManifest('1.2.3', { shape: 'switching', sendTokenHeader: false })
+);
+
+describe('Cursor manifest', () => {
+  const stdio = {
+    command: 'npx',
+    args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+    env: {
+      AUTOMEM_API_URL: '${AUTOMEM_API_URL:-}',
+      AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',
+      AUTOMEM_REQUIRE_API_URL: '1',
+      AUTOMEM_FORM_API_URL: '${automem_api_url:-}',
+      AUTOMEM_FORM_API_KEY: '${automem_api_key:-}',
+    },
+  };
+  const remote = {
+    url: '${automem_mcp_url:-}',
+    headers: { 'X-API-Key': '${automem_mcp_token:-}' },
+  };
+  const enabledTools = [
+    'recall_memory',
+    'store_memory',
+    'associate_memories',
+    'update_memory',
+    'check_database_health',
+  ];
+
+  it('switching shape: one entry carries both transports', () => {
+    const { mcpServers, variables } = switching;
+    expect(mcpServers).toEqual({ memory: { ...remote, ...stdio, enabledTools } });
+    expect(Object.keys(variables.properties)).toEqual([
+      'AUTOMEM_API_URL',
+      'AUTOMEM_API_KEY',
+      'AUTOMEM_MCP_URL',
+      'AUTOMEM_MCP_TOKEN',
+    ]);
+    expect(variables).not.toHaveProperty('required');
+    expect(variables.properties.AUTOMEM_API_URL).not.toHaveProperty('minLength');
+    expect(variables.properties.AUTOMEM_MCP_URL.title).toBe('Remote MCP URL');
+    expect(variables.properties.AUTOMEM_MCP_TOKEN.title).toBe('Remote MCP token');
+  });
+
+  it('fallback (a): two plugins, one transport each', () => {
+    expect(twoPluginLocal.mcpServers).toEqual({ memory: { ...stdio, enabledTools } });
+    expect(Object.keys(twoPluginLocal.variables.properties)).toEqual([
+      'AUTOMEM_API_URL',
+      'AUTOMEM_API_KEY',
+    ]);
+    // Neither form may point at a field that only the other plugin has.
+    for (const { description } of Object.values(twoPluginLocal.variables.properties)) {
+      expect(description).not.toMatch(/Remote MCP/);
+    }
+    // The remote-only plugin has no local server to fall back to.
+    expect(twoPluginRemote.variables.properties.AUTOMEM_MCP_URL.description).not.toMatch(
+      /local MCP server/
+    );
+    expect(twoPluginRemote.name).toBe('automem-remote');
+    expect(twoPluginRemote.mcpServers).toEqual({ memory: { ...remote, enabledTools } });
+    expect(Object.keys(twoPluginRemote.variables.properties)).toEqual([
+      'AUTOMEM_MCP_URL',
+      'AUTOMEM_MCP_TOKEN',
+    ]);
+  });
+
+  it('fallback (b): the same entry without the header', () => {
+    expect(withoutHeader.mcpServers).toEqual({
+      memory: { url: remote.url, ...stdio, enabledTools },
+    });
+    expect(withoutHeader.variables.properties).not.toHaveProperty('AUTOMEM_MCP_TOKEN');
+  });
+
+  // Every keyword Cursor 3.36.4's loader accepted when run. Any other keyword drops the whole
+  // manifest without an error, and Cursor falls back to .claude-plugin/plugin.json.
+  const FIELD = new Set([
+    'type',
+    'title',
+    'description',
+    'format',
+    'writeOnly',
+    'placeholder',
+    'default',
+    'enum',
+    'const',
+    'minLength',
+    'maxLength',
+  ]);
+  const SCHEMA = new Set(['type', 'properties', 'required', 'additionalProperties']);
+  const TOP = new Set([
+    'name',
+    'version',
+    'description',
+    'author',
+    'homepage',
+    'repository',
+    'license',
+    'keywords',
+    'displayName',
+    'logo',
+    'hooks',
+    'variables',
+    'mcpServers',
+  ]);
+
+  it.each([
+    ['switching', switching],
+    ['two-plugin local', twoPluginLocal],
+    ['two-plugin remote', twoPluginRemote],
+    ['without the token header', withoutHeader],
+  ])('%s uses only keywords Cursor accepts', (_name, manifest) => {
+    expect(Object.keys(manifest).filter((k) => !TOP.has(k))).toEqual([]);
+    expect(Object.keys(manifest.variables).filter((k) => !SCHEMA.has(k))).toEqual([]);
+    for (const field of Object.values(manifest.variables.properties)) {
+      expect(Object.keys(field).filter((k) => !FIELD.has(k))).toEqual([]);
+      if ('enum' in field) expect((field.enum as unknown[]).length).toBeGreaterThan(0);
+    }
+    expect(manifest.name).toMatch(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/);
+    const text = JSON.stringify(manifest);
+    expect(text).not.toContain('Authorization');
+    const placeholders = [...text.matchAll(/\$\{[^}]*\}/g)].map(([match]) => match);
+    expect(placeholders.length).toBeGreaterThan(0);
+    for (const placeholder of placeholders) expect(placeholder).toMatch(/:-\}$/);
   });
 });
 
 // Every other check compares these strings with the generator's own output, so wrong copy
 // passes them. These literals are what the copy has to say.
 describe('form and listing copy', () => {
+  const text = (fields: Record<string, Record<string, unknown>>, name: string) =>
+    String(fields[name].description);
+  const local = renderClaudeManifest('1.2.3').userConfig as Record<string, Record<string, unknown>>;
+
+  it.each([
+    ['Claude automem', text(local, 'api_url')],
+    ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_API_URL')],
+    ['Cursor two-plugin', text(twoPluginLocal.variables.properties, 'AUTOMEM_API_URL')],
+  ])('%s: the API URL is the REST API, not the bridge', (_name, description) => {
+    expect(description).toContain('Base URL of your AutoMem REST API (for example https://');
+    expect(description).toContain(', not the remote MCP /mcp URL.');
+    expect(description.match(/\/mcp\b/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_MCP_URL')],
+    ['Cursor two-plugin', text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_URL')],
+  ])('%s: the Remote MCP URL is the bridge, not the REST API', (_name, description) => {
+    expect(description).toMatch(/^Your AutoMem MCP bridge URL, ending in \/mcp \(/);
+    expect(description).toContain(', not the REST API URL.');
+    expect(description.match(/REST/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_MCP_TOKEN')],
+    ['Cursor two-plugin', text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_TOKEN')],
+  ])('%s: the token goes in a header, never in the URL', (_name, description) => {
+    expect(description).toMatch(/^Leave empty to sign in with OAuth/);
+    expect(description).toMatch(/, sent (to the Remote MCP URL )?in a header\./);
+    const rest = description
+      .replace('sent to the Remote MCP URL in a header.', '')
+      .replace('Never put it in the URL.', '');
+    expect(rest).not.toContain('URL');
+  });
+
+  it.each([
+    ['switching', switching],
+    ['two-plugin', twoPluginLocal],
+  ])('Cursor %s: says to export the API URL and key together', (_shape, manifest) => {
+    expect(text(manifest.variables.properties, 'AUTOMEM_API_KEY')).toContain(
+      'if you export AUTOMEM_API_URL or AUTOMEM_API_KEY, export both'
+    );
+  });
+
+  it.each([
+    ['switching', switching],
+    ['two-plugin', twoPluginRemote],
+  ])('Cursor %s: offers no export for the bridge fields', (_shape, manifest) => {
+    for (const name of ['AUTOMEM_MCP_URL', 'AUTOMEM_MCP_TOKEN']) {
+      expect(text(manifest.variables.properties, name)).not.toMatch(/export|environment/);
+    }
+  });
+
   it('pins every link', () => {
     expect(PACKAGE_LINKS).toEqual({
       homepage: 'https://automem.ai',

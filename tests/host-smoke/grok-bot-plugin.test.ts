@@ -16,7 +16,7 @@ const MANIFEST_PATH = 'plugins/automem/.cursor-plugin/plugin.json';
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_PATH), 'utf8'));
 
 describe('Grok Bot plugin contract', () => {
-  it('ships a branded listing with declared configuration and an optional key', () => {
+  it('ships a branded listing with declared configuration and no required field', () => {
     const catalog = JSON.parse(
       fs.readFileSync(path.join(ROOT, '.cursor-plugin/marketplace.json'), 'utf8')
     );
@@ -31,14 +31,18 @@ describe('Grok Bot plugin contract', () => {
     expect(fs.readFileSync(path.join(PLUGIN, manifest.logo), 'utf8')).toBe(
       fs.readFileSync(path.join(ROOT, 'assets/icon.svg'), 'utf8')
     );
-    expect(manifest.variables.required).toEqual(['AUTOMEM_API_URL']);
-    expect(manifest.variables.properties.AUTOMEM_API_URL.default).toBeUndefined();
-    expect(manifest.variables.properties.AUTOMEM_API_KEY.default).toBe('');
+    expect(manifest.variables).not.toHaveProperty('required');
+    for (const field of Object.values(manifest.variables.properties)) {
+      expect(field).not.toHaveProperty('default');
+    }
     expect(manifest.mcpServers.memory.command).toBe('npx');
     expect(manifest.mcpServers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
     expect(manifest.mcpServers.memory.env).toEqual({
-      AUTOMEM_API_URL: '${AUTOMEM_API_URL}',
+      AUTOMEM_API_URL: '${AUTOMEM_API_URL:-}',
       AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',
+      AUTOMEM_REQUIRE_API_URL: '1',
+      AUTOMEM_FORM_API_URL: '${automem_api_url:-}',
+      AUTOMEM_FORM_API_KEY: '${automem_api_key:-}',
     });
     const release = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'release-please-config.json'), 'utf8')
@@ -163,6 +167,9 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor/Grok Bot plugin parser
       expect(plugin.mcpConfig.mcpServers.memory.env).toEqual({
         AUTOMEM_API_URL: 'https://automem.example',
         AUTOMEM_API_KEY: key ?? '',
+        AUTOMEM_REQUIRE_API_URL: '1',
+        AUTOMEM_FORM_API_URL: '',
+        AUTOMEM_FORM_API_KEY: '',
       });
     }
   );
