@@ -14,6 +14,7 @@ import { runOpenClawSetup } from './cli/openclaw.js';
 import { COPILOT_USAGE, runCopilotSetup } from './cli/copilot.js';
 import { runHermesSetup } from './cli/hermes.js';
 import { runGrokSetup } from './cli/grok.js';
+import { InstallError } from './cli/install-error.js';
 import { runMigrateCommand } from './cli/migrate.js';
 import { runUninstallCommand } from './cli/uninstall.js';
 import { runQueueCommand } from './cli/queue.js';
@@ -215,12 +216,13 @@ MIGRATION:
     --yes, -y             Skip confirmation
 
 UNINSTALL:
-  ${AUTOMEM_NPX_COMMAND} uninstall <cursor|claude-code|codex|hermes|grok> [options]
+  ${AUTOMEM_NPX_COMMAND} uninstall <cursor|claude-code|copilot|codex|hermes|grok> [options]
 
   Options:
     --dir <path>          Project / hermes-home / grok-home directory
     --rules <path>        Rule file to remove (Cursor) or strip (default: codex <project>/AGENTS.md, hermes/grok <home>/AGENTS.md)
-    --clean-all          Also clean other hosts' MCP config (e.g. Claude Desktop)
+    --clean-all          Also clean other hosts' MCP config (e.g. Claude Desktop).
+                         For copilot: also remove a local or hand-written AutoMem server
     --dry-run           Show what would be removed
     --yes, -y           Skip confirmation
 
@@ -329,6 +331,31 @@ https://github.com/verygoodplugins/mcp-automem
   process.exit(0);
 }
 
+/** Run one host's setup command and exit. A failure prints its message, never a stack trace. */
+async function runHostSetup(setup: (args: string[]) => Promise<void>, host: string) {
+  try {
+    await setup(process.argv.slice(3));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : `Could not configure ${host}.`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+/** The same for `migrate` and `uninstall`, which can also say what to do, or end part way. */
+async function runOrExplain(run: (args: string[]) => Promise<void>) {
+  try {
+    await run(process.argv.slice(3));
+  } catch (error) {
+    // The message of a parser can repeat a piece of the file, which can be a key.
+    const known = error instanceof Error && !(error instanceof SyntaxError);
+    console.error(known ? error.message : `Could not ${command} AutoMem.`);
+    if (error instanceof InstallError && error.hint) console.error(error.hint);
+    process.exit(1);
+  }
+  process.exit(process.exitCode ?? 0);
+}
+
 if (command === 'setup') {
   const removed = findRemovedSetupFlag(commandArgs);
   if (removed) {
@@ -364,28 +391,19 @@ if (command === 'config') {
 }
 
 if (command === 'claude-code') {
-  await runClaudeCodeSetup(process.argv.slice(3));
-  process.exit(0);
+  await runHostSetup(runClaudeCodeSetup, 'Claude Code');
 }
 
 if (command === 'copilot') {
-  await runCopilotSetup(process.argv.slice(3));
-  process.exit(0);
+  await runHostSetup(runCopilotSetup, 'Copilot');
 }
 
 if (command === 'cursor') {
-  await runCursorSetup(process.argv.slice(3));
-  process.exit(0);
+  await runHostSetup(runCursorSetup, 'Cursor');
 }
 
 if (command === 'codex') {
-  try {
-    await runCodexSetup(process.argv.slice(3));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : 'Could not configure Codex.');
-    process.exit(1);
-  }
-  process.exit(0);
+  await runHostSetup(runCodexSetup, 'Codex');
 }
 
 if (command === 'openclaw') {
@@ -394,23 +412,19 @@ if (command === 'openclaw') {
 }
 
 if (command === 'hermes') {
-  await runHermesSetup(process.argv.slice(3));
-  process.exit(0);
+  await runHostSetup(runHermesSetup, 'Hermes');
 }
 
 if (command === 'grok') {
-  await runGrokSetup(process.argv.slice(3));
-  process.exit(0);
+  await runHostSetup(runGrokSetup, 'Grok');
 }
 
 if (command === 'migrate') {
-  await runMigrateCommand(process.argv.slice(3));
-  process.exit(0);
+  await runOrExplain(runMigrateCommand);
 }
 
 if (command === 'uninstall') {
-  await runUninstallCommand(process.argv.slice(3));
-  process.exit(0);
+  await runOrExplain(runUninstallCommand);
 }
 
 if (command === 'queue') {
