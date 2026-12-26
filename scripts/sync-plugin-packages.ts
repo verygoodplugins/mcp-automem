@@ -7,11 +7,13 @@ import { renderPackageFiles, syncPackageFiles } from '../src/plugin-packages/fil
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-const { written } = syncPackageFiles(REPO_ROOT);
+const { written, removed } = syncPackageFiles(REPO_ROOT);
 for (const file of written) console.log(`  synced ${file}`);
+for (const file of removed) console.log(`  removed ${file}`);
 
+const changed = written.length + removed.length;
 console.log(
-  written.length === 0
+  changed === 0
     ? `✓ plugin packages already in sync (${renderPackageFiles(REPO_ROOT).length} files scanned)`
-    : `✓ synced ${written.length} plugin package file${written.length === 1 ? '' : 's'}`
+    : `✓ synced ${changed} plugin package file${changed === 1 ? '' : 's'}`
 );

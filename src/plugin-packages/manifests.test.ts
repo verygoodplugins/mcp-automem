@@ -23,6 +23,50 @@ describe('Claude listing', () => {
     expect(renderClaudeManifest('1.2.3')).not.toHaveProperty('logo');
   });
 
+  it('gives automem-remote one inline http server and an optional URL', () => {
+    // Plain JSON whose nested shape is what this case checks.
+    const m = renderClaudeManifest('1.2.3', 'automem-remote') as {
+      mcpServers: unknown;
+      userConfig: Record<string, Record<string, unknown>>;
+    };
+    expect(m).toMatchObject({
+      name: 'automem-remote',
+      version: '1.2.3',
+      displayName: 'AutoMem (remote)',
+      icon: './assets/icon.png',
+      privacyPolicyUrl: 'https://automem.ai/privacy/',
+    });
+    expect(m.mcpServers).toEqual({
+      memory: {
+        type: 'http',
+        url: '${user_config.mcp_url}',
+        headers: { 'X-API-Key': '${user_config.mcp_token}' },
+      },
+    });
+    expect(Object.keys(m.userConfig)).toEqual(['mcp_url', 'mcp_token']);
+    // A required field left empty makes the server vanish without a message.
+    expect(m.userConfig.mcp_url).not.toHaveProperty('required');
+    expect(m.userConfig.mcp_token).not.toHaveProperty('required');
+    expect(m.userConfig.mcp_token.sensitive).toBe(true);
+  });
+
+  it('lists both plugins in the Claude catalog, the local one first', () => {
+    expect(renderClaudeMarketplace('1.2.3').plugins).toEqual([
+      expect.objectContaining({
+        name: 'automem',
+        source: './plugins/automem',
+        version: '1.2.3',
+        displayName: 'AutoMem',
+      }),
+      expect.objectContaining({
+        name: 'automem-remote',
+        source: './plugins/automem-remote',
+        version: '1.2.3',
+        displayName: 'AutoMem (remote)',
+      }),
+    ]);
+  });
+
   it('keeps logo out of the Claude catalog and in the Cursor one', () => {
     expect(JSON.stringify(renderClaudeMarketplace('1.2.3'))).not.toMatch(/"(logo|icon)"/);
     const cursor = renderCursorMarketplace({ shape: 'switching' });
@@ -51,7 +95,9 @@ const switching = asCursor(
   renderCursorManifest('1.2.3', { shape: 'switching', sendTokenHeader: true })
 );
 const twoPluginLocal = asCursor(renderCursorManifest('1.2.3', { shape: 'two-plugin' }));
-const twoPluginRemote = asCursor(renderCursorRemoteManifest('1.2.3', { sendTokenHeader: true }));
+const twoPluginRemote = asCursor(
+  renderCursorRemoteManifest('1.2.3', { shape: 'two-plugin', sendTokenHeader: true })
+);
 const withoutHeader = asCursor(
   renderCursorManifest('1.2.3', { shape: 'switching', sendTokenHeader: false })
 );
@@ -115,6 +161,25 @@ describe('Cursor manifest', () => {
       'AUTOMEM_MCP_URL',
       'AUTOMEM_MCP_TOKEN',
     ]);
+  });
+
+  // Cursor loads plugins enabled in Claude Code too, whatever its own catalog lists.
+  it('switching shape: automem-remote adds nothing to Cursor', () => {
+    const inert = renderCursorRemoteManifest('1.2.3', { shape: 'switching' });
+    expect(inert).toMatchObject({
+      name: 'automem-remote',
+      version: '1.2.3',
+      displayName: 'AutoMem (remote)',
+    });
+    // For any of these but mcpServers, leaving it out makes Cursor load the default folder.
+    expect(inert).toMatchObject({
+      mcpServers: {},
+      hooks: {},
+      rules: [],
+      skills: [],
+      commands: [],
+    });
+    expect(JSON.stringify(inert)).not.toMatch(/\$\{|variables/);
   });
 
   it('fallback (b): the same entry without the header', () => {
@@ -182,7 +247,10 @@ describe('Cursor manifest', () => {
 describe('form and listing copy', () => {
   const text = (fields: Record<string, Record<string, unknown>>, name: string) =>
     String(fields[name].description);
-  const local = renderClaudeManifest('1.2.3').userConfig as Record<string, Record<string, unknown>>;
+  const claudeForm = (plugin: 'automem' | 'automem-remote') =>
+    renderClaudeManifest('1.2.3', plugin).userConfig as Record<string, Record<string, unknown>>;
+  const local = claudeForm('automem');
+  const remote = claudeForm('automem-remote');
 
   it.each([
     ['Claude automem', text(local, 'api_url')],
@@ -195,6 +263,7 @@ describe('form and listing copy', () => {
   });
 
   it.each([
+    ['Claude automem-remote', text(remote, 'mcp_url')],
     ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_MCP_URL')],
     ['Cursor two-plugin', text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_URL')],
   ])('%s: the Remote MCP URL is the bridge, not the REST API', (_name, description) => {
@@ -204,6 +273,7 @@ describe('form and listing copy', () => {
   });
 
   it.each([
+    ['Claude automem-remote', text(remote, 'mcp_token')],
     ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_MCP_TOKEN')],
     ['Cursor two-plugin', text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_TOKEN')],
   ])('%s: the token goes in a header, never in the URL', (_name, description) => {
@@ -231,6 +301,12 @@ describe('form and listing copy', () => {
     for (const name of ['AUTOMEM_MCP_URL', 'AUTOMEM_MCP_TOKEN']) {
       expect(text(manifest.variables.properties, name)).not.toMatch(/export|environment/);
     }
+  });
+
+  it('says what automem-remote connects to', () => {
+    expect(renderClaudeManifest('1.2.3', 'automem-remote').description).toBe(
+      'Persistent memory across conversations through your remote AutoMem MCP bridge.'
+    );
   });
 
   it('pins every link', () => {

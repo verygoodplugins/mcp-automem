@@ -38,6 +38,9 @@ const FILES = [
   'plugins/automem/README.md',
   'plugins/automem/.claude-plugin/plugin.json',
   'plugins/automem/.cursor-plugin/plugin.json',
+  'plugins/automem-remote/README.md',
+  'plugins/automem-remote/.claude-plugin/plugin.json',
+  'plugins/automem-remote/.cursor-plugin/plugin.json',
   ...templates,
 ];
 

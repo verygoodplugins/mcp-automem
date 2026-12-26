@@ -1,6 +1,6 @@
 /**
- * Parity guard between templates/claude-code/settings.json and
- * plugins/automem/hooks/hooks.json.
+ * Parity guard between templates/claude-code/settings.json and the
+ * hooks/hooks.json of both Claude plugins.
  *
  * Two invariants:
  * 1. Neither shipped hook config references retired machinery — the
@@ -24,6 +24,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const CONFIGS = [
   ['templates/claude-code/settings.json', 'templates settings.json'],
   ['plugins/automem/hooks/hooks.json', 'plugin hooks.json'],
+  ['plugins/automem-remote/hooks/hooks.json', 'remote plugin hooks.json'],
 ] as const;
 
 type HookEntry = { command: string };
@@ -75,17 +76,17 @@ describe.each(CONFIGS)('%s', (configPath) => {
   });
 });
 
-describe('plugin hook commands', () => {
+describe.each(['plugins/automem', 'plugins/automem-remote'])('%s hook commands', (plugin) => {
   // Shell-form commands quote ${CLAUDE_PLUGIN_ROOT} per the plugin docs so
   // cache paths with spaces survive; strip quotes before path inspection.
-  const commands = shippedCommands('plugins/automem/hooks/hooks.json').map((command) =>
+  const commands = shippedCommands(`${plugin}/hooks/hooks.json`).map((command) =>
     command.replace(/"/g, '')
   );
 
   it.each(commands.filter((command) => command.startsWith('${CLAUDE_PLUGIN_ROOT}/')))(
     'direct plugin command points at an executable packaged script: %s',
     (command) => {
-      const relativeScript = command.replace('${CLAUDE_PLUGIN_ROOT}/', 'plugins/automem/');
+      const relativeScript = command.replace('${CLAUDE_PLUGIN_ROOT}/', `${plugin}/`);
       const mode = fs.statSync(path.join(REPO_ROOT, relativeScript)).mode;
       expect(mode & 0o111, `${relativeScript} is invoked directly and must be executable`).not.toBe(
         0
