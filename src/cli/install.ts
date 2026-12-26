@@ -15,19 +15,26 @@ import {
   CLAUDE_CODE_PLUGIN_REF,
   CLAUDE_QUICK,
   CLAUDE_SLOW,
+  claudeFolder,
   ensureClaudeMarketplace,
   isAlreadyPresent,
   listClaudePlugins,
   readClaudePluginOptions,
   updateClaudeMarketplace,
 } from './claude-plugin.js';
-import { claudeUserConfigPath } from './claude-remote.js';
+import {
+  claudeBridgeRemovalCommands,
+  claudeUserConfigPath,
+  hasRemotePlugin,
+} from './claude-remote.js';
+import { readCurrentConnection } from './current-connection.js';
 import { type CursorBlock, type CursorDoubling, decideCursorDoubling } from './cursor-doubling.js';
 import { InstallError, printableCause } from './install-error.js';
 import { bridgeCandidates, deploysToCloud } from './client-connections.js';
 import type { ClientConnections } from './client-connections.js';
-import type { PluginCommandRunner } from './connection.js';
+import type { PluginCommandRunner, RemoteConnection } from './connection.js';
 import { asksForRemote, type ConnectionOptions } from './connection-input.js';
+import { describeConnection, remoteClaudePluginSteps } from './remote-install.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { resolveCodexPaths } from './codex-config.js';
 import { applyCursorSetup } from './cursor.js';
@@ -474,6 +481,8 @@ export type InstallAction = {
   // Render `detail` in the plan review even though the action lists paths
   // (the plugin install's paths don't explain what `claude plugin install` does).
   showDetail?: true;
+  /** How the tool reaches AutoMem. Set when the run has more than local connections. */
+  connection?: string;
 };
 
 export type InstallPlan = {
@@ -489,6 +498,11 @@ export type InstallPlan = {
   // Deliberate --no-agent-install runs must not get the accidental-zero-agent
   // warning in the review.
   noAgentInstall: boolean;
+  /** False when every tool uses the MCP bridge: no API URL, no key and no .env. */
+  needsRest: boolean;
+  mcpUrl?: string;
+  /** Why a tool does not get the connection that was asked for. */
+  notes: string[];
   actions: InstallAction[];
 };
 
@@ -1390,6 +1404,13 @@ export function detectInstallEnvironment(options: DetectOptions = {}): InstallEn
   };
 }
 
+/** Said with the commands that take the bridge connection away before another one is added. */
+const bridgeGoesFirst = (homeDir: string): string =>
+  'They start with what takes away the MCP bridge connection that is there now, because with two connections every memory tool appears twice.' +
+  (hasRemotePlugin(homeDir)
+    ? ' The remote plugin still holds the bridge token, if one was saved for it.'
+    : '');
+
 // Plugin-mode tool pre-approval writes ~/.claude/settings.json. Do it only on a
 // machine that has Claude Code (`claude` on PATH, or an existing ~/.claude):
 // otherwise the printed /plugin commands are the whole step and nothing is
@@ -1432,8 +1453,28 @@ function hermesPaths(environment: InstallEnvironment, mode: HermesInstallMode): 
 function agentPaths(
   client: AgentClient,
   environment: InstallEnvironment,
-  options: Pick<ResolvedInstallOptions, 'hermesMode'>
+  options: Pick<ResolvedInstallOptions, 'hermesMode'>,
+  connection?: RemoteConnection
 ): string[] {
+  if (connection) {
+    const { codex, hermes } = environment.clientRoots;
+    return [
+      ...agentPaths(client, environment, options).filter(
+        (file) => file !== resolveCodexPaths({ dir: codex }).connectionPath
+      ),
+      ...(client === 'hermes' && connection.auth === 'header' && options.hermesMode === 'mcp'
+        ? [path.join(hermes, '.env')]
+        : []),
+      ...(client === 'claude-code' ? [claudeUserConfigPath(environment.homeDir)] : []),
+      // The record of the entry, and the token in header mode.
+      path.join(
+        client === 'claude-code'
+          ? claudeFolder(environment.homeDir)
+          : environment.clientRoots[client],
+        'automem'
+      ),
+    ];
+  }
   switch (client) {
     case 'codex':
       return [
@@ -1511,9 +1552,14 @@ export function buildInstallPlan(params: {
   cursorLocalPlugin?: CursorLocalPluginPlan;
   /** Why Cursor stays as it is. */
   cursorBlocked?: CursorBlock;
+  /** Without it every tool gets a local connection. */
+  connections?: ClientConnections | 'pending';
 }): InstallPlan {
   const options = pinLocalInstallOptions(params.options);
   const { environment } = params;
+  const pending = params.connections === 'pending';
+  const connections = params.connections === 'pending' ? undefined : params.connections;
+  const needsRest = connections?.needsRest ?? true;
   const localDir = options.localDir ?? defaultLocalDir(environment.homeDir);
   // A custom --endpoint is not a local Compose host-port setting. Inherited env
   // URLs are pinned above; only an explicit flag is a contradiction.
@@ -1579,18 +1625,21 @@ export function buildInstallPlan(params: {
     });
   }
 
-  actions.push({
-    kind: 'write-env',
-    title: 'Write AutoMem environment',
-    detail: `Persist AUTOMEM_API_URL=${endpoint ?? '<prompted>'}${
-      options.apiKey ? ` and AUTOMEM_API_KEY=${displayKey(options.apiKey)}` : ''
-    } in .env for local MCP runs.`,
-    paths: [path.join(environment.cwd, '.env')],
-    secret: Boolean(options.apiKey),
-  });
+  if (needsRest) {
+    actions.push({
+      kind: 'write-env',
+      title: 'Write AutoMem environment',
+      detail: `Persist AUTOMEM_API_URL=${endpoint ?? '<prompted>'}${
+        options.apiKey ? ` and AUTOMEM_API_KEY=${displayKey(options.apiKey)}` : ''
+      } in .env for local MCP runs.`,
+      paths: [path.join(environment.cwd, '.env')],
+      secret: Boolean(options.apiKey),
+    });
+  }
 
   if (!options.noAgentInstall) {
     for (const client of options.clients) {
+      const connection = connections?.remote.get(client);
       // Claude Code plugin mode installs through `claude plugin …` (or the
       // /plugin slash commands when the binary is absent). Either way the
       // installer itself writes only the settings.json allow rules that
@@ -1604,8 +1653,9 @@ export function buildInstallPlan(params: {
           actions.push({
             kind: 'install-agent',
             title: 'Install the Claude Code plugin (recommended)',
-            detail:
-              'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled and auto-update), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.',
+            detail: connection
+              ? 'Add the marketplace, install the automem-remote plugin via `claude plugin install` (hooks and skill come bundled), save the address of the MCP bridge and any token in Claude Code, pre-approve its memory tools, and turn the local AutoMem plugin off.'
+              : 'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled and auto-update), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.',
             client,
             paths: pluginPaths,
             showDetail: true,
@@ -1615,15 +1665,23 @@ export function buildInstallPlan(params: {
           // Pre-approval only runs where Claude Code already has a ~/.claude:
           // a machine without Claude Code gets no Claude Code files.
           const preApprove = shouldPreApproveClaudeCodePlugin(environment);
+          const { homeDir } = environment;
+          const goFirst = claudeBridgeRemovalCommands(homeDir);
+          const detail = preApprove
+            ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks, and auto-updates. The installer will update settings.json and pre-approve its memory tools.'
+            : 'Run these inside Claude Code — the plugin bundles the MCP server, hooks, and auto-updates.';
           actions.push({
             kind: 'manual-step',
             title: 'Install the Claude Code plugin (recommended)',
-            detail: preApprove
-              ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks, and auto-updates. The installer will update settings.json and pre-approve its memory tools.'
-              : 'Run these inside Claude Code — the plugin bundles the MCP server, hooks, and auto-updates.',
+            detail: goFirst.length > 0 ? `${detail} ${bridgeGoesFirst(homeDir)}` : detail,
             client,
             paths: preApprove ? pluginPaths : [],
-            commands: [...CLAUDE_CODE_PLUGIN_COMMANDS],
+            commands: [
+              ...goFirst,
+              ...(connection
+                ? remoteClaudePluginSteps(connection).slice(0, 2)
+                : CLAUDE_CODE_PLUGIN_COMMANDS),
+            ],
           });
         }
         continue;
@@ -1640,7 +1698,7 @@ export function buildInstallPlan(params: {
         continue;
       }
       if (client === 'cursor' && options.cursorMode === 'plugin') {
-        actions.push(...cursorPluginActions(environment, params.cursorFileInstall));
+        actions.push(...cursorPluginActions(environment, params.cursorFileInstall, connection));
         continue;
       }
       actions.push({
@@ -1653,12 +1711,12 @@ export function buildInstallPlan(params: {
               ? 'Write the settings-level Claude Code hooks + permissions (plugin is the recommended alternative).'
               : `Run the ${clientLabel(client)} AutoMem installer with reviewed paths and backups.`,
         client,
-        paths: agentPaths(client, environment, options),
+        paths: agentPaths(client, environment, options, connection),
       });
       if (client === 'cursor' && params.cursorLocalPlugin) {
         actions.push(cursorLocalPluginAction(params.cursorLocalPlugin));
       }
-      if (client === 'grok') {
+      if (client === 'grok' && !connection) {
         // `grok` is the Grok Build CLI. Grok Bot (mobile) installs the shared plugin
         // through its own catalog, which no CLI can drive, so it is a guided step.
         actions.push({
@@ -1672,8 +1730,36 @@ export function buildInstallPlan(params: {
     }
   }
 
+  const candidates = pending ? bridgeCandidates(options) : [];
+  const showConnections = pending || Boolean(connections?.remote.size);
+  for (const client of options.clients) {
+    const action = actions.find((item) => item.client === client);
+    if (!action || (client === 'cursor' && params.cursorBlocked)) continue;
+    const connection = connections?.remote.get(client);
+    // Only `claude` itself takes a server or a plugin away.
+    const byHand = client === 'claude-code' && !environment.prerequisites.claude;
+    if (action.client === 'claude-code' && !connection) continue;
+    const current = readCurrentConnection(client, environment);
+    const undecided = candidates.includes(client);
+    const old =
+      current.bridge && !connection
+        ? 'the current MCP bridge connection'
+        : current.local && connection
+          ? 'the current local connection'
+          : undefined;
+    const replaced =
+      old && (byHand ? `${old} goes only with steps that you do by hand` : `replaces ${old}`);
+    if (!showConnections && !replaced) continue;
+    action.connection = [
+      undecided ? 'chosen after the deployment is checked' : describeConnection(connection),
+      ...(replaced ? [replaced] : []),
+    ].join('; ');
+  }
+
   return {
     target: options.target,
+    needsRest,
+    mcpUrl: [...(connections?.remote.values() ?? [])][0]?.mcpUrl,
     endpoint,
     apiKeyProvided: Boolean(options.apiKey),
     localDir,
@@ -1683,6 +1769,7 @@ export function buildInstallPlan(params: {
     ),
     dryRun: options.dryRun,
     noAgentInstall: Boolean(options.noAgentInstall),
+    notes: connections?.notes ?? [],
     actions,
   };
 }
@@ -1785,18 +1872,20 @@ function planCursorDoubling(
 
 function cursorPluginActions(
   environment: InstallEnvironment,
-  fileInstall: CursorFileInstallPlan | undefined
+  fileInstall: CursorFileInstallPlan | undefined,
+  connection?: RemoteConnection
 ): InstallAction[] {
   const actions: InstallAction[] = [
     {
       kind: 'install-agent',
       title: 'Install the Cursor plugin (recommended)',
-      detail:
-        "Install the AutoMem plugin and save its connection in a private file inside Cursor's local plugins folder.",
+      detail: connection
+        ? "Install the AutoMem plugin, connected to the MCP bridge, in Cursor's local plugins folder."
+        : "Install the AutoMem plugin and save its connection in a private file inside Cursor's local plugins folder.",
       client: 'cursor',
       paths: [
         cursorLocalPluginDir(environment.homeDir),
-        cursorPluginConnectionPath(environment.homeDir),
+        ...(connection ? [] : [cursorPluginConnectionPath(environment.homeDir)]),
       ],
     },
   ];
@@ -2972,6 +3061,13 @@ function renderActionDetail(
   plan: InstallPlan,
   theme: RenderTheme
 ): string[] {
+  const lines = renderOwnDetail(action, plan, theme);
+  return action.connection
+    ? [...lines, `     ${theme.style.dim(`connection: ${action.connection}`)}`]
+    : lines;
+}
+
+function renderOwnDetail(action: InstallAction, plan: InstallPlan, theme: RenderTheme): string[] {
   const detail = (value: string): string => `     ${theme.style.dim(value)}`;
   const endpoint = (plan.endpoint ?? '<prompted>').replace(/\/$/, '');
   switch (action.kind) {
@@ -3036,8 +3132,9 @@ export function renderInstallPlan(
   }${plan.dryRun ? ' · dry run' : ''}`;
   out.push(`  ${theme.style.dim(chip)}`, '');
 
-  const rows: TableRow[] = [
-    { label: 'setup', value: targetLabel(plan.target), status: 'ok' },
+  const rows: TableRow[] = [{ label: 'setup', value: targetLabel(plan.target), status: 'ok' }];
+  if (plan.mcpUrl) rows.push({ label: 'mcp bridge', value: plan.mcpUrl, status: 'ok' });
+  const apiRows: TableRow[] = [
     {
       label: 'endpoint',
       // A cloud plan's endpoint arrives during setup — expected, not a warning.
@@ -3052,6 +3149,7 @@ export function renderInstallPlan(
       status: 'muted',
     },
   ];
+  if (plan.needsRest) rows.push(...apiRows);
   if (plan.target === 'local') {
     rows.push({ label: 'server', value: theme.style.dim(tildify(plan.localDir)), status: 'muted' });
   }
@@ -3090,6 +3188,11 @@ export function renderInstallPlan(
       writesFiles = true;
       out.push(`     ${theme.style.dim(tildify(filePath))}`);
     }
+  }
+
+  if (plan.notes.length > 0) {
+    out.push('', sectionTitle('Please note', theme));
+    out.push(...plan.notes.map((note) => `  ${theme.style.yellow(note)}`));
   }
 
   if (writesFiles) {
@@ -3525,6 +3628,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       cursorFileInstall: doubling.files,
       cursorLocalPlugin: doubling.plugin,
       cursorBlocked: doubling.blocked,
+      connections,
     });
     process.stdout.write(`\n${renderInstallPlan(plan)}\n`);
     writeStatus('No TTY detected. Re-run with --yes (or AUTOMEM_YES=1) to apply automatically.');
@@ -3608,6 +3712,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       cursorFileInstall: doubling.files,
       cursorLocalPlugin: doubling.plugin,
       cursorBlocked: doubling.blocked,
+      connections,
     });
     // Deliberate, typed reveal: prose types in a word at a time, rules/tables snap
     // in whole. Slower than a dump so the review reads as it builds.
@@ -4182,7 +4287,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     nextSteps.push(`Docs: ${theme.link('https://automem.ai')}`);
     if (claudePluginIsManual) {
       nextSteps.push('Claude Code plugin — run these inside Claude Code:');
-      for (const cmd of CLAUDE_CODE_PLUGIN_COMMANDS) {
+      const goFirst = claudeBridgeRemovalCommands(environment.homeDir);
+      if (goFirst.length > 0) nextSteps.push(`  ${bridgeGoesFirst(environment.homeDir)}`);
+      for (const cmd of [...goFirst, ...CLAUDE_CODE_PLUGIN_COMMANDS]) {
         nextSteps.push(`  ${cmd}`);
       }
       if (apiKey) nextSteps.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
