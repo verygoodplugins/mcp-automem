@@ -3,21 +3,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { Connection } from '../../src/cli/connection.js';
+import { applyCopilotSetup } from '../../src/cli/copilot.js';
 import { HOST_SMOKE_SPECS } from '../helpers/host-specs.js';
-
-function hasCopilotCli(): boolean {
-  return spawnSync('copilot', ['--version'], { encoding: 'utf8', timeout: 5_000 }).status === 0;
-}
+import { hasHostCli, hostCliEnv } from '../helpers/host-smoke.js';
 
 function runCopilot(home: string, args: string[]) {
   return spawnSync('copilot', args, {
     encoding: 'utf8',
     timeout: 15_000,
-    env: { ...process.env, COPILOT_HOME: home },
+    // Not this repository, whose own MCP files Copilot would load as well.
+    cwd: home,
+    env: hostCliEnv(home, { COPILOT_HOME: home }),
   });
 }
 
-describe.runIf(hasCopilotCli())('Copilot CLI real MCP configuration boundary', () => {
+describe.runIf(hasHostCli('copilot'))('Copilot CLI real MCP configuration boundary', () => {
   const homes: string[] = [];
 
   afterEach(() => {
@@ -56,5 +57,34 @@ describe.runIf(hasCopilotCli())('Copilot CLI real MCP configuration boundary', (
       'automem-store_memory',
       'automem-update_memory',
     ]);
+  });
+  it.each<[string, Connection, Record<string, unknown>]>([
+    [
+      'local',
+      { transport: 'stdio', apiUrl: 'https://api.example', apiKey: 'fake-rest-key' },
+      { type: 'local', command: 'npx' },
+    ],
+    [
+      'OAuth',
+      { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example/mcp' },
+      { type: 'http', url: 'https://b.example/mcp' },
+    ],
+    [
+      'header',
+      {
+        transport: 'remote',
+        auth: 'header',
+        mcpUrl: 'https://b.example/mcp',
+        token: 'fake-bridge-token',
+      },
+      { type: 'http', headers: { 'X-API-Key': 'fake-bridge-token' } },
+    ],
+  ])('reads the %s entry that setup writes', async (_mode, connection, expected) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-copilot-host-'));
+    homes.push(home);
+    await applyCopilotSetup({ targetDir: home, connection, quiet: true });
+    const inspected = runCopilot(home, ['mcp', 'get', 'automem', '--json']);
+    expect(inspected.status, inspected.stderr).toBe(0);
+    expect(JSON.parse(inspected.stdout).automem).toMatchObject({ ...expected, tools: ['*'] });
   });
 });

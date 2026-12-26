@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { applyCursorSetup } from './cursor.js';
-import { applyClaudeCodeSetup } from './claude-code.js';
-import { applyCopilotSetup } from './copilot.js';
+import { runCursorSetupWithNotes } from './cursor.js';
+import { runClaudeCodeSetupWithNotes } from './claude-code.js';
+import { runCopilotSetupWithNotes } from './copilot.js';
 import { resolveCopilotHome } from './hook-model.js';
 
 interface MigrateOptions {
@@ -146,20 +146,23 @@ export async function runMigration(options: MigrateOptions): Promise<void> {
 
   // Perform migration
   if (options.to === 'cursor') {
-    await applyCursorSetup({
+    await runCursorSetupWithNotes({
       projectDir,
       targetDir: path.join(projectDir, '.cursor', 'rules'),
+      keepRemote: true,
       dryRun: options.dryRun,
       quiet: options.quiet,
     });
   } else if (options.to === 'claude-code') {
-    await applyClaudeCodeSetup({
+    await runClaudeCodeSetupWithNotes({
       dryRun: options.dryRun,
       yes: options.yes,
+      quiet: options.quiet,
     });
   } else if (options.to === 'copilot') {
-    await applyCopilotSetup({
+    await runCopilotSetupWithNotes({
       targetDir: resolveCopilotHome(),
+      keepRemote: true,
       dryRun: options.dryRun,
       yes: options.yes,
       quiet: options.quiet,

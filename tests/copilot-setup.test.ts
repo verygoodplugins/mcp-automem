@@ -16,6 +16,16 @@ import {
   runCopilotSetup,
 } from '../src/cli/copilot.js';
 import type { CopilotHookFile } from '../src/cli/copilot.js';
+import { startFakeBridge, type FakeBridge } from './helpers/fake-bridge.js';
+import { isOwnerOnly, liveFilesContaining, snapshot } from './helpers/file-scan.js';
+
+// Setup writes the AutoMem URL and key of the environment into the config.
+beforeEach(() => {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, '');
+  }
+});
+afterEach(() => vi.unstubAllEnvs());
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-setup-test-'));
@@ -794,4 +804,259 @@ describe('copilot --help', () => {
     expect(stdout.join('\n')).toBe(COPILOT_USAGE);
     expect(exitSpy).not.toHaveBeenCalled();
   });
+});
+
+describe('the AutoMem server in mcp-config.json', () => {
+  let targetDir: string;
+  let bridge: FakeBridge | undefined;
+  const URL = 'https://b.example/mcp';
+  const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: URL } as const;
+  const header = { ...oauth, auth: 'header', token: 'fake-bridge-token' } as const;
+  const config = () => path.join(targetDir, 'mcp-config.json');
+  const readMcp = () => JSON.parse(fs.readFileSync(config(), 'utf8')).mcpServers;
+  const seed = (mcpServers: unknown) =>
+    fs.writeFileSync(config(), JSON.stringify({ mcpServers }), { mode: 0o644 });
+  const localEntry = (url: string, key: string) => ({
+    type: 'local',
+    command: 'npx',
+    args: ['-y', '@verygoodplugins/mcp-automem@0.15.0'],
+    env: { AUTOMEM_API_URL: url, AUTOMEM_API_KEY: key },
+    tools: ['*'],
+  });
+
+  beforeEach(() => {
+    targetDir = createTempDir();
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await bridge?.close();
+    bridge = undefined;
+    cleanupDir(targetDir);
+  });
+
+  it('registers a local server by default', async () => {
+    await applyCopilotSetup({ targetDir, quiet: true });
+    expect(readMcp().automem).toMatchObject({ type: 'local', command: 'npx', tools: ['*'] });
+    // Blank, or a key in the shell for another server would reach this one.
+    expect(readMcp().automem.env).toEqual({
+      AUTOMEM_API_URL: 'http://127.0.0.1:8001',
+      AUTOMEM_API_KEY: '',
+      AUTOMEM_API_TOKEN: '',
+    });
+  });
+
+  it('header mode holds the token itself, in an owner-only file', async () => {
+    seed({});
+    await applyCopilotSetup({ targetDir, connection: header, quiet: true });
+    expect(readMcp().automem).toEqual({
+      type: 'http',
+      url: URL,
+      headers: { 'X-API-Key': 'fake-bridge-token' },
+      tools: ['*'],
+    });
+    expect(liveFilesContaining(targetDir, 'fake-bridge-token')).toEqual([config()]);
+    expect(isOwnerOnly(config())).toBe(true);
+  });
+
+  it('OAuth mode writes no header and names the sign-in', async () => {
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await applyCopilotSetup({ targetDir, connection: oauth });
+    expect(readMcp().automem).toEqual({ type: 'http', url: URL, tools: ['*'] });
+    expect(printed.mock.calls.join('\n')).toContain('/mcp auth automem');
+    // VS Code does not look in a folder of the user's choice.
+    expect(printed.mock.calls.join('\n')).not.toContain('.vscode/mcp.json');
+    vi.stubEnv('COPILOT_HOME', targetDir);
+    await applyCopilotSetup({ connection: oauth });
+    expect(printed.mock.calls.join('\n')).toContain('If VS Code shows every memory tool twice');
+  });
+
+  it('a re-run keeps the saved URL, key and hidden tools', async () => {
+    const tools = ['recall_memory', 'store_memory'];
+    seed({ automem: { ...localEntry('https://api.example', 'fake-saved-key'), tools } });
+    await applyCopilotSetup({ targetDir, quiet: true });
+    expect(readMcp().automem).toMatchObject({
+      env: { AUTOMEM_API_URL: 'https://api.example', AUTOMEM_API_KEY: 'fake-saved-key' },
+      tools,
+    });
+  });
+
+  it('--endpoint for another host drops the saved key', async () => {
+    seed({ automem: localEntry('https://api.example', 'fake-saved-key') });
+    vi.stubEnv('AUTOMEM_API_URL', 'https://third.example');
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-third-key');
+    await runCopilotSetup(['--dir', targetDir, '--endpoint', 'https://new.example', '--quiet']);
+    expect(readMcp().automem.env).toMatchObject({
+      AUTOMEM_API_URL: 'https://new.example',
+      AUTOMEM_API_KEY: '',
+    });
+  });
+
+  it('replaces our entry under the older name memory, and keeps a foreign one', async () => {
+    seed({ memory: localEntry('https://api.example', 'fake-saved-key') });
+    await applyCopilotSetup({ targetDir, quiet: true });
+    expect(Object.keys(readMcp())).toEqual(['automem']);
+    expect(readMcp().automem.env.AUTOMEM_API_KEY).toBe('fake-saved-key');
+
+    const foreign = { command: 'npx', args: ['other-memory-server'], tools: ['one'] };
+    seed({ memory: foreign });
+    await applyCopilotSetup({ targetDir, quiet: true });
+    expect(readMcp()).toMatchObject({ memory: foreign, automem: { tools: ['*'] } });
+  });
+
+  it('takes the API URL and key from every entry that it replaces', async () => {
+    const run = (...args: string[]) => runCopilotSetup(['--dir', targetDir, '--quiet', ...args]);
+    const saved = () => {
+      expect(Object.keys(readMcp())).toEqual(['automem']);
+      const { AUTOMEM_API_URL, AUTOMEM_API_KEY } = readMcp().automem.env;
+      return [AUTOMEM_API_URL, AUTOMEM_API_KEY];
+    };
+    const withoutKey = localEntry('https://api.example', '');
+    const withKey = localEntry('https://api.example', 'fake-saved-key');
+    seed({ memory: withKey, automem: withoutKey });
+    await run();
+    expect(saved()).toEqual(['https://api.example', 'fake-saved-key']);
+
+    const other = localEntry('https://two.example', 'fake-second-key');
+    const otherKey = localEntry('https://api.example', 'fake-second-key');
+    for (const second of [other, otherKey]) {
+      seed({ automem: withKey, memory: second });
+      const before = snapshot(targetDir);
+      for (const flags of [['--dry-run'], []]) {
+        const error = await run(...flags).catch((it: Error) => it.message);
+        expect(error).toMatch(/have different API URLs or keys/);
+        expect(error).not.toMatch(/fake-|two\.example/);
+      }
+      expect(snapshot(targetDir)).toEqual(before);
+    }
+    seed({ automem: withKey, memory: other });
+    await run('--endpoint', 'https://two.example');
+    expect(saved()).toEqual(['https://two.example', 'fake-second-key']);
+  });
+
+  it('adds no second AutoMem server beside one with a name of its own', async () => {
+    const mine = localEntry('https://api.example', 'fake-saved-key');
+    for (const servers of [{ brain: mine }, { brain: mine, automem: mine }]) {
+      seed(servers);
+      const before = snapshot(targetDir);
+      for (const connection of [undefined, oauth]) {
+        await expect(applyCopilotSetup({ targetDir, connection, quiet: true })).rejects.toThrow(
+          'already has one, "brain"'
+        );
+      }
+      expect(snapshot(targetDir)).toEqual(before);
+    }
+  });
+
+  it('puts one entry in the place of a hand-written memory entry for the same bridge', async () => {
+    seed({ memory: { type: 'http', url: `${URL}/` } });
+    const { notes } = await applyCopilotSetup({ targetDir, connection: oauth, quiet: true });
+    expect(Object.keys(readMcp())).toEqual(['automem']);
+    expect(notes).toEqual([expect.stringMatching(/^Removed the AutoMem server "memory" from/)]);
+  });
+
+  it('adds no local server beside a remote one named memory, unless a flag asks for it', async () => {
+    const memory = { type: 'http', url: 'https://mine.example/mcp' };
+    seed({ memory });
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const command = (...args: string[]) =>
+      runCopilotSetup(['--dir', targetDir, '--quiet', ...args]);
+    await command();
+    expect(readMcp()).toEqual({ memory });
+    expect(said.mock.calls.join()).toContain('Left the remote MCP server "memory"');
+    await command('--endpoint', 'https://api.example');
+    expect(Object.keys(readMcp())).toEqual(['memory', 'automem']);
+    expect(said.mock.calls.join()).toContain('or every memory tool appears twice');
+  });
+
+  it('stops on a config it cannot read before it writes a hook, and does not repeat it', async () => {
+    fs.writeFileSync(config(), '{"mcpServers": {"x": fake-saved-key');
+    const before = snapshot(targetDir);
+    for (const connection of [undefined, header]) {
+      const run = applyCopilotSetup({ targetDir, connection, quiet: true });
+      await expect(run).rejects.toThrow('Cannot read valid JSON');
+      await expect(run).rejects.not.toThrow('fake-saved-key');
+    }
+    expect(snapshot(targetDir)).toEqual(before);
+  });
+
+  it('refuses an API URL that carries a key, without repeating it', async () => {
+    const run = runCopilotSetup([
+      ...['--dir', targetDir, '--quiet'],
+      ...['--endpoint', 'https://api.example/?api_key=fake-url-secret'],
+    ]);
+    await expect(run).rejects.toThrow('must not contain credentials');
+    await expect(run).rejects.not.toThrow('fake-url-secret');
+    expect(fs.readdirSync(targetDir)).toEqual([]);
+  });
+
+  it('takes the bridge flags, and the token only from the environment', async () => {
+    bridge = await startFakeBridge();
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    const flags = ['--dir', targetDir, '--quiet', '--mcp-url', bridge.mcpUrl];
+    await expect(runCopilotSetup([...flags, '--auth', 'header'])).rejects.toThrow(
+      'AUTOMEM_MCP_TOKEN'
+    );
+    expect(fs.readdirSync(targetDir)).toEqual([]);
+
+    vi.stubEnv('AUTOMEM_MCP_TOKEN', 'fake-bridge-token');
+    await runCopilotSetup([...flags, '--auth', 'header']);
+    expect(readMcp().automem.headers).toEqual({ 'X-API-Key': 'fake-bridge-token' });
+    await runCopilotSetup(flags);
+    expect(readMcp().automem).toEqual({ type: 'http', url: bridge.mcpUrl, tools: ['*'] });
+    expect(JSON.stringify(bridge.requests)).not.toContain('fake-rest-key');
+    expect(liveFilesContaining(targetDir, 'fake-rest-key')).toEqual([]);
+  });
+
+  it.each([[], ['--auth', 'oauth'], ['--transport', 'remote']])(
+    'stops when the bridge has no OAuth, and keeps the entry for it: %j',
+    async (...flags) => {
+      bridge = await startFakeBridge({ auth: 'header-only' });
+      vi.stubEnv('AUTOMEM_API_URL', 'https://api.example');
+      vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+      vi.stubEnv('AUTOMEM_MCP_TOKEN', 'fake-bridge-token');
+      const run = (...more: string[]) =>
+        runCopilotSetup(['--dir', targetDir, '--quiet', '--mcp-url', bridge!.mcpUrl, ...more]);
+      await expect(run(...flags)).rejects.toThrow(/MCP_OAUTH_SECRET.*--auth header/);
+      expect(fs.readdirSync(targetDir)).toEqual([]);
+      await run('--auth', 'header');
+      const before = snapshot(targetDir);
+      await expect(run(...flags)).rejects.toThrow('--auth header');
+      expect(snapshot(targetDir)).toEqual(before);
+    }
+  );
+
+  it('says with --quiet too what the bridge does not support, on stderr', async () => {
+    bridge = await startFakeBridge();
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runCopilotSetup(['--dir', targetDir, '--quiet', '--mcp-url', bridge.mcpUrl]);
+    expect(said.mock.calls.join()).toContain('If this MCP bridge is AutoMem 0.17');
+  });
+
+  it('has no --api-key flag and says what to use', async () => {
+    for (const flag of [['--api-key', 'fake-argv-key'], ['--api-key=fake-argv-key']]) {
+      const run = runCopilotSetup(['--dir', targetDir, ...flag]);
+      await expect(run).rejects.toThrow('AUTOMEM_API_KEY');
+      await expect(run).rejects.not.toThrow('fake-argv-key');
+    }
+    expect(COPILOT_USAGE).not.toContain('--api-key');
+    expect(fs.readdirSync(targetDir)).toEqual([]);
+  });
+});
+
+it('fails with an error, not with an exit, when a template of the package is damaged', async () => {
+  // So that the command can still name the backups that it made.
+  const tempDir = createTempDir();
+  const read = fs.readFileSync;
+  const spy = vi
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation(((file: string, ...rest: []) =>
+      /copilot.hooks.*\.json$/.test(String(file)) ? '{' : read(file, ...rest)) as never);
+  try {
+    await expect(applyCopilotSetup({ targetDir: tempDir, yes: true, quiet: true })).rejects.toThrow(
+      'Cannot parse template'
+    );
+  } finally {
+    spy.mockRestore();
+    cleanupDir(tempDir);
+  }
 });
