@@ -251,6 +251,22 @@ function isInitializeResult(text: string): boolean {
   }
 }
 
+/**
+ * The data of each event so far. One event can spread its data over several lines. The last
+ * one may still be incomplete: a stream can also end, or pause, without the blank line.
+ */
+const eventsOf = (stream: string): string[] =>
+  stream
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .map((event) =>
+      event
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5))
+        .join('\n')
+    );
+
 /** Whether a body holds an `initialize` result. An event stream may stay open after it. */
 async function readsInitializeResult(
   response: EndpointFetchResponse,
@@ -258,11 +274,7 @@ async function readsInitializeResult(
 ): Promise<boolean> {
   const isEventStream = /^text\/event-stream\b/i.test(response.headers?.get('content-type') ?? '');
   const hasResult = (text: string) =>
-    isEventStream
-      ? text
-          .split(/\r\n|\r|\n/)
-          .some((line) => line.startsWith('data:') && isInitializeResult(line.slice(5)))
-      : isInitializeResult(text);
+    isEventStream ? eventsOf(text).some(isInitializeResult) : isInitializeResult(text);
 
   const reader = response.body?.getReader?.();
   if (!reader) return hasResult(await raceAbort(response.text?.() ?? Promise.resolve('')));
