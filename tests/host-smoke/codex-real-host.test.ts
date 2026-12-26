@@ -62,7 +62,8 @@ describe('Codex host contract', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
-    fs.rmSync(root, { recursive: true, force: true });
+    // Codex can exit while its background git plugin sync still writes here, so retry the delete.
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it('runs the configured MCP server against the isolated AutoMem API', async () => {

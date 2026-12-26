@@ -89,10 +89,9 @@ describe('CLI Smoke Tests', () => {
         'AUTOMEM_API_URL=http://127.0.0.1:8001\nAUTOMEM_API_KEY=sk-test\n'
       );
 
-      const result = runCli(['not-a-real-command'], {
-        cwd: testDir,
-        timeout: 1000,
-      });
+      // No short time limit: a CLI that fell through to server mode would hang, be
+      // stopped at runCli's own limit, and fail on the empty stderr below.
+      const result = runCli(['not-a-real-command'], { cwd: testDir });
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe('');
