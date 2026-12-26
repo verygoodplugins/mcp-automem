@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasCursorPluginLoader, loadCursorPlugins } from '../helpers/cursor-plugin-loader.js';
 import {
   fakeMemoryId,
   localMcpServerCommand,
@@ -14,11 +14,6 @@ const ROOT = path.resolve(__dirname, '../..');
 const PLUGIN = path.join(ROOT, 'plugins/automem');
 const MANIFEST_PATH = 'plugins/automem/.cursor-plugin/plugin.json';
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_PATH), 'utf8'));
-// Grok Bot bundles this parser inside its host executable. Cursor also ships it as
-// a callable module: exercise the installed host when available, without signing
-// in or changing the developer's actual plugin/config directories.
-const LOADER =
-  '/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs';
 
 describe('Grok Bot plugin contract', () => {
   it('ships a branded listing with declared configuration and an optional key', () => {
@@ -120,7 +115,10 @@ describe('Grok Bot plugin contract', () => {
   });
 });
 
-describe.skipIf(!fs.existsSync(LOADER))('installed Cursor/Grok Bot plugin parser', () => {
+// Grok Bot bundles this parser inside its host executable. Cursor also ships it as
+// a callable module: exercise the installed host when available, without signing
+// in or changing the developer's actual plugin/config directories.
+describe.skipIf(!hasCursorPluginLoader)('installed Cursor/Grok Bot plugin parser', () => {
   let home: string;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-grok-bot-'));
@@ -142,8 +140,7 @@ describe.skipIf(!fs.existsSync(LOADER))('installed Cursor/Grok Bot plugin parser
     async (key) => {
       vi.stubEnv('AUTOMEM_API_URL', 'https://automem.example');
       vi.stubEnv('AUTOMEM_API_KEY', key);
-      const { loadPlugins } = createRequire(import.meta.url)(LOADER);
-      const loaded = await loadPlugins({ roots: [], home, backend: null, userLocal: true });
+      const loaded = await loadCursorPlugins(home);
       expect(loaded.failures).toEqual([]);
       expect(loaded.plugins).toHaveLength(1);
       const plugin = loaded.plugins[0];
