@@ -9,7 +9,12 @@ import {
   DEFAULT_AGENT_CLIENTS,
   type AgentClient,
 } from './clients.js';
-import { applyClaudeCodePluginPermissions, applyClaudeCodeSetup } from './claude-code.js';
+import {
+  applyClaudeCodePluginPermissions,
+  applyClaudeCodeSetup,
+  dropRemotePluginRules,
+  findKeptClaudeServer,
+} from './claude-code.js';
 import { applyCodexSetup } from './codex.js';
 import {
   CLAUDE_CODE_PLUGIN_REF,
@@ -24,8 +29,14 @@ import {
 } from './claude-plugin.js';
 import {
   claudeBridgeRemovalCommands,
+  claudeProjectSteps,
   claudeUserConfigPath,
+  findDoubledUserServers,
   hasRemotePlugin,
+  localServerNote,
+  removeClaudeBridge,
+  removeClaudeUserServer,
+  settleLocalClaudePlugin,
 } from './claude-remote.js';
 import { readCurrentConnection } from './current-connection.js';
 import { type CursorBlock, type CursorDoubling, decideCursorDoubling } from './cursor-doubling.js';
@@ -1411,6 +1422,35 @@ const bridgeGoesFirst = (homeDir: string): string =>
     ? ' The remote plugin still holds the bridge token, if one was saved for it.'
     : '');
 
+/** Why the Claude Code plugin cannot go beside a server that the user has. Reads only. */
+function claudePluginRefusal(
+  homeDir: string,
+  mcpUrl: string | undefined,
+  runCommand: PluginCommandRunner
+): InstallError | undefined {
+  try {
+    findDoubledUserServers({ homeDir, name: '', mcpUrl, runCommand });
+    return undefined;
+  } catch (error) {
+    if (error instanceof InstallError) return error;
+    throw error;
+  }
+}
+
+/** For a machine on which the installer found no `claude`. */
+const NO_CLAUDE: PluginCommandRunner = () => ({ code: 127, stdout: '', stderr: '' });
+
+/** Names a remote server `memory` that stays and that the installer cannot show to be its own. */
+function strangerMemoryNote(homeDir: string, keptEntry = false): string | undefined {
+  if (keptEntry) {
+    return `Claude Code: a server in ${claudeUserConfigPath(homeDir)} has the name that the installer used, but it is not the entry that the installer recorded, so it was left there. It may be a second AutoMem server. If it is AutoMem, remove it.`;
+  }
+  const server = findKeptClaudeServer(homeDir);
+  return server && !server.recorded
+    ? `Claude Code: ${server.text.replace(/^Left/, 'left')}`
+    : undefined;
+}
+
 // Plugin-mode tool pre-approval writes ~/.claude/settings.json. Do it only on a
 // machine that has Claude Code (`claude` on PATH, or an existing ~/.claude):
 // otherwise the printed /plugin commands are the whole step and nothing is
@@ -1666,6 +1706,17 @@ export function buildInstallPlan(params: {
           // a machine without Claude Code gets no Claude Code files.
           const preApprove = shouldPreApproveClaudeCodePlugin(environment);
           const { homeDir } = environment;
+          const refusal = claudePluginRefusal(homeDir, connection?.mcpUrl, NO_CLAUDE);
+          if (refusal) {
+            actions.push({
+              kind: 'manual-step',
+              title: 'Claude Code stays as it is: AutoMem would load twice',
+              detail: `${refusal.message} ${refusal.hint ?? ''}`.trimEnd(),
+              client,
+              paths: [],
+            });
+            continue;
+          }
           const goFirst = claudeBridgeRemovalCommands(homeDir);
           const detail = preApprove
             ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks, and auto-updates. The installer will update settings.json and pre-approve its memory tools.'
@@ -1738,7 +1789,13 @@ export function buildInstallPlan(params: {
     const connection = connections?.remote.get(client);
     // Only `claude` itself takes a server or a plugin away.
     const byHand = client === 'claude-code' && !environment.prerequisites.claude;
-    if (action.client === 'claude-code' && !connection) continue;
+    if (
+      byHand &&
+      options.claudeCodeMode === 'plugin' &&
+      claudePluginRefusal(environment.homeDir, connection?.mcpUrl, NO_CLAUDE)
+    ) {
+      continue; // This run changes nothing there.
+    }
     const current = readCurrentConnection(client, environment);
     const undecided = candidates.includes(client);
     const old =
@@ -3503,6 +3560,7 @@ async function applyAgentInstall(
       // commands) and the settings.json tool pre-approval — is handled in the
       // guided apply loop before this function is reached.
       if (params.claudeCodeMode === 'plugin') break;
+      // While the installer's connection to a bridge is there, this does not approve deletion.
       await applyClaudeCodeSetup({ dryRun: params.dryRun, quiet: true, yes: true });
       break;
     case 'cursor':
@@ -4033,6 +4091,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // Plain lines for the closing summary. Unlike agentFailures they are not
     // manual steps: they never change the card title or the exit code.
     const installNotes: string[] = [];
+    let claudeRefusal: InstallError | undefined;
     try {
       list.start('verify');
       // Retry rather than single-shot: a just-provisioned cloud endpoint can still
@@ -4130,6 +4189,23 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           continue;
         }
         if (client === 'claude-code' && resolved.claudeCodeMode === 'plugin') {
+          // Before any change: the plugin would load every tool of such a server again.
+          claudeRefusal = claudePluginRefusal(
+            environment.homeDir,
+            undefined,
+            environment.prerequisites.claude ? defaultPluginCommand : NO_CLAUDE
+          );
+          if (claudeRefusal) {
+            list.fail(key, `${clientGlyph(client, theme)} Claude Code needs a manual step`);
+            const { message, hint = '' } = claudeRefusal;
+            agentFailures.push({
+              client,
+              message,
+              hint: `Claude Code: ${message} ${hint}`.trimEnd(),
+              showPluginCommands: false,
+            });
+            continue;
+          }
           // Pre-approve the plugin's memory tools first, whether or not `claude`
           // is on PATH: without allow rules the first session prompts on every
           // memory call. A failure here never blocks the plugin install itself.
@@ -4157,11 +4233,26 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           // Plugin mode: auto-install via `claude plugin …` when the binary is on
           // PATH; otherwise leave it for the /plugin commands printed in the outro.
           if (!environment.prerequisites.claude) {
+            const { homeDir } = environment;
+            const bridgeLeft = claudeBridgeRemovalCommands(homeDir).length > 0;
+            if (bridgeLeft) {
+              // At least the token file goes. What is left is in the commands of the outro.
+              removeClaudeUserServer({ homeDir, runCommand: defaultPluginCommand, dryRun: false });
+              agentFailures.push({
+                client,
+                message: 'Claude Code still has the MCP bridge connection of an earlier setup.',
+                hint: 'Claude Code: the MCP bridge connection of an earlier setup is still there, because the installer could not run the claude command. Do the steps for the plugin above, in that order.',
+                showPluginCommands: false,
+                nonBlocking: true,
+              });
+            }
             if (preApprovalFailed) {
               list.fail(
                 key,
                 `${clientGlyph(client, theme)} Claude Code tool pre-approval needs a manual step`
               );
+            } else if (bridgeLeft) {
+              list.fail(key, `${clientGlyph(client, theme)} Claude Code needs a manual step`);
             } else {
               list.done(key);
             }
@@ -4189,6 +4280,28 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               agentFailures.push({ client, ...outcome.failure, showPluginCommands: false });
             }
             if (outcome.note) installNotes.push(outcome.note);
+            const settled = settleLocalClaudePlugin({
+              ready: !outcome.failure,
+              homeDir: environment.homeDir,
+              runCommand: defaultPluginCommand,
+            });
+            if (settled.pluginGone) dropRemotePluginRules(environment.homeDir);
+            const strangerNote = strangerMemoryNote(environment.homeDir, settled.keptEntry);
+            installNotes.push(...(settled.notes ?? []), ...(strangerNote ? [strangerNote] : []));
+            const projectSteps = claudeProjectSteps({
+              homeDir: environment.homeDir,
+              cwd: environment.cwd,
+              use: CLAUDE_CODE_PLUGIN_REF,
+            });
+            for (const step of [...settled.stepsToDo, ...(outcome.failure ? [] : projectSteps)]) {
+              agentFailures.push({
+                client,
+                message: 'Claude Code may have a local and a remote AutoMem server.',
+                hint: step,
+                showPluginCommands: false,
+                nonBlocking: true,
+              });
+            }
           } catch (pluginErr) {
             list.fail(key, `${clientGlyph(client, theme)} Claude Code plugin needs a manual step`);
             // Only InstallError messages are fixed text; anything else could
@@ -4221,6 +4334,51 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           });
           if (client === 'cursor' && doubling.removalNote) {
             installNotes.push(doubling.removalNote);
+          }
+          if (client === 'claude-code') {
+            // Local again: a connection to the bridge that the installer set up goes.
+            const { homeDir, cwd } = environment;
+            const {
+              stepsToDo,
+              notes = [],
+              keyCopies,
+              others,
+              keptEntry,
+              pluginGone,
+            } = removeClaudeBridge({
+              homeDir,
+              runCommand: defaultPluginCommand,
+              dryRun: false,
+            });
+            if (pluginGone) dropRemotePluginRules(homeDir);
+            // Adds the rule for deletion if a bridge was there and is gone now.
+            if (resolved.claudeCodeMode === 'settings') {
+              await applyClaudeCodeSetup({ quiet: true, yes: true });
+            }
+            const strangerNote = strangerMemoryNote(homeDir, keptEntry);
+            // Not beside a remote server that stays, and only after the steps that remove the
+            // installer's own.
+            const serverNote =
+              others.length > 0 || strangerNote ? undefined : localServerNote(homeDir);
+            const [noteNow, noteLast] =
+              stepsToDo.length > 0 ? [undefined, serverNote] : [serverNote, undefined];
+            installNotes.push(
+              ...[...notes, keyCopies, strangerNote, noteNow].filter((note) => note !== undefined)
+            );
+            const hints = [
+              ...stepsToDo,
+              ...others.map((other) => `Claude Code: ${other}`),
+              ...claudeProjectSteps({ homeDir, cwd }),
+              ...(noteLast ? [noteLast] : []),
+            ];
+            for (const hint of hints) {
+              agentFailures.push({
+                client,
+                message: 'Claude Code may still have another AutoMem server.',
+                hint,
+                nonBlocking: true,
+              });
+            }
           }
           list.done(
             key,
@@ -4263,6 +4421,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       !resolved.noAgentInstall &&
       resolved.clients.includes('claude-code') &&
       resolved.claudeCodeMode === 'plugin' &&
+      !claudeRefusal &&
       (!environment.prerequisites.claude || pluginAutoInstallFailed);
     const blockingFailureClients = clientsWithBlockingFailures(agentFailures);
     const installedClients = resolved.noAgentInstall
