@@ -36,6 +36,8 @@ npx @verygoodplugins/mcp-automem claude-code
 
 For environments without plugin support, or when you want the hooks and permissions written directly into `~/.claude/`. This merges the six `mcp__memory__*` permissions and the default silent hook registrations into `~/.claude/settings.json` and installs the canonical hook scripts from `templates/claude-code/` — nothing else (no `Bash(*)` grants, no deny/ask blocks). Re-running it migrates legacy installs: retired hooks, retired script files, and the retired hook-era `Bash(python*/jq)` permission grants are removed automatically.
 
+When the installer has connected Claude Code to an MCP bridge in this mode, only five of those permissions are written: `delete_memory` still asks. Setting up a local server again restores the sixth.
+
 Windows compatibility for either mode is limited to POSIX shell environments such as Git Bash, MSYS2, or WSL. Only `bash` must be available — the hooks are pure bash+sed, with no Python or jq dependency. This is not full native Windows hook support.
 
 ### 3. Advanced Manual Fallback
