@@ -22,6 +22,7 @@ import { applyHermesSetup, type HermesInstallMode } from './hermes.js';
 import { applyGrokSetup } from './grok.js';
 import { applyOpenClawSetup } from './openclaw.js';
 import { resolveGrokPaths } from './grok-config.js';
+import { InstallError } from './install-error.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import {
   DEFAULT_AUTOMEM_API_URL,
@@ -83,6 +84,7 @@ import {
 } from './local-docker.js';
 // Re-exported so existing importers (and install.test.ts) keep a stable path.
 export { formatEnvValue } from './host-toolkit.js';
+export { InstallError } from './install-error.js';
 import { playInstallerSplash, shouldUseInstallerAnimation } from './install-ui.js';
 import { makeTheme } from './ui/theme.js';
 import { keyValueRows, type TableRow } from './ui/table.js';
@@ -603,18 +605,6 @@ const REDACTED = '<redacted>';
 // an external process whose output we can't surface inside the live checklist, so
 // a hang must not freeze the installer — it degrades to a soft per-agent failure.
 const OPENCLAW_INSTALL_TIMEOUT_MS = 60_000;
-
-// A user-facing failure: rendered as a clean themed line (never a Node stack
-// trace), with an optional actionable hint. Everything that can fail during an
-// apply throws one of these so the installer fails gracefully.
-export class InstallError extends Error {
-  hint?: string;
-  constructor(message: string, hint?: string) {
-    super(message);
-    this.name = 'InstallError';
-    this.hint = hint;
-  }
-}
 
 /** A selected host port became unavailable after the preflight. */
 export class LocalDockerPortConflict extends InstallError {

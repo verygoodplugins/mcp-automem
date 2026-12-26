@@ -11,7 +11,13 @@ export interface EndpointFetchResponse {
   /** Final URL after redirects, when the fetch implementation reports it. */
   url?: string;
   headers?: { get(name: string): string | null };
-  body?: { cancel(): Promise<unknown> } | null;
+  body?: {
+    cancel(): Promise<unknown>;
+    getReader?(): {
+      read(): Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel(): Promise<unknown>;
+    };
+  } | null;
   json?: () => Promise<unknown>;
   text?: () => Promise<string>;
 }
@@ -19,7 +25,9 @@ export interface EndpointFetchResponse {
 export type EndpointFetch = (
   url: string,
   init?: {
+    method?: string;
     headers?: Record<string, string>;
+    body?: string;
     signal?: AbortSignal;
     redirect?: 'follow' | 'manual';
   }
@@ -46,12 +54,13 @@ export type AutoMemEndpointClassification =
 
 export interface ClassifyEndpointOptions {
   fetchFn?: EndpointFetch;
-  /** Limit for /health, headers and body. Default 10000 ms. */
+  /** Limit for /health, and for the check of an open bridge. Headers and body. Default 10000 ms. */
   timeoutMs?: number;
   /** Absolute `Date.now()` cutoff for all requests together. */
   deadlineAt?: number;
 }
 
+const DEFAULT_TIMEOUT_MS = 10_000;
 const BRIDGE_PROBE_TIMEOUT_MS = 3_000;
 
 function abortError(): Error {
@@ -106,6 +115,10 @@ function parseHttpUrl(value: string): URL | undefined {
   }
 }
 
+/** Why a value is not a web address at all, or undefined. The text never repeats the value. */
+export const describeNonHttpUrl = (value: string): string | undefined =>
+  parseHttpUrl(value) ? undefined : 'The AutoMem API URL is not a valid http:// or https:// URL.';
+
 /**
  * Why a value cannot be an AutoMem API URL, or undefined when it can. Call it
  * before a request or a log line: credentials, a query and a fragment can hold a
@@ -113,7 +126,7 @@ function parseHttpUrl(value: string): URL | undefined {
  */
 export function describeInvalidApiUrl(endpoint: string): string | undefined {
   const url = parseHttpUrl(endpoint);
-  if (!url) return 'The AutoMem API URL is not a valid http:// or https:// URL.';
+  if (!url) return describeNonHttpUrl(endpoint);
   if (!url.username && !url.password && !url.search && !url.hash) return undefined;
   const bridge = hasMcpSidecarPath(url.href)
     ? ` It also ends in /mcp, which is the MCP bridge: ${MCP_SIDECAR_FIX}.`
@@ -217,6 +230,102 @@ async function probeBridge(
   });
 }
 
+const INITIALIZE_REQUEST = JSON.stringify({
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'mcp-automem-check', version: '1' },
+  },
+});
+const MAX_INITIALIZE_ANSWER_CHARS = 262_144;
+
+function isInitializeResult(text: string): boolean {
+  try {
+    const message = asRecord(JSON.parse(text));
+    return message.jsonrpc === '2.0' && Boolean(asRecord(message.result).serverInfo);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a body holds an `initialize` result. An event stream may stay open after it. */
+async function readsInitializeResult(
+  response: EndpointFetchResponse,
+  raceAbort: <U>(promise: Promise<U>) => Promise<U>
+): Promise<boolean> {
+  const isEventStream = /^text\/event-stream\b/i.test(response.headers?.get('content-type') ?? '');
+  const hasResult = (text: string) =>
+    isEventStream
+      ? text
+          .split(/\r\n|\r|\n/)
+          .some((line) => line.startsWith('data:') && isInitializeResult(line.slice(5)))
+      : isInitializeResult(text);
+
+  const reader = response.body?.getReader?.();
+  if (!reader) return hasResult(await raceAbort(response.text?.() ?? Promise.resolve('')));
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (text.length <= MAX_INITIALIZE_ANSWER_CHARS) {
+      const { done, value } = await raceAbort(reader.read());
+      if (done) return hasResult(text);
+      text += decoder.decode(value, { stream: true });
+      if (isEventStream && hasResult(text)) return true;
+    }
+    return false;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+/** Statuses of a gateway or a busy server. They do not say who may use the bridge. */
+function isNoVerdict(httpStatus: number): boolean {
+  return httpStatus >= 500 || httpStatus === 408 || httpStatus === 429;
+}
+
+/**
+ * Whether the bridge at a base URL serves `<base>/mcp` to anyone: `open` when it
+ * answers an `initialize` that carries no credential. `unknown` when it gave no
+ * answer in time or a gateway answered for it, so never treat that as `closed`.
+ * Never follows a redirect.
+ */
+export async function probeOpenBridge(
+  base: string,
+  fetchFn: EndpointFetch,
+  limits: Pick<ClassifyEndpointOptions, 'timeoutMs' | 'deadlineAt'> = {}
+): Promise<'open' | 'closed' | 'unknown'> {
+  try {
+    return await runTimedProbe(
+      // As long as /health gets: a slow bridge can be an open one.
+      { timeoutMs: limits.timeoutMs ?? DEFAULT_TIMEOUT_MS, deadlineAt: limits.deadlineAt },
+      async ({ signal, raceAbort }) => {
+        const response = await raceAbort(
+          fetchFn(`${base}/mcp`, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json, text/event-stream',
+              'Content-Type': 'application/json',
+            },
+            body: INITIALIZE_REQUEST,
+            redirect: 'manual',
+            signal,
+          })
+        );
+        if (response.ok) {
+          return (await readsInitializeResult(response, raceAbort)) ? 'open' : 'closed';
+        }
+        void response.body?.cancel().catch(() => {});
+        return isNoVerdict(response.status) ? 'unknown' : 'closed';
+      }
+    );
+  } catch {
+    return 'unknown';
+  }
+}
+
 /**
  * Work out which AutoMem service, if any, answers at a base URL. Sends no
  * credential. A REST API is settled by its /health alone; the bridge probes run
@@ -227,7 +336,10 @@ export async function classifyAutoMemEndpoint(
   options: ClassifyEndpointOptions = {}
 ): Promise<AutoMemEndpointClassification> {
   const fetchFn: EndpointFetch = options.fetchFn ?? ((url, init) => globalThis.fetch(url, init));
-  const limits = { timeoutMs: options.timeoutMs ?? 10_000, deadlineAt: options.deadlineAt };
+  const limits = {
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    deadlineAt: options.deadlineAt,
+  };
 
   // An /mcp URL names its bridge whatever follows the path, so its query is dropped.
   const mcpUrlGiven = hasMcpSidecarPath(endpoint.trim());
