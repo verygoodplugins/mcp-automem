@@ -928,6 +928,11 @@ describe('hermes in mode both with a bridge', () => {
 
   it('stops for a key that has no saved API URL to go with', async () => {
     write(path.join(host.home, '.env'), 'AUTOMEM_MCP_TOKEN=fake-bridge-token\n');
+    // The provider does not read this one, and would send the key to its default URL.
+    const file = path.join(host.home, 'config.yaml');
+    const config = parseYaml(fs.readFileSync(file, 'utf8'));
+    config.mcp_servers[host.serverName].env = { AUTOMEM_API_URL: 'https://api.example' };
+    write(file, stringifyYaml(config));
     const before = snapshot(root);
     await expect(host.command?.('--api-key', 'fake-new-key')).rejects.toThrow(
       'Set AUTOMEM_API_URL and AUTOMEM_API_KEY'
