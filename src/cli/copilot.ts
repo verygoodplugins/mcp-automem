@@ -2,6 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
+import type { Connection, HostSetupResult } from './connection.js';
+import { expandConnectionArgs, parseConnectionFlags, signInStep } from './connection-input.js';
+import {
+  copilotMcpConfigPath,
+  findKeptCopilotRemote,
+  localCopilotConnection,
+  upsertCopilotServer,
+} from './copilot-config.js';
 import {
   COPILOT_HOOK_EVENT_NAMES,
   resolveCopilotHome,
@@ -14,8 +22,11 @@ import {
   scanMarkedBlock,
   stripMarkedBlock,
   upsertMarkedBlock,
+  withBackupNote,
   type MarkedBlockMarkers,
 } from './host-toolkit.js';
+import { hostFolderFlag, sameHostCommand } from './kept-remote.js';
+import { resolveStandaloneConnection } from './standalone-connection.js';
 
 export const COPILOT_RULES_START = '<!-- BEGIN AUTOMEM MEMORY RULES -->';
 export const COPILOT_RULES_END = '<!-- END AUTOMEM MEMORY RULES -->';
@@ -33,6 +44,12 @@ export interface CopilotSetupOptions {
   dryRun?: boolean;
   yes?: boolean;
   quiet?: boolean;
+  /** The AutoMem API for the local server. Its key comes from AUTOMEM_API_KEY. */
+  endpoint?: string;
+  /** How Copilot reaches AutoMem. Without it: the local server, from the endpoint above. */
+  connection?: Connection;
+  /** Leave a remote server as it is when there is no connection above. */
+  keepRemote?: boolean;
 }
 
 export interface CopilotHookEntry {
@@ -362,16 +379,18 @@ function installHookFiles(targetDir: string, profileHooks: string[], options: Co
     const targetPath = path.join(hookTargetDir, hookFileName);
 
     if (!fs.existsSync(templatePath)) {
-      console.error(`Error: Template file not found at ${templatePath} - package may be corrupted`);
-      process.exit(1);
+      throw new Error(
+        `Error: Template file not found at ${templatePath} - package may be corrupted`
+      );
     }
 
     let hookData: CopilotHookFile;
     try {
       hookData = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
     } catch (err) {
-      console.error(`Error: Cannot parse template ${templatePath}: ${(err as Error).message}`);
-      process.exit(1);
+      throw new Error(`Error: Cannot parse template ${templatePath}: ${(err as Error).message}`, {
+        cause: err,
+      });
     }
 
     // Remap event names and output envelopes based on --format.
@@ -413,8 +432,9 @@ function installSupportScripts(targetDir: string, options: CopilotSetupOptions) 
     const targetPath = path.join(scriptTargetDir, scriptName);
 
     if (!fs.existsSync(templatePath)) {
-      console.error(`Error: Template file not found at ${templatePath} - package may be corrupted`);
-      process.exit(1);
+      throw new Error(
+        `Error: Template file not found at ${templatePath} - package may be corrupted`
+      );
     }
 
     const content = fs.readFileSync(templatePath, 'utf8');
@@ -541,7 +561,7 @@ function installMemoryRules(
 
 // --- Public API ---
 
-export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promise<void> {
+export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promise<HostSetupResult> {
   const options: CopilotSetupOptions = {
     ...cliOptions,
     targetDir: path.resolve(cliOptions.targetDir ?? resolveCopilotHome()),
@@ -575,6 +595,21 @@ export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promis
   // removed a stale hook, written a new one, or replaced the VS Code rules — which is
   // what makes the documented "nothing was written, so nothing needs undoing" true.
   const cliRules = prepareCliMemoryRules(targetDir, options);
+  const isCopilotHome = targetDir === path.resolve(resolveCopilotHome());
+  const kept =
+    options.keepRemote && !options.connection
+      ? findKeptCopilotRemote(
+          targetDir,
+          `${sameHostCommand('copilot', { dir: hostFolderFlag(targetDir, '.copilot', isCopilotHome ? undefined : targetDir) })} --transport stdio`
+        )
+      : undefined;
+  const connection = kept
+    ? undefined
+    : (options.connection ?? localCopilotConnection(targetDir, options.endpoint));
+  // First of the writes, because it too can refuse: a config it cannot read, a server
+  // that is not AutoMem's under the same name, or a second AutoMem server.
+  const notes = connection ? upsertCopilotServer(targetDir, connection, options) : [];
+  if (kept) notes.push(kept.text);
 
   // T032: Create target directories (including when --dir points to non-existent path)
   if (!options.dryRun) {
@@ -618,13 +653,33 @@ export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promis
     );
     log('\u2713 Support scripts installed for queue processing', options.quiet);
     log(`\u2713 Memory rules installed for ${rulesLabel}`, options.quiet);
+    if (connection) {
+      const server = connection.transport === 'remote' ? 'MCP bridge' : 'local MCP server';
+      log(
+        `\u2713 AutoMem (${server}) registered in ${copilotMcpConfigPath(targetDir)}`,
+        options.quiet
+      );
+    }
     log('', options.quiet);
+    if (connection?.transport === 'stdio' && !connection.apiKey) {
+      log(
+        'No API key was saved. Set AUTOMEM_API_KEY to the AUTOMEM_API_TOKEN of your server and re-run.',
+        options.quiet
+      );
+      log('', options.quiet);
+    }
     log('Next steps:', options.quiet);
-    log('1. Add the AutoMem MCP server to your Copilot config:', options.quiet);
-    log(`   CLI:     ${path.join(targetDir, 'mcp-config.json')}`, options.quiet);
-    log('   VS Code: .vscode/mcp.json (workspace) or VS Code settings (user)', options.quiet);
-    log('   See INSTALLATION.md for the server entry JSON', options.quiet);
-    log('2. Restart Copilot', options.quiet);
+    log('1. Restart Copilot', options.quiet);
+    if (connection?.transport === 'remote' && connection.auth === 'oauth') {
+      log(`   Then sign in from Copilot CLI: ${signInStep('copilot')}`, options.quiet);
+    }
+    if (isCopilotHome) {
+      log(
+        '2. If VS Code shows every memory tool twice, remove the AutoMem entry from',
+        options.quiet
+      );
+      log('   .vscode/mcp.json or from your VS Code settings.', options.quiet);
+    }
     log('', options.quiet);
     log('Note: Copilot will prompt to approve AutoMem MCP tools on first use', options.quiet);
     log(
@@ -640,6 +695,7 @@ export async function applyCopilotSetup(cliOptions: CopilotSetupOptions): Promis
     );
     log('script itself or into environment variables.', options.quiet);
   }
+  return { stepsToDo: [], ...(notes.length > 0 ? { notes } : {}) };
 }
 
 /**
@@ -656,40 +712,67 @@ export const COPILOT_USAGE = `COPILOT SETUP:
                            rules only. both = camelCase hooks + both rule sets (default).
     --profile <full|lean>  Hook profile. lean = session only (default); full = all hooks.
     --dir <path>           Target directory (default: $COPILOT_HOME or ~/.copilot)
+    --endpoint <url>       AutoMem API for the local MCP server (default: $AUTOMEM_API_URL,
+                           the saved one, or http://127.0.0.1:8001). The key is read from
+                           AUTOMEM_API_KEY and never from a flag
+    --mcp-url <url>        Connect to this MCP bridge instead (or set AUTOMEM_MCP_URL and
+                           pass --transport or --auth)
+    --transport <stdio|remote>  Local MCP server (default) or MCP bridge. A run without
+                           a server keeps a bridge connection; stdio switches back
+    --auth <oauth|header>  MCP bridge sign-in: OAuth (default) or a token, read from
+                           AUTOMEM_MCP_TOKEN and never from a flag
     --dry-run             Show what would be changed
     --yes, -y             Skip confirmation prompts
     --quiet               Suppress non-error output
     --help, -h            Print this usage block and exit without installing`;
 
+type RawConnectionFlags = Parameters<typeof parseConnectionFlags>[0];
+
 // T016: CLI argument parser
-function parseCopilotArgs(args: string[]): CopilotSetupOptions {
+function parseCopilotArgs(argv: string[]): {
+  options: CopilotSetupOptions;
+  raw: RawConnectionFlags;
+} {
   const options: CopilotSetupOptions = {};
+  const raw: RawConnectionFlags = {};
+  const args = expandConnectionArgs(argv);
+  if (args.some((arg) => /^--api-key(=|$)/.test(arg))) {
+    // Refused, not ignored: the user would believe that it was saved.
+    throw new Error(
+      'copilot has no --api-key flag. Set AUTOMEM_API_KEY instead, which keeps the key out of the process list.'
+    );
+  }
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
+    const value = (needs: string): string => {
+      if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+        console.error(`Error: ${arg} requires ${needs}`);
+        process.exit(1);
+      }
+      i += 1;
+      return args[i];
+    };
     switch (arg) {
       case '--dir':
-        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
-          console.error('Error: --dir requires a path value');
-          process.exit(1);
-        }
-        options.targetDir = args[i + 1];
-        i += 1;
+        options.targetDir = value('a path value');
         break;
       case '--format':
-        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
-          console.error('Error: --format requires a value (cli|vscode|both)');
-          process.exit(1);
-        }
-        options.format = args[i + 1] as CopilotInstallFormat;
-        i += 1;
+        options.format = value('a value (cli|vscode|both)') as CopilotInstallFormat;
         break;
       case '--profile':
-        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
-          console.error('Error: --profile requires a value (lean|full)');
-          process.exit(1);
-        }
-        options.profile = args[i + 1];
-        i += 1;
+        options.profile = value('a value (lean|full)');
+        break;
+      case '--endpoint':
+        options.endpoint = value('a URL');
+        break;
+      case '--mcp-url':
+        raw.mcpUrl = value('a URL');
+        break;
+      case '--transport':
+        raw.transport = value('a value (stdio|remote)');
+        break;
+      case '--auth':
+        raw.auth = value('a value (oauth|header)');
         break;
       case '--dry-run':
         options.dryRun = true;
@@ -705,7 +788,7 @@ function parseCopilotArgs(args: string[]): CopilotSetupOptions {
         break;
     }
   }
-  return options;
+  return { options, raw };
 }
 
 export async function runCopilotSetup(args: string[] = []): Promise<void> {
@@ -718,7 +801,7 @@ export async function runCopilotSetup(args: string[] = []): Promise<void> {
     return;
   }
 
-  const options = parseCopilotArgs(args);
+  const { options, raw } = parseCopilotArgs(args);
 
   // T027: Validate --format
   if (
@@ -744,5 +827,25 @@ export async function runCopilotSetup(args: string[] = []): Promise<void> {
     options.yes = true;
   }
 
-  await applyCopilotSetup(options);
+  const targetDir = path.resolve(options.targetDir ?? resolveCopilotHome());
+  const { connection, notes } = await resolveStandaloneConnection({
+    host: 'copilot',
+    flags: parseConnectionFlags(raw),
+    env: process.env,
+    dryRun: options.dryRun,
+  });
+  // `--transport stdio` or an API URL asks for the local server.
+  const keepRemote = !options.endpoint && raw.transport !== 'stdio';
+  await runCopilotSetupWithNotes({ ...options, targetDir, connection, keepRemote }, notes);
+}
+
+/** Notes about the server go to stderr also with --quiet, which is for the progress lines. */
+export async function runCopilotSetupWithNotes(
+  options: CopilotSetupOptions & { targetDir: string },
+  notes: string[] = []
+): Promise<void> {
+  await withBackupNote([copilotMcpConfigPath(options.targetDir)], async () => {
+    const result = await applyCopilotSetup(options);
+    for (const note of [...(result.notes ?? []), ...notes]) console.error(note);
+  });
 }

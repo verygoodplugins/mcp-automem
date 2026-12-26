@@ -19,7 +19,14 @@ function runCli(
     const stdout = execFileSync(process.execPath, [CLI_PATH, ...args], {
       encoding: 'utf8',
       timeout: 15000,
-      env: { ...process.env, AUTOMEM_API_URL: 'http://localhost:9999', ...env },
+      env: {
+        ...process.env,
+        AUTOMEM_API_URL: 'http://localhost:9999',
+        // Setup writes the key of the environment into the config.
+        AUTOMEM_API_KEY: '',
+        AUTOMEM_API_TOKEN: '',
+        ...env,
+      },
     });
     return { stdout, stderr: '', exitCode: 0 };
   } catch (err: unknown) {
