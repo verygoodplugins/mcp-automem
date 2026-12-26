@@ -147,7 +147,7 @@ export async function applyGrokSetup(cliOptions: GrokSetupOptions): Promise<void
   const diagnostics: string[] = [];
   if (!apiKey) {
     diagnostics.push(
-      '  ⚠️  No AUTOMEM_API_KEY set — set one before connecting to a remote AutoMem instance'
+      '  ⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too'
     );
   }
   if (disabledServers.includes(GROK_MCP_SERVER_NAME)) {

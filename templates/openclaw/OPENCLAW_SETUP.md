@@ -118,7 +118,7 @@ Options:
   --scope <workspace|shared>  Install scope for mcp/skill modes (default: workspace)
   --workspace <path>          OpenClaw workspace directory (auto-detected)
   --endpoint <url>            AutoMem endpoint (default: http://127.0.0.1:8001)
-  --api-key <key>             AutoMem API key (optional)
+  --api-key <key>             Your server's AUTOMEM_API_TOKEN (local or hosted)
   --plugin-source <spec>      npm spec or local path for plugin installs
   --name <name>               Project name used to seed default bare store tags
   --replace-memory            Disable `memory-core`, disable the `session-memory` hook, and use AutoMem as the only memory system
@@ -205,7 +205,7 @@ openclaw reset --scope full --yes --non-interactive
 
 - `Do you want to install AutoMem to OpenClaw?` -> `y`
 - `What is your AutoMem URL?` -> your populated AutoMem endpoint (the installer checks `/health` and warns if unreachable)
-- `AutoMem API key (optional...)` -> paste key or press Enter if the endpoint is public
+- `AutoMem API key (...)` -> paste the `AUTOMEM_API_TOKEN` set on your server (`test-token` on a default Docker Compose install); press Enter only for AutoMem 0.16.3 or older with no token
 - `Replace OpenClaw's built-in memory with AutoMem? (Y|n)` -> `y` for most users
 
 The installer will then restart the gateway, wait for it to come back healthy, verify the plugin registered, and print a final summary of what changed.
@@ -248,7 +248,7 @@ Expected browser-chat behavior on the next OpenClaw session:
 ### Legacy skill cannot reach AutoMem
 
 1. Verify endpoint: `curl "$AUTOMEM_API_URL/health"`
-2. Check the API key if your AutoMem service is authenticated
+2. Check that the API key matches the `AUTOMEM_API_TOKEN` set on your AutoMem server
 3. Prefer `plugin` or `mcp` mode unless you explicitly need curl behavior
 
 ### Direct `openclaw plugins install @verygoodplugins/mcp-automem` fails

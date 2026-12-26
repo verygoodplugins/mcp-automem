@@ -22,7 +22,7 @@ Both install modes ship the same policy-generated hook scripts, so behavior is i
 /plugin install automem@verygoodplugins-mcp-automem
 ```
 
-Claude Code prompts for your AutoMem API URL and (optional) API key at enable time, bundles the MCP server and hooks, auto-updates through the marketplace, and uninstalls atomically.
+Claude Code prompts for your AutoMem API URL and API key (your server's `AUTOMEM_API_TOKEN`, local or hosted) at enable time, bundles the MCP server and hooks, auto-updates through the marketplace, and uninstalls atomically.
 
 > Tool naming: plugin MCP tools are namespaced as `mcp__plugin_automem_memory__*` rather than `mcp__memory__*`. Approve them on first use, or pre-approve those names in `permissions.allow`.
 
@@ -54,7 +54,7 @@ Add to `~/.claude.json`:
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }

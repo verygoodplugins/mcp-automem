@@ -5,7 +5,7 @@
       "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
-        "AUTOMEM_API_KEY": "your-api-key-if-required"
+        "AUTOMEM_API_KEY": "your-automem-api-token"
       }
     }
   }

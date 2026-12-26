@@ -326,7 +326,7 @@ export async function applyHermesSetup(cliOptions: HermesSetupOptions): Promise<
   log(`  ✅ AutoMem rules installed in ${path.basename(rulesPath)}`, cliOptions.quiet);
   if (!apiKey) {
     log(
-      '  ⚠️  No AUTOMEM_API_KEY set — set one before connecting to a remote AutoMem instance',
+      '  ⚠️  No AUTOMEM_API_KEY set — use the server AUTOMEM_API_TOKEN value; local servers need it too',
       cliOptions.quiet
     );
   }

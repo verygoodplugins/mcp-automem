@@ -500,7 +500,7 @@ const openClawPlugin = {
       apiKey: {
         label: 'API Key',
         sensitive: true,
-        help: 'Optional bearer token for authenticated AutoMem deployments.',
+        help: 'The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave blank only if an AutoMem v0.16.3 or older server has no token.',
       },
       autoRecall: {
         label: 'Auto Recall',

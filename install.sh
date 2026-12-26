@@ -138,7 +138,7 @@ prompt_for_openclaw_inputs() {
   fi
 
   if [[ -z "$api_key" ]]; then
-    api_key="$(read_secret "AutoMem API key (optional — press Enter to skip for local installs):")"
+    api_key="$(read_secret "AutoMem API key (your server's AUTOMEM_API_TOKEN, local or hosted; leave blank only for AutoMem 0.16.3 or older):")"
     api_key="${api_key//[$'\r\n']}"
   fi
 

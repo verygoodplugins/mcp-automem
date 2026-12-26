@@ -33,7 +33,7 @@
       "AUTOMEM_API_KEY": {
         "type": "string",
         "title": "AutoMem API key",
-        "description": "API key for your AutoMem service. Leave empty only if your service does not require authentication.",
+        "description": "The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted. Docker Compose falls back to test-token. Leave empty only if an AutoMem v0.16.3 or older server has no token.",
         "default": ""
       }
     },

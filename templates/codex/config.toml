@@ -13,11 +13,12 @@ args = ["-y", "@verygoodplugins/mcp-automem@latest"]
 # Deploy your own: https://github.com/verygoodplugins/automem#deployment
 AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
 
-# Optional: Add API key if your instance requires authentication
-# Remove this line if not using authentication
-AUTOMEM_API_KEY = "your-api-key-if-required"
+# The AUTOMEM_API_TOKEN set on your AutoMem server, local or hosted.
+# Docker Compose falls back to test-token. Remove this line only if an
+# AutoMem 0.16.3 or older server has no token.
+AUTOMEM_API_KEY = "your-automem-api-token"
 
-# For local development, use:
+# For local development, keep AUTOMEM_API_KEY and use:
 # AUTOMEM_API_URL = "http://127.0.0.1:8001"
 
 # For local builds (development), use:
