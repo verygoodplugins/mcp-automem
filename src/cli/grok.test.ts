@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -593,5 +593,72 @@ describe('grok setup', () => {
     };
     const childEnv = { ...process.env, ...parsed.mcp_servers.memory.env };
     expect(readAutoMemApiKeyFromEnv(childEnv)).toBe('sk-real');
+  });
+});
+
+describe('grok setup through the MCP bridge', () => {
+  const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example/mcp' } as const;
+  const header = { ...oauth, auth: 'header', token: 'fake-bridge-token' } as const;
+  let home: string;
+  let configPath: string;
+  const read = (file: string) => fs.readFileSync(file, 'utf8');
+  const memory = () =>
+    (parseToml(read(configPath)) as { mcp_servers: { memory: unknown } }).mcp_servers.memory;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-remote-'));
+    configPath = path.join(home, 'config.toml');
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, '');
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('header mode points at a token file, by an absolute path', async () => {
+    // --dir may be relative, and Grok starts in any folder.
+    const targetDir = path.relative(process.cwd(), home);
+    expect(await applyGrokSetup({ targetDir, quiet: true, connection: header })).toEqual({
+      stepsToDo: [],
+    });
+    const file = path.join(home, 'automem', 'mcp-token');
+    expect(memory()).toEqual({ url: header.mcpUrl, enabled: true, bearer_token_file: file });
+    expect(read(file)).toBe(header.token);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('OAuth writes a bare URL, reads no REST setting and prints the sign-in step', async () => {
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await applyGrokSetup({ targetDir: home, connection: oauth });
+    expect(memory()).toEqual({ url: oauth.mcpUrl, enabled: true });
+    const output = printed.mock.calls.join('\n');
+    expect(output).toContain('/mcps');
+    expect(output).not.toMatch(/npx|AUTOMEM_API_KEY|fake-/);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'protects the backup of a hand-written entry that held its own token',
+    async () => {
+      fs.writeFileSync(
+        configPath,
+        `[mcp_servers.memory]\nurl = "${oauth.mcpUrl}"\nheaders = { X-API-Key = "fake-own-token" }\n`,
+        { mode: 0o644 }
+      );
+      await applyGrokSetup({ targetDir: home, quiet: true, connection: oauth });
+      expect(read(`${configPath}.bak`)).toContain('fake-own-token');
+      expect(fs.statSync(`${configPath}.bak`).mode & 0o777).toBe(0o600);
+    }
+  );
+
+  it('refuses to write the rules over the token file', async () => {
+    const rulesPath = path.join(home, 'automem', 'mcp-token');
+    await expect(
+      applyGrokSetup({ targetDir: home, rulesPath, quiet: true, connection: header })
+    ).rejects.toThrow('Refusing to write AutoMem rules');
+    expect(fs.readdirSync(home)).toEqual([]);
   });
 });

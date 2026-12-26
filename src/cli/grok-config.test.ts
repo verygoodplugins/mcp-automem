@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { parse as parseToml } from 'smol-toml';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import {
   buildGrokAutoMemServerEntry,
   readExistingGrokCredentials,
@@ -153,6 +153,26 @@ describe('grok-config', () => {
           quiet: true,
         })
       ).toThrow(/Failed to parse Grok config/);
+    });
+
+    it('names the file and line of a TOML error, never the text of the file', () => {
+      const configPath = path.join(tmpDir, 'config.toml');
+      fs.writeFileSync(
+        configPath,
+        '[mcp_servers.other.env]\nTOKEN = "fake-other-token"\nREGION = "eu\n'
+      );
+      let failure: Error | undefined;
+      try {
+        upsertGrokMemoryServer(configPath, buildGrokAutoMemServerEntry('http://127.0.0.1:8001'), {
+          quiet: true,
+        });
+      } catch (error) {
+        failure = error as Error;
+      }
+      expect(failure?.message).toBe(
+        `Failed to parse Grok config at ${configPath} (line 3). Fix the TOML syntax and re-run.`
+      );
+      expect(failure?.cause).toBeUndefined();
     });
 
     it('reports whether a dry run would add or update the entry', () => {
@@ -511,6 +531,69 @@ describe('grok-config', () => {
       };
       expect(Object.keys(parsed.mcp_servers)).toEqual(['memory']);
       expect(parsed.mcp_servers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    });
+
+    describe('what the user added to the entry', () => {
+      const configPath = () => path.join(tmpDir, 'config.toml');
+      const local = buildGrokAutoMemServerEntry('https://api.example', 'fake-rest-key');
+      const remote = { url: 'https://b.example/mcp', enabled: true };
+      const memory = () =>
+        (
+          parseToml(fs.readFileSync(configPath(), 'utf8')) as {
+            mcp_servers: Record<string, unknown>;
+          }
+        ).mcp_servers.memory;
+      const settings = {
+        disabled_tools: ['delete_memory'],
+        startup_timeout_sec: 30,
+        tools: { store_memory: { approval_mode: 'approve' } },
+      };
+      const seed = (entry: Record<string, unknown>) =>
+        fs.writeFileSync(configPath(), stringifyToml({ mcp_servers: { memory: entry } }));
+      const upsert = (entry: typeof local | typeof remote) =>
+        upsertGrokMemoryServer(configPath(), entry, { quiet: true });
+
+      it('stays when the server is replaced, in every direction', () => {
+        seed({ ...local, ...settings });
+        for (const entry of [remote, { ...remote, url: 'https://b.example/mcp/' }]) {
+          upsert(entry);
+          expect(memory()).toEqual({ ...entry, ...settings });
+          expect(upsert(entry).changed).toBe(false);
+        }
+        seed({ ...local, ...settings, cwd: '/old' });
+        upsert(local);
+        expect(memory()).toEqual({ ...local, ...settings });
+      });
+
+      it('keeps a header for the same bridge, but none that signs in', () => {
+        const headers = { 'X-Org': 'acme', Authorization: 'Bearer fake-old-token' };
+        seed({ url: 'https://b.example/mcp/sse', http_headers: headers });
+        upsert(remote);
+        expect(memory()).toEqual({ ...remote, http_headers: { 'X-Org': 'acme' } });
+      });
+
+      // Codex refuses to start on `env_vars` in a remote entry, or `http_headers` in a local one.
+      it('drops what the other kind of server does not accept', () => {
+        seed({ ...local, env_vars: ['PROXY'] });
+        upsert(remote);
+        expect(memory()).toEqual(remote);
+        seed({ ...local, http_headers: { 'X-Org': 'acme' }, env_vars: ['PROXY'] });
+        upsert(local);
+        expect(memory()).toEqual({ ...local, env_vars: ['PROXY'] });
+      });
+    });
+
+    it('keeps the comments above the next table', () => {
+      const configPath = path.join(tmpDir, 'config.toml');
+      const other =
+        '# --- work server, ask Bob ---\n# second line\n[mcp_servers.other]\nurl = "x"\n';
+      fs.writeFileSync(configPath, `[mcp_servers.memory]\ncommand = "mcp-automem"\n\n${other}`);
+      upsertGrokMemoryServer(configPath, buildGrokAutoMemServerEntry('https://api.example'), {
+        quiet: true,
+      });
+      expect(fs.readFileSync(configPath, 'utf8').endsWith(`\n\n${other}`)).toBe(true);
+      removeGrokMemoryServer(configPath, { quiet: true });
+      expect(fs.readFileSync(configPath, 'utf8').trimStart()).toBe(other);
     });
 
     it('falls back to a full rewrite when the entry is an inline table', () => {
