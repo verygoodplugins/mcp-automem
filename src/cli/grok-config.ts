@@ -323,14 +323,15 @@ export const isOwnTomlServer = (
 function findDoubledTomlServers(
   doc: Record<string, unknown>,
   configPath: string,
-  opts: Pick<UpsertOptions, 'owned' | 'localShapes'> & { mcpUrl?: string }
+  opts: Pick<UpsertOptions, 'owned' | 'localShapes' | 'host'> & { mcpUrl?: string }
 ): string[] {
+  const listed = listDisabledServers(doc, opts.host);
   return findDoubledAutoMemServers(isRecord(doc.mcp_servers) ? doc.mcp_servers : {}, {
     configPath,
     name: GROK_MCP_SERVER_NAME,
     owned: opts.owned,
     mcpUrl: opts.mcpUrl,
-    isOff: (name, other) => isTomlServerOff(other) || listDisabledServers(doc).includes(name),
+    isOff: (name, other) => isTomlServerOff(other) || listed.includes(name),
     isOwn: (_name, other) => isOwnTomlServer(other, configPath, opts),
   });
 }
@@ -343,11 +344,10 @@ export function readRemovedTomlServers(
   if (!fs.existsSync(configPath)) return [];
   const doc = parseGrokDocument(fs.readFileSync(configPath, 'utf8'), configPath, opts.host);
   const servers = isRecord(doc.mcp_servers) ? doc.mcp_servers : {};
+  const listed = listDisabledServers(doc, opts.host);
   return findDoubledTomlServers(doc, configPath, opts).map((name) =>
     // In the one form that every reader knows.
-    listDisabledServers(doc).includes(name)
-      ? { ...(servers[name] as object), enabled: false }
-      : servers[name]
+    listed.includes(name) ? { ...(servers[name] as object), enabled: false } : servers[name]
   );
 }
 
@@ -577,7 +577,12 @@ export function readDisabledMcpServers(configPath: string): string[] {
   return listDisabledServers(parsed);
 }
 
-function listDisabledServers(doc: Record<string, unknown>): string[] {
+/** Only Grok reads this list. Codex starts a server that is named in it. */
+function listDisabledServers(
+  doc: Record<string, unknown>,
+  host: UpsertOptions['host'] = 'Grok'
+): string[] {
+  if (host !== 'Grok') return [];
   const disabled = doc.disabled_mcp_servers;
   if (!Array.isArray(disabled)) return [];
   return disabled.filter((name): name is string => typeof name === 'string');

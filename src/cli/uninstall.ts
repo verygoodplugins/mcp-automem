@@ -906,9 +906,9 @@ async function uninstallCopilot(options: UninstallOptions): Promise<UninstallRes
     removedCount++;
   }
 
-  if (removedCount > 0) {
+  if (removedCount > 0 && !result.keptEntry) {
     log(`\n\u2705 Removed ${removedCount} AutoMem items from Copilot directory`, options.quiet);
-  } else {
+  } else if (removedCount === 0) {
     log('\nℹ️  No AutoMem files found to remove', options.quiet);
   }
   return result;
@@ -960,7 +960,17 @@ function removeCopilotMcpServer(
       owned: readOwnedEntry(copilotDir),
       dryRun,
     });
-    const result = removeCopilotServer(copilotDir, { dryRun, quiet, includeUnrecorded: cleanAll });
+    const { left, ...result } = removeCopilotServer(copilotDir, {
+      dryRun,
+      quiet,
+      includeUnrecorded: cleanAll,
+    });
+    const otherLocal = warnAboutOtherLocalEntries(left, {
+      configPath: copilotMcpConfigPath(copilotDir),
+      name: 'automem',
+      dryRun,
+      isOwn: () => false,
+    });
     if (result.keptEntry) {
       warnAboutKeptEntry(copilotMcpConfigPath(copilotDir), 'automem', {
         unreadableRecord,
@@ -968,7 +978,7 @@ function removeCopilotMcpServer(
         extra: 'It may still hold the token of the MCP bridge.',
       });
     }
-    return { ...result, keptEntry: result.keptEntry || others };
+    return { ...result, keptEntry: result.keptEntry || others || otherLocal };
   } catch (error) {
     // The file can hold a token, and this text never repeats what is in it.
     console.warn(`Warning: the AutoMem server was not removed. ${(error as Error).message}`);
