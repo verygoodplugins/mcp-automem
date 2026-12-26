@@ -127,6 +127,45 @@ describe('checkMcpBridge', () => {
     expect(Date.now() - started).toBeLessThan(2_500);
   });
 
+  /** Printed over several lines, each of which is a `data:` line of the same event. */
+  const SPREAD = JSON.stringify(JSON.parse(INITIALIZED), null, 2).replace(/^/gm, 'data: ');
+  const inCrlf = `event: message\r\n${SPREAD.replaceAll('\n', '\r\n')}\r\n\r\n`;
+  const middle = inCrlf.indexOf('serverInfo') + 3;
+  const lineEnd = inCrlf.indexOf('\r\n', middle) + 1;
+
+  it.each<[string, string[], boolean]>([
+    ['with a blank line at the end', [`event: message\n${SPREAD}\n\n`], true],
+    ['without one', [`event: message\n${SPREAD}`], true],
+    ['on a stream that stays open', [`: ping\n\n${SPREAD}\n\n`], false],
+    [
+      'with CRLF, cut inside a line and inside a line end',
+      [inCrlf.slice(0, middle), inCrlf.slice(middle, lineEnd), inCrlf.slice(lineEnd)],
+      false,
+    ],
+  ])('finds an open bridge whose answer has several data lines: %s', async (_name, parts, ends) => {
+    const origin = await serve(
+      openServer(async (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        for (const part of parts) {
+          res.write(part);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        if (ends) res.end();
+      })
+    );
+    expect((await checkMcpBridge(origin, { timeoutMs: 2_000 })).status).toBe('open');
+  });
+
+  it('does not join the data of two events', async () => {
+    const origin = await serve(
+      openServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`${SPREAD.split('\n').join('\n\n')}\n\n`);
+      })
+    );
+    expect((await checkMcpBridge(origin)).status).toBe('not-a-bridge');
+  });
+
   it('finds an open bridge whose /health fails', async () => {
     const origin = await serve((req, res) => {
       if (req.method === 'POST') res.end(INITIALIZED);
