@@ -13,6 +13,7 @@
  * the network); the local server stands in for the same entry point.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -206,4 +207,108 @@ describe('Grok real host contract', () => {
       await fakeApi.close();
     }
   }, 30_000);
+});
+
+const probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-probe-'));
+const hasGrok =
+  process.platform !== 'win32' &&
+  spawnSync('grok', ['--version'], {
+    stdio: 'ignore',
+    timeout: 10_000,
+    env: { PATH: process.env.PATH, HOME: probeHome, GROK_HOME: probeHome },
+  }).status === 0;
+fs.rmSync(probeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+// The package shares a folder with the Claude plugin, whose .mcp.json and hooks/hooks.json
+// sit at the paths Grok reads by default. That server would fall back to localhost, because
+// Grok cannot fill in Claude's configuration form.
+describe.skipIf(!hasGrok)('installed Grok Build plugin package', () => {
+  let root: string;
+  let plugin: string;
+  let env: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-package-smoke-'));
+    const home = path.join(root, 'grok');
+    const bin = path.join(root, 'bin');
+    plugin = path.join(home, 'plugins/automem');
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), plugin, { recursive: true });
+    fs.writeFileSync(path.join(home, 'config.toml'), '[plugins]\nenabled = ["automem"]\n');
+    fs.mkdirSync(path.join(root, 'project'));
+    fs.mkdirSync(bin);
+    // A package that does start a server must never reach the npm registry from here.
+    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    env = {
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      HOME: root,
+      GROK_HOME: home,
+      TMPDIR: os.tmpdir(),
+    };
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  function grok(...args: string[]): string {
+    const result = spawnSync('grok', args, {
+      cwd: path.join(root, 'project'),
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(result.status, `grok ${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(0);
+    return result.stdout;
+  }
+
+  /** What Grok loads from the plugin. `plugins[].provides` counts files, not servers. */
+  function inspect() {
+    type Item = { name?: string; source?: { plugin_name?: string } };
+    const found = JSON.parse(grok('inspect', '--json')) as Record<
+      'skills' | 'mcpServers' | 'hooks',
+      Item[]
+    >;
+    const ours = (items: Item[]) => items.filter((item) => item.source?.plugin_name === 'automem');
+    return {
+      skills: ours(found.skills)
+        .map((skill) => skill.name)
+        .sort(),
+      servers: ours(found.mcpServers).map((server) => server.name),
+      hooks: ours(found.hooks).length,
+    };
+  }
+
+  it('loads the skill and commands without a server or hooks', () => {
+    expect(inspect()).toEqual({
+      skills: ['memory-health', 'memory-management', 'memory-recall', 'memory-store'],
+      servers: [],
+      hooks: 0,
+    });
+    expect(grok('plugin', 'validate', plugin)).toContain('Plugin manifest is valid');
+  }, 60_000);
+
+  // Without this control, the empty lists above would prove nothing.
+  it('control: loads the Claude server and hooks when the Grok manifest is gone', () => {
+    fs.rmSync(path.join(plugin, '.grok-plugin'), { recursive: true });
+    const loaded = inspect();
+    expect(loaded.servers).toEqual(['memory']);
+    expect(loaded.hooks).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('offers automem only, not the Claude-only automem-remote', () => {
+    const marketplace = path.join(root, 'marketplace');
+    for (const entry of ['.claude-plugin', '.cursor-plugin', '.grok-plugin', 'plugins']) {
+      fs.cpSync(path.join(REPO_ROOT, entry), path.join(marketplace, entry), { recursive: true });
+    }
+    // The copy in the plugins folder would hide the one the marketplace offers.
+    fs.rmSync(plugin, { recursive: true });
+    grok('plugin', 'marketplace', 'add', marketplace);
+    const offered = JSON.parse(grok('plugin', 'list', '--json', '--available')) as Array<{
+      name: string;
+      marketplace?: string;
+    }>;
+    expect(
+      offered.filter((entry) => entry.marketplace === 'marketplace').map((entry) => entry.name)
+    ).toEqual(['automem']);
+  }, 60_000);
 });

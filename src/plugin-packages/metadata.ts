@@ -165,3 +165,18 @@ export const CURSOR_REMOTE_VARIABLES = {
       'Leave empty to sign in with OAuth. Fill it only when your bridge has no OAuth sign-in: the AUTOMEM_API_TOKEN set on your AutoMem server, sent to the Remote MCP URL in a header. Never put it in the URL.',
   },
 } as const;
+
+/** What the Codex and ChatGPT desktop plugin listing shows. */
+export const CODEX_LISTING = {
+  // At most 30 characters.
+  shortDescription: 'Memory across conversations',
+  longDescription:
+    'AutoMem teaches the assistant to recall preferences, decisions and project context when a session starts, and to store new ones as they settle. This plugin adds the memory instructions, not the connection. Connect AutoMem separately, with the AutoMem installer (npx -y @verygoodplugins/mcp-automem@latest install) or with codex mcp add.',
+  category: 'Productivity',
+  // At most three, of at most 128 characters each.
+  defaultPrompt: [
+    'What do you remember about this project?',
+    'Remember this decision and why we made it.',
+    'Have we fixed an error like this before?',
+  ],
+} as const;

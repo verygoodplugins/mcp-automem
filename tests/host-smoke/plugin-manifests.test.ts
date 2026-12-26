@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest';
 /**
  * One plugin directory, several host manifests. Claude Code reads
  * `.claude-plugin/plugin.json`; Cursor and Grok Bot read `.cursor-plugin/plugin.json`
- * first and fall back to the Claude manifest; the Grok Build CLI only ever sees the
- * Claude one. src/plugin-packages/ generates all of them during prebuild. That does not
+ * first and fall back to the Claude manifest; Codex reads `.codex-plugin/plugin.json` and
+ * Grok Build `.grok-plugin/plugin.json`. src/plugin-packages/ generates all of them during prebuild. That does not
  * fight the release PR: Release Please and the generator both print
  * `JSON.stringify(value, null, 2)`, and every version field is in `extra-files`. The literal
  * checks here pin what users see, so the generator cannot validate itself.

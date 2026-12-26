@@ -39,18 +39,18 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-9 JSON files are checked with Prettier's `json-stringify` parser instead of its default
+13 JSON files are checked with Prettier's `json-stringify` parser instead of its default
 `json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
-`.release-please-manifest.json`, the two marketplace catalogs (`.claude-plugin/` and
-`.cursor-plugin/`) and the four `plugin.json` manifests
-under `plugins/`. Release Please rewrites the eight that carry a version, and each of its JSON
+`.release-please-manifest.json`, the four marketplace catalogs (`.claude-plugin/`,
+`.cursor-plugin/`, `.agents/plugins/` and `.grok-plugin/`) and the six `plugin.json` manifests
+under `plugins/`. Release Please rewrites the ten that carry a version, and each of its JSON
 updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
 job runs *before* Build, fails the release PR. That cost a hand-fix commit on the 0.16.0
 release. `json-stringify` prints what `JSON.stringify` prints, which is why `package.json` was
-never affected — Prettier infers that parser for it by default. The Cursor
-catalog carries no version, so Release Please leaves it alone; it is on the list because
+never affected — Prettier infers that parser for it by default. The Cursor, Codex and Grok
+catalogs carry no version, so Release Please leaves them alone; they are on the list because
 the package generator prints the same format. The `plugins/` entries take effect only if that
 folder ever leaves `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
 manifest to that `overrides` block as well; `tests/host-smoke/plugin-packages.test.ts` fails
@@ -69,6 +69,10 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   them into `plugins/automem-remote/` and deletes anything there that it did not write.
 - Versions come from `package.json`. A new manifest with a `version` needs a `json`
   `extra-files` entry.
+- The Claude, Cursor, Codex and Grok Build manifests share `plugins/automem/`, and each host
+  falls back to the Claude files when its own manifest leaves a field out. That is why the
+  Codex and Grok manifests say "no server" and "no hooks" outright. The comments beside those
+  renderers record which form each host accepts.
 - The Cursor manifest passes `AUTOMEM_REQUIRE_API_URL=1`. Its `:-` placeholders turn an unfilled
   API URL into a blank, and the marker makes `src/env.ts` refuse memory calls then instead of
   sending the saved key to the localhost default. A `.env` that names a server takes the place of a
@@ -94,7 +98,7 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   `~/.cursor/plugins/local/automem`. It has no form in Cursor, so with nothing exported, memory
   calls there are refused. Exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so
   does disabling the plugin in Claude Code, which removes it there as well.
-- `plugins/automem-remote/` is for Claude Code. The Cursor catalog leaves it out.
+- `plugins/automem-remote/` is for Claude Code. The Cursor, Codex and Grok catalogs leave it out.
   Cursor also loads plugins enabled in Claude Code, so the folder has a Cursor manifest that adds
   nothing. Do not delete it: Cursor would then load the Claude manifest, with literal
   `${user_config.*}` text as the server's URL and header.

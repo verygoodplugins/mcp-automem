@@ -1,0 +1,24 @@
+{
+  "name": "automem",
+  "version": "0.19.3",
+  "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
+  "author": {
+    "name": "Very Good Plugins",
+    "email": "info@verygoodplugins.com",
+    "url": "https://github.com/verygoodplugins"
+  },
+  "homepage": "https://automem.ai",
+  "repository": "https://github.com/verygoodplugins/mcp-automem",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "context",
+    "automem",
+    "mcp",
+    "persistence",
+    "knowledge-graph"
+  ],
+  "logo": "assets/icon.svg",
+  "mcpServers": "./grok/mcp.json",
+  "hooks": []
+}

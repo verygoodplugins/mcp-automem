@@ -27,6 +27,16 @@
         },
         {
           "type": "json",
+          "path": "plugins/automem/.codex-plugin/plugin.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "plugins/automem/.grok-plugin/plugin.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "plugins/automem-remote/.claude-plugin/plugin.json",
           "jsonpath": "$.version"
         },
