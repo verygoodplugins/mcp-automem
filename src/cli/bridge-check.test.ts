@@ -160,7 +160,7 @@ describe('checkMcpBridge', () => {
     const origin = await serve(
       openServer((_req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end(`${SPREAD.replace('\n', '\n\n')}\n\n`);
+        res.end(`${SPREAD.split('\n').join('\n\n')}\n\n`);
       })
     );
     expect((await checkMcpBridge(origin)).status).toBe('not-a-bridge');
