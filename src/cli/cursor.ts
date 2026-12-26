@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +18,7 @@ import {
   planCursorMcpSetup,
   writeCursorMcpDocument,
 } from './cursor-config.js';
+import { claudeCopyStep } from './cursor-doubling.js';
 import { CURSOR_PLUGIN_NAME, cursorLocalPluginDir, readCursorPluginName } from './cursor-plugin.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
@@ -131,6 +133,8 @@ function assertNoCursorPlugin(): void {
 export async function runCursorSetupWithNotes(options: CursorSetupOptions): Promise<void> {
   assertNoCursorPlugin();
   await withBackupNote([cursorMcpConfigPath()], () => applyCursorSetup(options));
+  const copy = claudeCopyStep({ homeDir: os.homedir(), cursorMode: 'files' });
+  if (copy) console.error(`Warning: ${copy.hint}`);
 }
 
 export async function runCursorSetup(args: string[] = []): Promise<void> {

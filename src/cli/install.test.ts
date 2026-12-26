@@ -195,6 +195,43 @@ describe('guided install helpers', () => {
     expect(() => parseInstallArgs(['--cloud-provider', 'aws'])).toThrow(/invalid cloud provider/i);
   });
 
+  it('parses the connection flags, with a space or an equals sign', () => {
+    const expected = {
+      transport: 'remote',
+      auth: 'header',
+      mcpUrl: 'https://b.example/mcp',
+      mcpUrlFromFlag: true,
+    };
+    const flags = [
+      ['--transport', 'remote'],
+      ['--auth', 'header'],
+      ['--mcp-url', 'https://b.example'],
+    ];
+    expect(parseInstallArgs(flags.flat(), {})).toMatchObject(expected);
+    expect(
+      parseInstallArgs(
+        flags.map((pair) => pair.join('=')),
+        {}
+      )
+    ).toMatchObject(expected);
+    expect(() => parseInstallArgs(['--mcp-url'], {})).toThrow('--mcp-url requires a value');
+    expect(() => parseInstallArgs(['--transport', 'ftp'], {})).toThrow(/--transport/);
+    expect(parseInstallArgs([], { AUTOMEM_MCP_URL: 'https://b.example/mcp' }).mcpUrlFromFlag).toBe(
+      false
+    );
+  });
+
+  it.each([
+    ['--token', 'fake-bridge-token'],
+    ['--mcp-token', 'fake-bridge-token'],
+    ['--token=fake-bridge-token'],
+    ['--mcp-token=fake-bridge-token'],
+  ])('refuses a bridge token on the command line: %s', (...args) => {
+    const parse = () => parseInstallArgs(args, {});
+    expect(parse).toThrow(/AUTOMEM_MCP_TOKEN/);
+    expect(parse).not.toThrow(/fake-bridge-token/);
+  });
+
   it('plans the InstaPods cloud target as a cost-disclosing provision step', () => {
     const plan = buildInstallPlan({
       options: {
@@ -3570,6 +3607,14 @@ describe('local-Docker-first defaults', () => {
     expect(defaultInstallTarget({ endpoint: 'https://memory.example' })).toBe('existing');
     expect(defaultInstallTarget({ target: 'cloud', endpoint: 'https://x' })).toBe('cloud');
     expect(parseInstallArgs([], {}).target).toBeUndefined();
+    expect(defaultInstallTarget(parseInstallArgs(['--mcp-url', 'https://b.example'], {}))).toBe(
+      'existing'
+    );
+    expect(defaultInstallTarget(parseInstallArgs(['--auth', 'oauth'], {}))).toBe('existing');
+    expect(defaultInstallTarget(parseInstallArgs(['--transport', 'stdio'], {}))).toBe('local');
+    expect(
+      defaultInstallTarget(parseInstallArgs([], { AUTOMEM_MCP_URL: 'https://b.example' }))
+    ).toBe('local');
   });
 
   it('parses --install-docker and its env twin, off by default', () => {
@@ -3900,8 +3945,8 @@ describe('local server wait', () => {
       { status: 503, body: { message: 'API token not configured' } },
       'no API token configured',
     ],
-    ['mcp-bridge', {}, { status: 200, body: { status: 'ok', transports: [] } }, 'MCP bridge'],
-    ['mcp-bridge', { endpoint: `${ENDPOINT}/mcp` }, undefined, 'MCP bridge'],
+    ['mcp-bridge', {}, { status: 200, body: { status: 'ok', transports: [] } }, '--mcp-url'],
+    ['mcp-bridge', { endpoint: `${ENDPOINT}/mcp` }, undefined, '--mcp-url'],
     ['invalid-url', { endpoint: `${ENDPOINT}/?x=1` }, undefined, 'must not contain'],
     ['invalid-api-key', { apiKey: 'fake\nkey' }, undefined, 'line break'],
   ])('waitForLocalServer stops at once and says why: %s', async (reason, given, health, text) => {
