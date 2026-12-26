@@ -10,7 +10,9 @@
         "manifest.json",
         "server.json",
         ".claude-plugin/marketplace.json",
+        ".cursor-plugin/marketplace.json",
         ".release-please-manifest.json",
+        "plugins/automem/.claude-plugin/plugin.json",
         "plugins/automem/.cursor-plugin/plugin.json"
       ],
       "options": {

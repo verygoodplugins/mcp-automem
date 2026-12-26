@@ -18,7 +18,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_PATH), 'utf
 describe('Grok Bot plugin contract', () => {
   it('ships a branded listing with declared configuration and an optional key', () => {
     const catalog = JSON.parse(
-      fs.readFileSync(path.join(ROOT, '.claude-plugin/marketplace.json'), 'utf8')
+      fs.readFileSync(path.join(ROOT, '.cursor-plugin/marketplace.json'), 'utf8')
     );
     expect(manifest.name).toBe('automem');
     expect(manifest.displayName).toBe('AutoMem');

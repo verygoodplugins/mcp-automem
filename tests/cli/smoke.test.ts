@@ -692,6 +692,28 @@ describe('Template Generation', () => {
     ).toEqual([]);
   });
 
+  it('AGENTS.md states the real number of marker and json-stringify files', () => {
+    const agents = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8');
+    const extraFiles: Array<{ type?: string }> = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'release-please-config.json'), 'utf8')
+    ).packages['.']['extra-files'];
+    const generic = extraFiles.filter((entry) => entry.type === 'generic').length;
+    const stringify = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.prettierrc'), 'utf8'))
+      .overrides[0].files.length;
+    expect(agents).toContain(`all ${generic} marker-bearing files`);
+    expect(agents).toContain(`of those ${generic} files`);
+    expect(agents).toContain(`${stringify} JSON files`);
+  });
+
+  it('keeps the two modules the MCP bridge imports reachable', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    expect(pkg.exports, 'an exports map would block the bridge deep imports').toBeUndefined();
+    expect(pkg.files).toContain('dist/');
+    for (const file of ['dist/mcp-surface.js', 'dist/automem-client.js']) {
+      expect(fs.existsSync(path.join(REPO_ROOT, file)), file).toBe(true);
+    }
+  });
+
   it('postbuild should not depend on a shell chmod command', () => {
     const repoRoot = path.resolve(__dirname, '../..');
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));

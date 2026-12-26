@@ -39,18 +39,33 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-Four JSON files are checked with Prettier's `json-stringify` parser instead of its default
+7 JSON files are checked with Prettier's `json-stringify` parser instead of its default
 `json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
-`.claude-plugin/marketplace.json` and `.release-please-manifest.json`. Release Please rewrites
-all four on a release PR, and each of its JSON updaters ends in `jsonStringify` —
-`JSON.stringify(parsed, replacer, detectIndent(content).indent)` — which puts every array
-element on its own line. The default parser collapses any array that fits `printWidth`, so the
-two tools disagree permanently and `format:check`, which the `test` job runs *before* Build,
-fails the release PR. That cost a hand-fix commit on the 0.16.0 release. `json-stringify`
-prints what `JSON.stringify` prints, which is why `package.json` was never affected — Prettier
-infers that parser for it by default. Keeping these four on it means Prettier still validates
-them and the release PR's diff stays at the version line. Add any new `json`-type `extra-files`
-entry to that `overrides` block as well.
+`.release-please-manifest.json`, the two marketplace catalogs (`.claude-plugin/` and
+`.cursor-plugin/`) and the two `plugin.json` manifests
+under `plugins/`. Release Please rewrites the six that carry a version, and each of its JSON
+updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
+which puts every array element on its own line. The default parser collapses any array that
+fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
+job runs *before* Build, fails the release PR. That cost a hand-fix commit on the 0.16.0
+release. `json-stringify` prints what `JSON.stringify` prints, which is why `package.json` was
+never affected — Prettier infers that parser for it by default. The Cursor
+catalog carries no version, so Release Please leaves it alone; it is on the list because
+the package generator prints the same format. The `plugins/` entries take effect only if that
+folder ever leaves `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
+manifest to that `overrides` block as well; `tests/host-smoke/plugin-packages.test.ts` fails
+if a generated one is missing.
+
+### Host packages
+
+`src/plugin-packages/` generates every host's manifest and marketplace catalog, and the packaged icons.
+`scripts/sync-plugin-packages.ts` writes them during `prebuild`. **Never hand-edit a manifest or
+a catalog: change `src/plugin-packages/` and run `npm run build`.**
+
+- `metadata.ts` holds the names, copy, links, form fields and enabled tools. `manifests.ts` has
+  one renderer per host. `files.ts` lists the outputs.
+- Versions come from `package.json`. A new manifest with a `version` needs a `json`
+  `extra-files` entry.
 
 ### Template version markers
 
@@ -58,8 +73,8 @@ Every memory-policy artifact carries a `<!-- automem-template-version: x.y.z -->
 (plus `automem-mdc-version` in the Cursor template) that must equal `package.json`'s version.
 Three things keep it that way, and all three are load-bearing:
 
-- `prebuild` — `scripts/sync-memory-policy.ts` then `scripts/sync-template-versions.mjs` —
-  pegs every marker on each `npm run build`.
+- `prebuild` — `scripts/sync-memory-policy.ts`, then `scripts/sync-plugin-packages.ts`, then
+  `scripts/sync-template-versions.mjs` — pegs every marker on each `npm run build`.
 - The `test` job's **Verify build leaves no uncommitted changes** step fails CI when building
   dirties the tree. Without it CI masked drift: the job builds before it tests, so `prebuild`
   repaired the markers in the runner and the drift assertion in `tests/cli/smoke.test.ts`
@@ -67,7 +82,7 @@ Three things keep it that way, and all three are load-bearing:
   `git status` on a developer machine.
 - Release Please rewrites the markers on the release PR it creates. Each marker line ends
   with a trailing Release Please annotation comment, and `release-please-config.json` lists
-  all 13 marker-bearing files under `extra-files` with the `generic` updater, so the markers
+  all 16 marker-bearing files under `extra-files` with the `generic` updater, so the markers
   move in the same commit as the `package.json` bump. Before that wiring the markers lagged a
   whole release behind (0.16.0 shipped with 0.15.0 markers; #257 fixed it by hand), and the
   CI guard above would have failed every release PR.
@@ -87,7 +102,7 @@ marker-bearing file needs a `generic` `extra-files` entry as well; `tests/cli/sm
 fails if you forget. Keep the annotation in its own trailing comment so the marker comment
 stays byte-identical for the parsers in `src/cli/cursor.ts` and
 `scripts/sync-template-versions.mjs`, and do not write the annotation token into prose in any
-of those 13 files: the `generic` updater rewrites the first semver on *any* line that
+of those 16 files: the `generic` updater rewrites the first semver on *any* line that
 contains it.
 
 ## Commit Standards (Required)

@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest';
  * One plugin directory, several host manifests. Claude Code reads
  * `.claude-plugin/plugin.json`; Cursor and Grok Bot read `.cursor-plugin/plugin.json`
  * first and fall back to the Claude manifest; the Grok Build CLI only ever sees the
- * Claude one. Release Please rewrites `version` in all three through `json` extra-files,
- * so a generator would fight the release PR; this test is the parity guard instead.
+ * Claude one. src/plugin-packages/ generates all of them during prebuild. That does not
+ * fight the release PR: Release Please and the generator both print
+ * `JSON.stringify(value, null, 2)`, and every version field is in `extra-files`. The literal
+ * checks here pin what users see, so the generator cannot validate itself.
  */
 const ROOT = path.resolve(__dirname, '../..');
 const PLUGIN = path.join(ROOT, 'plugins/automem');
@@ -20,6 +22,7 @@ function readJson(relativePath: string) {
 const claude = readJson('plugins/automem/.claude-plugin/plugin.json');
 const cursor = readJson('plugins/automem/.cursor-plugin/plugin.json');
 const catalog = readJson('.claude-plugin/marketplace.json');
+const cursorCatalog = readJson('.cursor-plugin/marketplace.json');
 const mcp = readJson('plugins/automem/.mcp.json');
 const pkg = readJson('package.json');
 
@@ -42,9 +45,16 @@ describe('plugin manifest parity', () => {
       name: claude.name,
       version: claude.version,
       description: claude.description,
+      displayName: claude.displayName,
+    });
+    expect(cursorCatalog.name).toBe(catalog.name);
+    expect(cursorCatalog.plugins[0]).toMatchObject({
+      name: cursor.name,
+      description: cursor.description,
       displayName: cursor.displayName,
       logo: cursor.logo,
     });
+    expect(claude.displayName).toBe(cursor.displayName);
     expect(claude.version).toBe(pkg.version);
   });
 
