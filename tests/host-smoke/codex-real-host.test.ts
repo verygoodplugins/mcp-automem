@@ -8,13 +8,18 @@ import { parse as parseToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyCodexSetup } from '../../src/cli/codex.js';
 import { WELCOME_PROMPT, startWelcome, welcomeTargets } from '../../src/cli/welcome.js';
+import { startFakeBridge } from '../helpers/fake-bridge.js';
 import { HOST_SMOKE_SPECS } from '../helpers/host-specs.js';
-import { fakeMemoryId, startFakeAutoMemApi, StdioMcpClient } from '../helpers/host-smoke.js';
+import {
+  fakeMemoryId,
+  hasHostCli,
+  hostCliEnv,
+  startFakeAutoMemApi,
+  StdioMcpClient,
+} from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
-const hasCodex =
-  process.platform !== 'win32' &&
-  spawnSync('codex', ['--version'], { stdio: 'ignore' }).status === 0;
+const hasCodex = process.platform !== 'win32' && hasHostCli('codex');
 const expectedTools = [
   'store_memory',
   'recall_memory',
@@ -238,6 +243,69 @@ describe('Codex host contract', () => {
         }
       } finally {
         await api.close();
+      }
+    },
+    30_000
+  );
+
+  it.skipIf(!hasCodex)(
+    'connects to the MCP bridge with the header from the private file',
+    async () => {
+      const bridge = await startFakeBridge({ auth: 'header-only' });
+      try {
+        // Runs the installed CLI to confirm that it knows the headers helper.
+        const { stepsToDo } = await applyCodexSetup({
+          rulesPath: path.join(project, 'AGENTS.md'),
+          connection: {
+            transport: 'remote',
+            auth: 'header',
+            mcpUrl: bridge.mcpUrl,
+            token: bridge.token,
+          },
+          quiet: true,
+          runCommand: (command, args, options) => {
+            const { status, stdout, stderr } = spawnSync(command, args, {
+              cwd: project,
+              env: hostCliEnv(root, options?.env),
+              encoding: 'utf8',
+              timeout: options?.timeoutMs,
+            });
+            return { code: status ?? 1, stdout, stderr };
+          },
+        });
+        expect(stepsToDo).toEqual([]);
+        const client = new StdioMcpClient(
+          'codex',
+          ['app-server'],
+          hostCliEnv(root, { CODEX_HOME: codexHome }),
+          project
+        );
+        try {
+          await client.request('initialize', {
+            clientInfo: { name: 'automem-host-smoke', version: '0.0.0' },
+          });
+          client.notify('initialized');
+          const thread = (await client.request('thread/start', {
+            cwd: project,
+            ephemeral: true,
+          })) as { thread: { id: string } };
+          const answer = await client.request('mcpServer/tool/call', {
+            threadId: thread.thread.id,
+            server: 'memory',
+            tool: 'recall_memory',
+            arguments: { query: 'codex bridge', limit: 1 },
+          });
+          expect(JSON.stringify(answer)).toContain('Fake answer from recall_memory');
+          const calls = bridge.requests.filter(
+            (request) => (request.body as { method?: string } | undefined)?.method === 'tools/call'
+          );
+          expect(calls.map((request) => request.headers['x-api-key'])).toEqual([bridge.token]);
+          expect(bridge.requests.map((request) => request.path).join()).not.toContain(bridge.token);
+        } finally {
+          await client.close();
+        }
+      } finally {
+        await bridge.close();
       }
     },
     30_000
