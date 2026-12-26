@@ -95,9 +95,16 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   the URL is blank, and to any exported URL. The entry starts `@latest`, so this manifest must not
   reach `main` long before 0.20.0 is on npm.
 - An `automem` enabled in Claude Code replaces the memory server of any copy in
-  `~/.cursor/plugins/local/automem`. It has no form in Cursor, so with nothing exported, memory
-  calls there are refused. Exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so
-  does disabling the plugin in Claude Code, which removes it there as well.
+  `~/.cursor/plugins/local/automem`, and it has no form in Cursor. The manifest therefore sets
+  `AUTOMEM_FALLBACK_CONNECTION=cursor`: where the server would refuse calls for want of a URL, it
+  uses the URL and key from the installer's owner-only
+  `~/.cursor/plugins/local/automem/cursor/connection.json`, always both from that file
+  (`readCursorFallbackConnection` in `src/env.ts`). It looks only below an absolute home folder, taken
+  before the project `.env` is read. When the file is there but unusable, the refusal says why. Grok
+  Bot reads the same manifest, so the same holds there. Beside a remote or hand-made Cursor copy there
+  is no such file and calls are refused.
+  Then exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so does disabling the
+  plugin in Claude Code, which removes it there as well.
 - `plugins/automem-remote/` is for Claude Code. The Cursor, Codex and Grok catalogs leave it out.
   Cursor also loads plugins enabled in Claude Code, so the folder has a Cursor manifest that adds
   nothing. Do not delete it: Cursor would then load the Claude manifest, with literal
@@ -258,8 +265,27 @@ src/
 ├── index.ts              # MCP server entry point, tool registration, handlers
 ├── automem-client.ts     # HTTP client for AutoMem API
 ├── types.ts              # TypeScript interfaces (configs, args, results)
+├── endpoint-classifier.ts # Tells the REST API from an MCP bridge, and spots open bridges, without sending a key
 └── cli/
     ├── setup.ts          # Setup wizard (creates .env, prints config)
+    ├── clients.ts        # Client registry, and which remote modes the installer can write for each
+    ├── connection.ts     # Connection types, bridge URL checks, and the rule that picks a mode
+    ├── connection-input.ts      # --mcp-url/--transport/--auth, AUTOMEM_MCP_URL/TOKEN, and their messages
+    ├── client-connections.ts    # One connection per selected client (guided installer)
+    ├── current-connection.ts    # What a tool uses before a run, for the plan (reads only)
+    ├── cursor-doubling.ts       # What happens to an AutoMem server that Cursor has already
+    ├── standalone-connection.ts # The same for the `copilot` and `hermes` commands
+    ├── kept-remote.ts    # The remote entry that a host command run without a server leaves alone
+    ├── connection-map.ts # The closing picture of what connects to what
+    ├── bridge-check.ts   # Is this URL a bridge, and is it open? Sends no credential
+    ├── bridge-verify.ts  # Proves a token with one recall through the bridge
+    ├── ownership.ts      # Record of the remote entry we wrote (<host home>/automem/mcp-entry.json)
+    ├── remote-install.ts # Connects each host to the bridge in a guided install
+    ├── claude-plugin.ts  # `claude plugin …` steps that both Claude Code plugins need
+    ├── claude-remote.ts  # automem-remote plugin and the user-level `memory` server
+    ├── copilot-config.ts # The server entry in Copilot's mcp-config.json
+    ├── plugin-command.ts # Runs a host's own CLI and captures its output
+    ├── install-error.ts  # InstallError: a clean message instead of a stack trace
     ├── claude-code.ts    # Claude Code hook installation
     ├── queue.ts          # Memory queue processor (drains queue → AutoMem)
     ├── templates.ts      # Config snippet generation
@@ -306,7 +332,7 @@ These install modes ship the same policy-generated behavior:
 
 - **Plugin (recommended for users):** the marketplace payload in `plugins/automem/` + the catalog at `.claude-plugin/marketplace.json`. Bundles the MCP server (plugin tool names are namespaced: `mcp__plugin_automem_memory__*`), two hooks via `hooks/hooks.json` (SessionStart recall + PostToolUse store tracker — the Stop nudge is not registered by the plugin), the memory-management skill, and slash commands. `userConfig` in `plugin.json` prompts for the API URL/key at enable time. Claude Code does not pass plugin options to a stdio MCP server by itself, so the plugin's `.mcp.json` maps them into the server's environment as `CLAUDE_PLUGIN_OPTION_API_URL` / `CLAUDE_PLUGIN_OPTION_API_KEY`, which the server resolves in `src/env.ts`. Unless `AUTOMEM_CONNECTION_FILE` is set (it is authoritative), URL precedence: `AUTOMEM_API_URL` (environment or project `.env`), then the plugin option, then the deprecated `AUTOMEM_ENDPOINT`, then the default. An environment key (`AUTOMEM_API_KEY`) always wins, unless the host passed the URL variable as literal `${...}` text (then it is not sent to the URL used instead). When the host passed a key variable as such text, a key from the project `.env` is used only if that `.env` names no server or the one in use. When the plugin also has a saved URL, its key is sent only to that endpoint. Keep `AUTOMEM_*` names out of `.mcp.json`; see `tests/installer/plugin-mcp-config.test.ts`.
 - **Remote plugin (`automem-remote`):** the same skill, commands and hooks, connected to an MCP bridge over HTTP instead of a local MCP server. Its form asks for the Remote MCP URL and an optional token: blank means OAuth sign-in from `/mcp`, filled means an `X-API-Key` header. The server is declared inline in `plugin.json`, because a global git ignore rule for `.mcp.json` would leave the plugin with no server. Tool names start with `mcp__plugin_automem-remote_memory__`. Enable one of the two plugins, not both. The folder is generated; see "Host packages" above.
-- **CLI installer (settings-level alternative + migration path):** the `claude-code` command writes hook scripts into `~/.claude/hooks/` and merges hook registrations plus exactly the six `mcp__memory__*` permissions into `~/.claude/settings.json` — nothing else (no `Bash(*)` grants, env, or deny/ask blocks; re-runs strip the retired hook-era grants via `RETIRED_PERMISSIONS`). By default (`--profile silent`) it registers only SessionStart + PostToolUse; pass `--profile nudged` to also merge `settings.stop-nudge.json` and register the Stop storage-nudge hook.
+- **CLI installer (settings-level alternative + migration path):** the `claude-code` command writes hook scripts into `~/.claude/hooks/` and merges hook registrations plus exactly the six `mcp__memory__*` permissions into `~/.claude/settings.json` — nothing else (no `Bash(*)` grants, env, or deny/ask blocks; re-runs strip the retired hook-era grants via `RETIRED_PERMISSIONS`). For a server entry on the MCP bridge it leaves `mcp__memory__delete_memory` out and removes that rule from an earlier run. By default (`--profile silent`) it registers only SessionStart + PostToolUse; pass `--profile nudged` to also merge `settings.stop-nudge.json` and register the Stop storage-nudge hook.
 
 The hooks are built around LLM-judged storage — the model decides what is durable; hooks only prompt and observe, never write memories themselves. The default install registers two hooks; the Stop nudge is opt-in (see below):
 - **SessionStart** (`automem-session-start.sh`): injects the two-phase recall prompt plus in-turn recall→store→verify→associate guidance for normal work
@@ -418,12 +444,15 @@ When adding or changing a client host integration, test the real host boundary i
 - When the host is installed locally, instantiate the real host agent or CLI surface and capture provider-visible tool names before any live model call.
 - Assert tool names are unique across the final provider payload, not just within AutoMem tools.
 - Add uninstall coverage for every file, config key, plugin directory, and environment key the installer writes.
+- The cases against the installed Cursor (`cursor-transport-switch.test.ts`, and part of `cursor-real-host.test.ts`) skip unless Cursor is in `/Applications` on a Mac, so CI never runs them. Before a release, run them by hand on such a Mac with `npx vitest run tests/host-smoke/cursor-transport-switch.test.ts tests/host-smoke/cursor-real-host.test.ts`, and check that they were not skipped.
 - Redact secrets and isolate env vars; never let a real `AUTOMEM_API_KEY` leak into temp config or snapshots.
 - Keep `tests/helpers/host-specs.ts` updated as the executable host integration contract for Hermes, Claude Code, Codex, Cursor, Copilot, Grok, and future platforms. Each spec's `host` is the MCP *registration surface* (Copilot has two: CLI and VS Code); `client` ties it back to the installer client in `src/cli/clients.ts`.
 
 ### Adding a host
 
-`src/cli/clients.ts` is the client registry — `AGENT_CLIENTS` plus the exclusion lists that record where a client is deliberately unsupported. Uninstall platforms and the CLI's known-commands set are derived from it, so those cannot drift.
+`src/cli/clients.ts` is the client registry — `AGENT_CLIENTS` plus the exclusion lists that record where a client is deliberately unsupported. Uninstall platforms and the CLI's known-commands set are derived from it, so those cannot drift. `CLIENT_REMOTE_CAPABILITY` there says whether the installer can connect the host to an MCP bridge, and with which sign-in. Use `null` when it has no remote writer: the host then stays on the local MCP server.
+
+In the host spec, `kind` is `installer`, `package` for a host that installs one of our generated packages from its own catalog (Grok Bot), or `catalog-only` for a host that users set up in its own pages, such as ChatGPT or claude.ai. Only an `installer` host has a `client`; the others have `client: null`. `modes` lists the connections the installer or the package can write, which does not mean that each was seen to work. `tests/host-smoke/host-specs.test.ts` checks the modes of every installer host against `CLIENT_REMOTE_CAPABILITY`, and those of a package against its manifest.
 
 `tests/docs/host-parity.test.ts` enforces the rest: every client needs an uninstall path, a host smoke spec, a dispatch branch, and — if it ships a rules template — a renderer registered in `scripts/sync-memory-policy.ts`. When a gap is knowingly accepted, add it to the exclusion list in that test (or in `clients.ts`) with a reason. Do not delete the assertion.
 

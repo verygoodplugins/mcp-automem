@@ -168,6 +168,27 @@ the *same* endpoint keeps the key it already has.
 plugin lifecycle, so remove the AutoMem plugin from OpenClaw directly with
 `openclaw plugins uninstall automem` rather than the `uninstall` command above.
 
+Setup and uninstall back up a config file before they change it. When such a backup of
+Codex, Grok Build, Hermes, Cursor or Copilot may still hold a key or token, the `codex`,
+`grok`, `hermes`, `cursor`, `copilot` and `uninstall` commands name it at the end, so that
+you can delete it.
+
+**Running a host command again:** `codex`, `grok`, `cursor`, `hermes` and `copilot`
+without `--endpoint` keep a connection to an MCP bridge, or a remote server that you wrote
+yourself, and refresh only the rules and hooks. They print the command that switches to a
+local server. `hermes` then keeps its mode and the saved API URL and key as well. `claude-code` never writes a server, so it keeps one in any case, and it does not
+pre-approve `delete_memory` for a bridge. `hermes --transport stdio` and
+`copilot --transport stdio` also switch, and `hermes --mode provider` removes a bridge
+connection that the installer made, because that mode has no MCP server. It says so.
+
+With a local server they keep its API URL and key, also when they replace an entry of the
+installer under another name. If two such entries have different values, the command stops
+and asks you to set `AUTOMEM_API_URL` and `AUTOMEM_API_KEY`, or to remove one entry.
+
+`codex`, `grok`, `hermes` and `cursor` also keep what you added to the AutoMem entry
+yourself, such as tool filters and timeouts. The installer sets only the server, the
+sign-in and whether the entry is switched on.
+
 ### Manual setup
 
 Prefer to do it by hand? Follow these two steps:
@@ -526,9 +547,11 @@ npx @verygoodplugins/mcp-automem@latest install
 
 Choose your existing AutoMem service, or follow the local/cloud setup prompts. The installer then asks how to wire Cursor.
 
-**Plugin (default, `--cursor-mode plugin`).** The installer copies the bundled AutoMem plugin into `~/.cursor/plugins/local/automem`: the MCP server, a Cursor-native `sessionStart` recall hook, and the always-on rule. It configures the local copy with the endpoint and API key already collected by the installer, so there is no separate Cursor configuration step, unless `automem` is also enabled in Claude Code. In that case Cursor starts the memory server of the Claude Code copy and ignores this connection, and with nothing exported, memory calls in Cursor are refused. Export `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together, or disable the plugin in Claude Code, which also removes it there. The [plugin README](plugins/automem/README.md#cursor-and-grok-bot) has the details. The connection is saved in `cursor/connection.json` inside the local plugin (owner-only permissions on Unix). The MCP server reads that file directly; the key is not put in the plugin manifest, command arguments, or its process environment. Re-run the guided installer to change the connection. Uninstall removes the local plugin and its connection file. The installer refuses to replace a symlink or a folder that is not the AutoMem plugin. The shared marketplace plugin keeps its own configuration form. The plugin exposes every tool except `delete_memory`.
+**Plugin (default, `--cursor-mode plugin`).** The installer copies the bundled AutoMem plugin into `~/.cursor/plugins/local/automem`: the MCP server, a Cursor-native `sessionStart` recall hook, and the always-on rule. It configures the local copy with the endpoint and API key already collected by the installer, so there is no separate Cursor configuration step. If `automem` is also enabled in Claude Code, Cursor starts the memory server of that copy. It uses this saved connection when no API URL is exported or set in the project's `.env`, which needs version 0.20.0 or newer of the plugin in Claude Code and of the local MCP server. An older plugin in Claude Code does not use it. Depending on its version, memory calls in Cursor are refused or go to `http://127.0.0.1:8001`: update it there, or switch it off. An older local MCP server does not refuse. It uses `http://127.0.0.1:8001` and sends an exported API key there, so update that server first. The [plugin README](plugins/automem/README.md#cursor-and-grok-bot) has the details. The connection is saved in `cursor/connection.json` inside the local plugin (owner-only permissions on Unix). The MCP server reads that file directly; the key is not put in the plugin manifest, command arguments, or its process environment. Re-run the guided installer to change the connection. Uninstall removes the local plugin and its connection file. The installer refuses to replace a symlink or a folder that is not the AutoMem plugin. The shared marketplace plugin keeps its own configuration form. The plugin exposes every tool except `delete_memory`.
 
 If the installer finds a file-mode install as well (an AutoMem entry in `~/.cursor/mcp.json` or the marked `.cursor/rules/automem.mdc` in this project), AutoMem would load twice. An interactive run offers to remove the file install. A `--yes` run never removes it; it prints a warning with `npx @verygoodplugins/mcp-automem@latest uninstall cursor`, which removes both the file install and the plugin, so re-run the install afterwards. An AutoMem server in this project's own `.cursor/mcp.json` also loads twice; no installer writes that file and uninstall does not remove it, so the installer tells you to remove that entry by hand.
+
+If the new or the existing connection is an MCP bridge, Cursor must end with one server. A `--yes` run then removes the other install when the installer wrote it, and says so. If someone else wrote or changed that entry, or you decline its removal, the run leaves Cursor as it is and tells you what to do. Cursor also loads `automem` if it is installed and on in Claude Code. It looks in `~/.claude` only, whatever `CLAUDE_CONFIG_DIR` says. That copy does not use the bridge, so the installer reports a manual step: switch the plugin off in Claude Code, or give Cursor a local connection. Beside a local `--cursor-mode files` install that copy is a second AutoMem server, so the same step is reported there, also by the `cursor` command and by `migrate --to cursor`; the plugin mode works beside it if that copy is version 0.20.0 or newer, and is reported otherwise.
 
 **Project files (`--cursor-mode files`).** If the AutoMem plugin is already installed, an interactive run offers to remove it so AutoMem loads once; a `--yes` run leaves it and warns. The installer passes the selected endpoint and API key into Cursor setup, the same as `mcp-automem cursor`, which:
 
@@ -642,7 +665,7 @@ The plugin bundles the MCP server, silent integration hooks (SessionStart recall
 
 `delete_memory` is left out on purpose, so it still prompts. Don't use a `mcp__plugin_automem_memory__*` wildcard: it would pre-approve `delete_memory` too. If you install the plugin with `/plugin` instead, approve each tool on first use or add these five rules yourself.
 
-**Migrating from the CLI installer:** remove the settings-level install first, so hooks don't fire twice and the memory tools don't appear under two servers:
+**Migrating from the CLI installer:** remove the settings-level install first, so hooks don't fire twice and the memory tools don't appear under two servers. The guided installer does not install the plugin while an AutoMem server is still in your user settings (`claude mcp remove memory --scope user` removes one you added by hand):
 
 ```bash
 npx @verygoodplugins/mcp-automem@latest uninstall claude-code --clean-all
@@ -679,7 +702,7 @@ Add AutoMem to `~/.claude.json`:
 npx @verygoodplugins/mcp-automem@latest claude-code
 ```
 
-This installs the hook scripts and merges the six `mcp__memory__*` tool permissions into `~/.claude/settings.json` so Claude can use memory tools without asking. The default profile registers only SessionStart recall and PostToolUse store tracking; the Stop storage nudge script is installed but not registered, so session end stays silent. That permission list is everything the installer grants — it no longer ships any `Bash(*)`, file-tool, or `deny`/`ask` entries.
+This installs the hook scripts and merges the six `mcp__memory__*` tool permissions into `~/.claude/settings.json` so Claude can use memory tools without asking. The default profile registers only SessionStart recall and PostToolUse store tracking; the Stop storage nudge script is installed but not registered, so session end stays silent. That permission list is everything the installer grants — it no longer ships any `Bash(*)`, file-tool, or `deny`/`ask` entries. While your `~/.claude.json` has a remote MCP server named `memory`, for you or for one of your projects, the rule for `mcp__memory__delete_memory` is not added, so Claude Code asks before that tool deletes a memory. A rule that you added yourself stays.
 
 To opt back into the visible Stop storage nudge:
 
@@ -882,6 +905,7 @@ npx @verygoodplugins/mcp-automem@latest copilot --yes
 ```
 
 This installs:
+- **The `automem` server** in the Copilot CLI `mcp-config.json`, unless a remote one is there already. The run stops when AutoMem is registered under a name of your own, so that no memory tool appears twice
 - **Hook JSON files** into `$COPILOT_HOME/hooks/` or `~/.copilot/hooks/` (session-start recall, a `postToolUse` store tracker, and -- with `--profile full` -- an opt-in `agentStop` storage nudge)
 - **Support scripts** (bash + PowerShell) into `$COPILOT_HOME/scripts/` or `~/.copilot/scripts/`
 - **Memory rules** into both `copilot-instructions.md` (CLI) and `instructions/automem.instructions.md` (VS Code) inside the target Copilot directory
@@ -916,7 +940,7 @@ Check the health of the AutoMem service
 npx @verygoodplugins/mcp-automem@latest uninstall copilot --yes
 ```
 
-Add `--clean-all` to also remove the MCP server entry from the target Copilot `mcp-config.json`.
+This also removes the AutoMem server named `automem` from the target Copilot `mcp-config.json`. Add `--clean-all` to also remove an AutoMem server that you named `memory`, and any other server named `automem`.
 
 ---
 
@@ -972,7 +996,11 @@ Uninstall with `npx @verygoodplugins/mcp-automem@latest uninstall codex`. It rem
 AutoMem MCP entry, private connection file, and this project's marked rules block.
 Configuration backups are retained; a backup of an older entry containing a key is
 restricted to the current user on POSIX. For a custom Codex home, set `CODEX_HOME`
-to that directory when uninstalling.
+to that directory when uninstalling. If you set it up with `codex --dir <folder>`,
+`uninstall codex --dir <folder>` cleans that folder as well as the usual Codex home.
+Without a Codex setup in it, the folder is only the project whose `AGENTS.md` is cleaned.
+An AutoMem server that you renamed is removed too. One that you also changed is left,
+together with the connection file it uses, and the command names it in a warning.
 
 For a manual configuration, add the following to `~/.codex/config.toml`. A key
 entered directly in this file is stored as plaintext; restrict the file to your
@@ -1146,6 +1174,8 @@ npx @verygoodplugins/mcp-automem@latest hermes --mode both
 ```
 
 `--mode both` keeps explicit tools on the MCP path only and writes `AUTOMEM_HERMES_PROVIDER_TOOLS=false` so Hermes does not expose duplicate `automem_*` provider tools.
+
+Every mode uses the server name `automem`. If a local server of another kind has that name, the command replaces it (provider mode removes it) and prints where the backup with the old entry is.
 
 ### 2. Verify
 
@@ -1481,6 +1511,7 @@ AutoMem now supports three OpenClaw integration modes, in this recommended order
 4. **Open OpenClaw**. The installer will restart the gateway, verify the plugin, and open or print the dashboard URL.
 
 The recommended setup command above installs OpenClaw in `plugin` mode using the packaged flow from `@verygoodplugins/mcp-automem` (under the hood: `npx @verygoodplugins/mcp-automem@latest openclaw --mode plugin`). That stages a lean native plugin package and keeps `memory-core` as OpenClaw's active memory slot instead of replacing it.
+The installer reads `~/.openclaw/openclaw.json` as JSON, also with comments and trailing commas. OpenClaw accepts more JSON5 than that, such as names without quotes. The installer never rewrites a file that it cannot read: it stops, and prints what to add by hand.
 Plugin mode also enables the `/plugins` chat command so users can verify and inspect the install from inside OpenClaw.
 It also appends the AutoMem tool names to `tools.alsoAllow`, which keeps them callable even when OpenClaw is using a restrictive base profile such as `tools.profile = "coding"` without forcing a restrictive global allowlist.
 On fresh installs, it also probes AutoMem once: if the service is reachable and already contains memory, the installer sets `agents.defaults.skipBootstrap = true` so OpenClaw skips the name/timezone/vibe bootstrap flow. If AutoMem is empty or unavailable, the normal bootstrap remains in place.
@@ -1830,7 +1861,9 @@ npx @verygoodplugins/mcp-automem@latest uninstall cursor --dry-run
 
 Cursor uninstall also removes the local plugin at `~/.cursor/plugins/local/automem`, but only when it is a real directory whose `.cursor-plugin/plugin.json` is named `automem`; a symlinked or foreign plugin folder is left alone. A malformed `hooks.json` or `mcp.json` stops the file-mode teardown but does not block removing the plugin. It preserves unrelated rules, hooks, and MCP servers. Its global MCP registration is shared across projects: removing it also disconnects AutoMem in other Cursor projects until setup is run again. `--clean-all` additionally checks supported legacy locations such as Claude Desktop; unrelated registrations remain untouched.
 
-`uninstall claude-code` leaves the Claude Code plugin in place, along with the endpoint and API key saved for it. To remove the plugin and its saved values, run `claude plugin uninstall automem@verygoodplugins-mcp-automem`.
+For Claude Code, Codex, Copilot, Grok Build, Hermes and Cursor, uninstall removes the MCP bridge connection that the installer recorded. Another entry for the same bridge under a different name stays, also if you renamed the installer's entry yourself. The command names it, and says when it may still hold a working token. While such an entry is there, setting up a local server stops, because every memory tool would appear twice. Only Claude Code in settings mode, where you add the local server yourself, goes on. It lists that entry as a manual step.
+
+`uninstall claude-code` leaves the local Claude Code plugin in place, along with the endpoint and API key saved for it. To remove the plugin and its saved values, run `claude plugin uninstall automem@verygoodplugins-mcp-automem`. It does remove the remote plugin (`automem-remote`) and the bridge server that the installer added, with the token saved for them. If `claude` cannot do that, the command names what is left and exits with an error.
 
 ### Help
 
