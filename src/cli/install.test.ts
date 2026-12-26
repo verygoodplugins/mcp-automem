@@ -2365,6 +2365,32 @@ describe('defaultPluginCommand', () => {
     expect(result).toEqual({ code: 0, stdout: '{"api_url":"http://x"}\n', stderr: '' });
   });
 
+  it('starts in an empty folder with only the variables a host CLI needs', () => {
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    vi.stubEnv('OTHER_SECRET', 'fake-other-secret');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', 'relative');
+    const code =
+      'JSON.stringify({ env: process.env, cwd: process.cwd(), files: fs.readdirSync(".") })';
+    const options = { env: { CODEX_HOME: '/given' }, timeoutMs: 10_000 };
+    const run = (more = {}) =>
+      JSON.parse(
+        defaultPluginCommand(process.execPath, ['-p', code], { ...options, ...more }).stdout
+      );
+    const { env, cwd, files } = run();
+    const given = run({ cwd: os.homedir() }).cwd;
+    vi.unstubAllEnvs();
+    expect(env).toMatchObject({ PATH: process.env.PATH, HOME: process.env.HOME });
+    expect(env).toMatchObject({
+      CODEX_HOME: '/given',
+      CLAUDE_CONFIG_DIR: path.resolve('relative'),
+    });
+    expect(Object.keys(env)).not.toContain('AUTOMEM_API_KEY');
+    expect(JSON.stringify(env)).not.toContain('fake-');
+    expect(cwd).not.toBe(process.cwd());
+    expect(files).toEqual([]);
+    expect(given).toBe(fs.realpathSync(os.homedir()));
+  });
+
   it('reports a child that outlives its time limit as exit 1 with no output', () => {
     const result = defaultPluginCommand(
       process.execPath,
