@@ -50,3 +50,7 @@ Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Patt
 Recall first when the new memory updates or supersedes existing knowledge. Prefer `update_memory` over near-duplicate stores for facts that changed in place.
 
 Ask the user what they want to store if not clear from context.
+
+To replace a memory on any connection, take two steps: store the new one, then associate old -> new with `INVALIDATED_BY` (`memory1_id` is the old memory, `memory2_id` the new one).
+
+If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.

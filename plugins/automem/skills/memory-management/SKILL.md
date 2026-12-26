@@ -8,19 +8,17 @@ description: |
   - Learning user preferences or code style
   - Debugging issues (search for similar past problems)
 allowed-tools:
-  # Plugin-bundled MCP server (Claude Code namespaces plugin tools)
+  # Local plugin `automem` (Claude Code namespaces plugin tools)
   - mcp__plugin_automem_memory__store_memory
   - mcp__plugin_automem_memory__recall_memory
   - mcp__plugin_automem_memory__associate_memories
   - mcp__plugin_automem_memory__update_memory
-  - mcp__plugin_automem_memory__delete_memory
   - mcp__plugin_automem_memory__check_database_health
   # User-level `memory` MCP server (CLI/manual installs)
   - mcp__memory__store_memory
   - mcp__memory__recall_memory
   - mcp__memory__associate_memories
   - mcp__memory__update_memory
-  - mcp__memory__delete_memory
   - mcp__memory__check_database_health
 ---
 
@@ -28,11 +26,14 @@ allowed-tools:
 
 Use AutoMem to maintain persistent context across conversations and coding sessions.
 
-Tool examples below use short names (`recall_memory`, `store_memory`); call
-them on whichever AutoMem MCP server is wired in (plugin installs namespace
-them as `mcp__plugin_automem_memory__*`, user-level servers as `mcp__memory__*`).
-Other hosts, including Grok Bot, assign their own connector/tool names; discover
-the available AutoMem tools and use the names exposed by that host.
+## Your Connection
+
+Tool names here are short names. Call the AutoMem tool your host lists with that ending, whatever prefix the host adds.
+
+- If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
+- Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.
+- If two AutoMem servers are offered, use one and tell the user to disable the other plugin.
+- Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the credential, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected credential, tell the user to sign in again, or check the saved key.
 
 This skill teaches the current AutoMem playbook: **Recall early, store durable outcomes, avoid session-summary noise.**
 

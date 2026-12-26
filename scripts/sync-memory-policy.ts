@@ -82,14 +82,14 @@ const files: Array<[string, string]> = [
     renderCursorProjectRule({
       projectName: '<workspace-folder-slug>',
       mcpServerName: 'memory',
-      mcpToolPrefix: 'mcp_memory_',
+      mcpToolPrefix: '',
       templateVersion,
       scope: 'plugin',
     }),
   ],
   [
     'plugins/automem/cursor/session-start.mjs',
-    renderCursorPluginSessionStartScript({ mcpServerName: 'memory', mcpToolPrefix: 'mcp_memory_' }),
+    renderCursorPluginSessionStartScript({ mcpServerName: 'memory', mcpToolPrefix: '' }),
   ],
   [
     'templates/CLAUDE_DESKTOP_INSTRUCTIONS.md',

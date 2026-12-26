@@ -22,9 +22,8 @@ Add this to `~/.claude/CLAUDE.md`:
 # AutoMem Memory Rules
 
 TOOL NAMING:
-- Claude Code exposes MCP tools as `mcp__<server>__<tool>` (e.g. `mcp__memory__recall_memory`).
-- These examples assume your server name is `memory`.
-- Claude Desktop uses the same tool-name shape, but its setup instructions live in `templates/CLAUDE_DESKTOP_INSTRUCTIONS.md` because Desktop preferences are semantic-first and not project-session-first.
+- Tool names here are short names. Call the AutoMem tool your host lists with that ending, whatever prefix the host adds.
+- Claude Desktop setup instructions live in `templates/CLAUDE_DESKTOP_INSTRUCTIONS.md` because Desktop preferences are semantic-first and not project-session-first.
 
 ---
 
@@ -65,7 +64,7 @@ Run these at session start (the `automem-session-start.sh` hook prompts you; act
 
 **Phase 1 — Preferences** (tag-only, no time filter, no query):
 ```
-mcp__memory__recall_memory({
+recall_memory({
   tags: ["preference"],
   limit: 20,
   sort: "updated_desc"
@@ -76,7 +75,7 @@ No query, no time gate. Sort by `updated_desc` so the freshest preferences win; 
 
 **Phase 2 — Task context** (single semantic query built from content nouns + project-slug gate + 90-day window):
 ```
-mcp__memory__recall_memory({
+recall_memory({
   query: "<proper nouns, specific tools, exact topics from the user's message>",
   tags: [<project-slug>],
   time_query: "last 90 days",
@@ -95,7 +94,7 @@ Gate by the working-directory-derived project slug when it's unambiguous (see sl
 
 **On-demand debugging** (only when actively investigating a specific error symptom):
 ```
-mcp__memory__recall_memory({
+recall_memory({
   query: "<error message or symptom>",
   limit: 20
 })
@@ -124,6 +123,8 @@ Don't re-recall mid-conversation unless the topic genuinely shifts. With 1M cont
 - `delete_memory` — remove by ID, or **bulk-by-tag** with `tags: [...]` (exact, case-insensitive, no dry-run)
 - `check_database_health` — FalkorDB + Qdrant status, including degraded state, sync counts, vector dimensions, and enrichment diagnostics when provided
 
+Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.
+
 ### Memory schema
 
 - `importance`: 0.9–1.0 (critical), 0.7–0.8 (important), 0.5–0.6 (standard), <0.5 (minor)
@@ -142,6 +143,8 @@ Don't re-recall mid-conversation unless the topic genuinely shifts. With 1M cont
 ---
 
 ## Storage Discipline
+
+If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
 
 Every `store_memory` call MUST set `type` and use bare conventional tags.
 
