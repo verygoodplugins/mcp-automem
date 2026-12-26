@@ -2,8 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { parse as parseYaml } from 'yaml';
-import { applyHermesSetup } from './hermes.js';
+import { parse as parseDotenv } from 'dotenv';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { startFakeBridge, type FakeBridge } from '../../tests/helpers/fake-bridge.js';
+import { snapshot } from '../../tests/helpers/file-scan.js';
+import { applyHermesSetup, HERMES_USAGE, runHermesSetup } from './hermes.js';
+import { PREVIEW_TOKEN } from './standalone-connection.js';
+import { runUninstall } from './uninstall.js';
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process');
@@ -533,6 +538,32 @@ describe('hermes setup handler', () => {
       expect(written).not.toMatch(/^AUTOMEM_API_TOKEN=/m);
     });
 
+    it('keeps the old .env in a private backup, and makes none when nothing changes', async () => {
+      const envPath = path.join(tmpDir, '.env');
+      const old = 'AUTOMEM_API_URL=https://a.example\nAUTOMEM_API_KEY=fake-old-key\nKEEP=1\n';
+      fs.writeFileSync(envPath, old, { mode: 0o644 });
+      const run = () =>
+        applyHermesSetup({
+          targetDir: tmpDir,
+          mode: 'provider',
+          endpoint: 'https://b.example',
+          quiet: true,
+          projectName: 'demo',
+        });
+      const backups = () => fs.readdirSync(tmpDir).filter((name) => name.startsWith('.env.'));
+      await run();
+      expect(backups()).toEqual(['.env.bak']);
+      const backup = path.join(tmpDir, '.env.bak');
+      expect(fs.readFileSync(backup, 'utf8')).toBe(old);
+      if (process.platform !== 'win32') expect(fs.statSync(backup).mode & 0o777).toBe(0o600);
+      const written = fs.readFileSync(envPath, 'utf8');
+      fs.chmodSync(envPath, 0o644);
+      await run();
+      if (process.platform !== 'win32') expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(envPath, 'utf8')).toBe(written);
+      expect(backups()).toEqual(['.env.bak']);
+    });
+
     it('keeps the provider .env key on a flagless re-run at the same endpoint', async () => {
       const envPath = path.join(tmpDir, '.env');
       await applyHermesSetup({
@@ -787,5 +818,340 @@ describe('hermes setup handler', () => {
     // Nothing between the stray Codex markers was taken along with the migration.
     expect(agents).toContain('notes the user wrote between the markers');
     expect(agents).toContain('<!-- END AUTOMEM CODEX RULES -->');
+  });
+});
+
+describe('hermes setup through the MCP bridge', () => {
+  const oauth = { transport: 'remote', auth: 'oauth', mcpUrl: 'https://b.example/mcp' } as const;
+  const header = { ...oauth, auth: 'header', token: 'fake-bridge-token' } as const;
+  const local = {
+    transport: 'stdio',
+    apiUrl: 'https://api.example',
+    apiKey: 'fake-rest-key',
+  } as const;
+  let home: string;
+  let configPath: string;
+  let envPath: string;
+  const read = (file: string) => fs.readFileSync(file, 'utf8');
+  const automem = () => parseYaml(read(configPath)).mcp_servers.automem;
+  const setup = (options: Parameters<typeof applyHermesSetup>[0]) =>
+    applyHermesSetup({ targetDir: home, quiet: true, ...options });
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-remote-'));
+    configPath = path.join(home, 'config.yaml');
+    envPath = path.join(home, '.env');
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, '');
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('header mode references the token and stores it in .env', async () => {
+    fs.writeFileSync(envPath, '# mine\nOTHER=1\n', { mode: 0o644 });
+    expect(await setup({ mode: 'mcp', connection: header })).toEqual({ stepsToDo: [] });
+    const entry = automem();
+    expect(entry.url).toBe(header.mcpUrl);
+    expect(entry.headers).toEqual({ 'X-API-Key': '${AUTOMEM_MCP_TOKEN}' });
+    expect(entry.tools.include).toContain('recall_memory');
+    expect(entry.tools.include).not.toContain('delete_memory');
+    expect(entry.sampling).toEqual({ enabled: false });
+    expect(read(envPath)).toContain('# mine');
+    expect(parseDotenv(read(envPath))).toEqual({ OTHER: '1', AUTOMEM_MCP_TOKEN: header.token });
+    if (process.platform !== 'win32') expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('OAuth in mcp mode writes the sign-in entry, no .env and the sign-in step', async () => {
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await setup({ mode: 'mcp', connection: oauth, quiet: false });
+    expect(automem()).toMatchObject({ url: oauth.mcpUrl, auth: 'oauth' });
+    expect(automem()).not.toHaveProperty('headers');
+    expect(fs.existsSync(envPath)).toBe(false);
+    const output = printed.mock.calls.join('\n');
+    expect(output).toContain('hermes mcp login automem');
+    expect(output).not.toMatch(/AUTOMEM_API_KEY|fake-/);
+  });
+
+  it('both mode keeps the REST key for the provider and out of config.yaml', async () => {
+    await setup({ mode: 'mcp', connection: local });
+    await setup({ mode: 'both', connection: oauth });
+    expect(automem()).toMatchObject({ url: oauth.mcpUrl, auth: 'oauth' });
+    expect(parseYaml(read(configPath)).memory.provider).toBe('automem');
+    expect(read(configPath)).not.toContain('fake-rest-key');
+    expect(parseDotenv(read(envPath))).toMatchObject({
+      AUTOMEM_API_URL: local.apiUrl,
+      AUTOMEM_API_KEY: local.apiKey,
+    });
+    expect(read(envPath)).not.toContain('AUTOMEM_MCP_TOKEN');
+  });
+
+  it('provider mode drops the bridge entry, its token and its record', async () => {
+    await setup({ mode: 'both', connection: header, endpoint: local.apiUrl });
+    await setup({ mode: 'provider', connection: local });
+    expect(parseYaml(read(configPath)).mcp_servers.automem).toBeUndefined();
+    expect(parseDotenv(read(envPath))).not.toHaveProperty('AUTOMEM_MCP_TOKEN');
+    expect(fs.existsSync(path.join(home, 'automem'))).toBe(false);
+  });
+
+  it('puts the old token back when config.yaml cannot be written', async () => {
+    await setup({ mode: 'mcp', connection: header });
+    const before = [read(envPath), read(configPath)];
+    const writeFile = fs.writeFileSync;
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+      if (file === configPath) throw new Error('disk full');
+      return writeFile(file, ...rest);
+    });
+    const moved = { ...header, mcpUrl: 'https://next.example/mcp', token: 'fake-new-token' };
+    await expect(setup({ mode: 'mcp', connection: moved })).rejects.toThrow('disk full');
+    vi.restoreAllMocks();
+    expect([read(envPath), read(configPath)]).toEqual(before);
+    // The record still names the old address, so the entry is still ours.
+    await setup({ mode: 'mcp', connection: moved });
+    expect(automem().url).toBe(moved.mcpUrl);
+  });
+
+  describe('AUTOMEM_MCP_TOKEN in .env, which every server of the config can use', () => {
+    const line = 'export AUTOMEM_MCP_TOKEN=fake-work-token\n';
+    const work = {
+      url: 'https://work.example/mcp',
+      headers: { 'X-API-Key': '${AUTOMEM_MCP_TOKEN}' },
+    };
+    const seedWork = () => fs.writeFileSync(configPath, stringifyYaml({ mcp_servers: { work } }));
+    const uninstall = () =>
+      runUninstall({ platform: 'hermes', projectDir: home, yes: true, quiet: true });
+    const token = () => parseDotenv(read(envPath)).AUTOMEM_MCP_TOKEN;
+
+    it.each([
+      ['a line with another value', () => fs.writeFileSync(envPath, line), 'Refusing to change'],
+      ['another server that uses the name', seedWork, 'the MCP server "work"'],
+    ])('stops for %s, and writes nothing', async (_case, seed, message) => {
+      seed();
+      const before = snapshot(home);
+      const error = await setup({ mode: 'mcp', connection: header }).catch((e: Error) => e);
+      expect(String(error)).toContain(message);
+      expect(String(error)).toContain('Error: Refusing to ');
+      expect(String(error)).not.toContain('fake-');
+      expect(snapshot(home)).toEqual(before);
+    });
+
+    it('a preview, which does not read the token, does not guess', async () => {
+      fs.writeFileSync(envPath, line);
+      const before = snapshot(home);
+      await setup({ connection: { ...header, token: PREVIEW_TOKEN }, dryRun: true });
+      expect(snapshot(home)).toEqual(before);
+    });
+
+    it('never removes a line that the user wrote', async () => {
+      seedWork();
+      fs.writeFileSync(envPath, line);
+      await setup({ mode: 'mcp', connection: oauth });
+      await setup({ mode: 'mcp', connection: local });
+      await uninstall();
+      expect(read(envPath)).toBe(line);
+    });
+
+    it('says at uninstall that a line of the user stays', async () => {
+      fs.writeFileSync(envPath, `AUTOMEM_MCP_TOKEN=${header.token}\n`);
+      await setup({ mode: 'mcp', connection: header });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await uninstall();
+      expect(token()).toBe(header.token);
+      expect(warn.mock.calls.join()).toContain('The installer did not write that line');
+      expect(warn.mock.calls.join()).not.toContain(header.token);
+      warn.mockRestore();
+    });
+
+    it('uses a line that already holds the token, and leaves it there', async () => {
+      const own = `AUTOMEM_MCP_TOKEN=${header.token}\n`;
+      fs.writeFileSync(envPath, own);
+      await setup({ mode: 'mcp', connection: header });
+      await setup({ mode: 'mcp', connection: oauth });
+      expect(read(envPath)).toBe(own);
+    });
+
+    it('replaces and removes the line it wrote', async () => {
+      await setup({ mode: 'mcp', connection: header });
+      await setup({ mode: 'mcp', connection: { ...header, token: 'fake-second-token' } });
+      expect(token()).toBe('fake-second-token');
+      await setup({ mode: 'mcp', connection: oauth });
+      expect(token()).toBeUndefined();
+      await setup({ mode: 'mcp', connection: header });
+      await uninstall();
+      expect(token()).toBeUndefined();
+    });
+
+    // python-dotenv, which Hermes reads the file with, expands it in every kind of quotes.
+    it('refuses a token that Hermes would change', async () => {
+      const connection = { ...header, token: 'fake-${HOME}-token' };
+      const error = await setup({ mode: 'mcp', connection }).catch((e: Error) => e);
+      expect(String(error)).toContain('Refusing to save the token');
+      expect(String(error)).not.toContain('fake-');
+      expect(fs.readdirSync(home)).toEqual([]);
+    });
+  });
+
+  it('refuses a foreign automem entry before it changes anything', async () => {
+    fs.writeFileSync(
+      configPath,
+      'mcp_servers:\n  automem:\n    url: https://other.example/mcp\nmemory:\n  provider: automem\n'
+    );
+    fs.writeFileSync(envPath, 'AUTOMEM_API_KEY=fake-old-key\n');
+    const before = [read(envPath), read(configPath)];
+    await expect(setup({ mode: 'mcp', connection: header })).rejects.toThrow(
+      'Refusing to overwrite mcp_servers.automem'
+    );
+    expect([read(envPath), read(configPath)]).toEqual(before);
+    expect(fs.readdirSync(home).sort()).toEqual(['.env', 'config.yaml']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps every backup of a keyed config private',
+    async () => {
+      await setup({ mode: 'both', connection: local });
+      fs.chmodSync(configPath, 0o644);
+      await setup({ mode: 'mcp', connection: header });
+      const backups = fs.readdirSync(home).filter((name) => name.startsWith('config.yaml.bak'));
+      expect(backups.some((name) => read(path.join(home, name)).includes('fake-rest-key'))).toBe(
+        true
+      );
+      for (const name of backups) {
+        expect(fs.statSync(path.join(home, name)).mode & 0o777, name).toBe(0o600);
+      }
+    }
+  );
+});
+
+describe('hermes command with the bridge flags', () => {
+  let home: string;
+  let bridge: FakeBridge;
+  const config = () => fs.readFileSync(path.join(home, 'config.yaml'), 'utf8');
+  const run = (...args: string[]) => runHermesSetup(['--dir', home, '--quiet', ...args]);
+
+  beforeEach(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-flags-'));
+    bridge = await startFakeBridge();
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOMEM_')) vi.stubEnv(name, '');
+    }
+    vi.stubEnv('AUTOMEM_API_KEY', 'fake-rest-key');
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await bridge.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('registers the bridge with OAuth, and goes back to the local server that is named', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run('--mcp-url', bridge.mcpUrl);
+    // Also with --quiet: what an older bridge lacks.
+    expect(said.mock.calls).toEqual([[expect.stringContaining('AutoMem 0.17')]]);
+    said.mockRestore();
+    expect(parseYaml(config()).mcp_servers.automem).toMatchObject({
+      url: bridge.mcpUrl,
+      auth: 'oauth',
+    });
+    expect(config()).not.toContain('fake-rest-key');
+    await run('--endpoint', 'https://api.example');
+    expect(parseYaml(config()).mcp_servers.automem).toHaveProperty('command', 'npx');
+    expect(config()).not.toContain(bridge.mcpUrl);
+  });
+
+  it('a mode that needs the API stops when no address is known, and else keeps the bridge', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run('--mcp-url', bridge.mcpUrl);
+    const before = snapshot(home);
+    for (const args of [
+      ['--mode', 'both'],
+      ['--mode', 'provider'],
+      ['--transport', 'stdio'],
+    ]) {
+      await expect(run(...args)).rejects.toThrow('Set AUTOMEM_API_URL and AUTOMEM_API_KEY');
+      expect(snapshot(home)).toEqual(before);
+    }
+    vi.stubEnv('AUTOMEM_API_URL', 'https://api.example');
+    await run('--mode', 'both');
+    expect(parseYaml(config())).toMatchObject({
+      mcp_servers: { automem: { url: bridge.mcpUrl } },
+      memory: { provider: 'automem' },
+    });
+    // Provider mode has no MCP server, so choosing it ends the bridge connection.
+    await run('--mode', 'provider');
+    expect(parseYaml(config()).mcp_servers?.automem).toBeUndefined();
+    expect(fs.existsSync(path.join(home, 'automem'))).toBe(false);
+    said.mockRestore();
+  });
+
+  it("provider mode keeps a remote automem server of the user's own", async () => {
+    const own = { url: 'https://mine.example/mcp', headers: { Authorization: 'fake-own' } };
+    fs.writeFileSync(
+      path.join(home, 'config.yaml'),
+      stringifyYaml({ mcp_servers: { automem: own } })
+    );
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run('--mode', 'provider', '--endpoint', 'https://api.example');
+    expect(parseYaml(config())).toMatchObject({
+      mcp_servers: { automem: own },
+      memory: { provider: 'automem' },
+    });
+    // Back to the default mode: that server is not known to be AutoMem, so the provider stays.
+    await run();
+    expect(parseYaml(config()).memory.provider).toBe('automem');
+    expect(
+      said.mock.calls.flat().filter((it) => /Left the remote MCP server/.test(it))
+    ).toHaveLength(2);
+    expect(said.mock.calls.join()).not.toContain('fake-own');
+    said.mockRestore();
+  });
+
+  it('header mode reads the token from the environment and keeps it in .env', async () => {
+    vi.stubEnv('AUTOMEM_MCP_TOKEN', 'fake-bridge-token');
+    await run('--mcp-url', bridge.mcpUrl, '--auth', 'header');
+    expect(config()).toContain('${AUTOMEM_MCP_TOKEN}');
+    expect(config()).not.toContain('fake-bridge-token');
+    expect(fs.readFileSync(path.join(home, '.env'), 'utf8')).toContain('fake-bridge-token');
+    expect(JSON.stringify(bridge.requests)).not.toContain('fake-rest-key');
+  });
+
+  it('both mode gives the provider the REST key and the entry the bridge', async () => {
+    const endpoint = 'https://api.example';
+    await run('--mcp-url', bridge.mcpUrl, '--mode', 'both', '--endpoint', endpoint);
+    expect(parseYaml(config()).mcp_servers.automem.url).toBe(bridge.mcpUrl);
+    expect(parseDotenv(fs.readFileSync(path.join(home, '.env'), 'utf8'))).toMatchObject({
+      AUTOMEM_API_URL: endpoint,
+      AUTOMEM_API_KEY: 'fake-rest-key',
+    });
+  });
+
+  it.each(['--help', '-h'])('%s prints the usage and does nothing else', async (flag) => {
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await run('--mcp-url', bridge.mcpUrl, flag);
+    expect(printed.mock.calls).toEqual([[HERMES_USAGE]]);
+    printed.mockRestore();
+    expect(HERMES_USAGE).toContain('--mode <mode>');
+    expect(bridge.requests).toEqual([]);
+    expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  it('refuses the flags in provider mode, and a bad URL, before it does anything', async () => {
+    for (const flags of [
+      ['--transport', 'remote'],
+      ['--auth', 'header'],
+      ['--mcp-url', bridge.mcpUrl],
+    ]) {
+      await expect(run('--mode', 'provider', ...flags)).rejects.toThrow(
+        'Provider mode uses the REST API'
+      );
+    }
+    const refused = run('--mcp-url', `${bridge.mcpUrl}?token=fake-url-secret`);
+    await expect(refused).rejects.toThrow('--mcp-url');
+    await expect(refused).rejects.not.toThrow('fake-url-secret');
+    expect(bridge.requests).toEqual([]);
+    expect(fs.readdirSync(home)).toEqual([]);
   });
 });
