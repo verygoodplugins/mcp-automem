@@ -94,7 +94,9 @@ describe('Claude Desktop release bundle', () => {
       });
       expect(recalled.isError).not.toBe(true);
       expect(recalled.structuredContent.count).toBe(1);
+      // The key goes out only after a keyless /health shows the host is the REST API.
       expect(fake.requests).toEqual([
+        expect.objectContaining({ path: '/health', authorization: undefined }),
         expect.objectContaining({
           path: '/recall?query=bundle+smoke&limit=1',
           authorization: 'Bearer bundle-test-key',

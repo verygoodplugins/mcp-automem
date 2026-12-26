@@ -95,7 +95,7 @@ export function normalizeAutoMemEndpoint(value: string): string {
 
 /**
  * Whether two endpoint spellings address the same server, as the API client
- * sees it: AutoMemClient strips a trailing slash, so `https://x` and
+ * sees it: AutoMemClient strips trailing slashes, so `https://x` and
  * `https://x/` match. This compares the normalized strings; it does not parse
  * URLs or fold case. An empty side never matches.
  */
@@ -162,18 +162,18 @@ export function isLegacyEndpointShadowedByPlugin(
   return Boolean(legacy) && !sameAutoMemEndpoint(legacy, url.url);
 }
 
-// The remote MCP sidecar (automem/mcp-sse-server) is a separate service from
-// the REST API this server talks to, and only process-less clients need it.
-// Its /health answers 200 with a `status`, so a sidecar URL pasted into
-// AUTOMEM_API_URL passes a naive health check and then every REST call 404s.
-// The payload is the reliable signal: the sidecar advertises `transports` and
-// `endpoints`, which the REST API's /health never returns. A bare sidecar
-// host has no /mcp suffix, so the path check is only a second signal.
+// The MCP bridge (automem/mcp-sse-server, called the sidecar in older text and
+// in the names below) is a separate service from the REST API this server talks
+// to, and only remote MCP clients need it. A bridge URL pasted into
+// AUTOMEM_API_URL answers /health with a 200 and a `status`, and then every REST
+// call 404s. classifyAutoMemEndpoint (endpoint-classifier.ts) tells them apart.
 export const MCP_SIDECAR_FIX =
-  "use the AutoMem API base URL instead; the sidecar's /mcp URL is for remote MCP clients only";
+  'use the AutoMem API base URL (the REST API) instead; the bridge URL belongs to a remote MCP connection';
 
-// A body with `falkordb` or `qdrant` is the REST API's own /health, so a later
-// REST release that advertises the MCP URL under `endpoints` is not flagged.
+// The /health payload of bridges older than automem 0.17.0, which advertised
+// `transports` and `endpoints`. Newer ones answer only `status`, so false here
+// does not rule a bridge out. A body with `falkordb` or `qdrant` is the REST
+// API's own /health, even if a later release advertises the MCP URL there.
 export function isMcpSidecarHealth(body: unknown): boolean {
   if (!body || typeof body !== 'object') return false;
   if ('falkordb' in body || 'qdrant' in body) return false;

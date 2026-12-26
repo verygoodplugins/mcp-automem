@@ -255,7 +255,11 @@ describe('Cursor MCP host boundary', () => {
         '/recall',
       ]);
       expect(
-        api.requests.every((request) => request.authorization === 'Bearer cursor-smoke-key')
+        api.requests.every(
+          (request) =>
+            request.authorization ===
+            (request.path === '/health' ? undefined : 'Bearer cursor-smoke-key')
+        )
       ).toBe(true);
       expect(client.invalidStdoutLines).toEqual([]);
     } finally {
@@ -321,9 +325,18 @@ describe('Cursor MCP host boundary', () => {
         expect([...visible].sort()).toEqual(PLUGIN_TOOL_NAMES);
         expect(new Set(visible).size).toBe(visible.length);
         await client.request('tools/call', { name: 'check_database_health', arguments: {} });
-        expect(api.requests.every((request) => request.authorization === `Bearer ${apiKey}`)).toBe(
-          true
-        );
+        await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'cursor plugin', limit: 1 },
+        });
+        expect(api.requests.some((request) => request.path.startsWith('/recall'))).toBe(true);
+        expect(
+          api.requests.every(
+            (request) =>
+              request.authorization ===
+              (request.path === '/health' ? undefined : `Bearer ${apiKey}`)
+          )
+        ).toBe(true);
         expect(client.invalidStdoutLines).toEqual([]);
 
         await client.close();
@@ -350,7 +363,13 @@ describe('Cursor MCP host boundary', () => {
         );
         await client.initialize();
         await client.request('tools/call', { name: 'check_database_health', arguments: {} });
-        expect(api.requests.slice(before).length).toBeGreaterThan(0);
+        await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'cursor plugin', limit: 1 },
+        });
+        expect(
+          api.requests.slice(before).some((request) => request.path.startsWith('/recall'))
+        ).toBe(true);
         expect(api.requests.slice(before).every((request) => !request.authorization)).toBe(true);
         await client.close();
         client = undefined;
@@ -423,8 +442,17 @@ describe('Cursor MCP host boundary', () => {
         expect(new Set(visible).size).toBe(visible.length);
         expect(visible).not.toContain('delete_memory');
         await client.request('tools/call', { name: 'check_database_health', arguments: {} });
+        await client.request('tools/call', {
+          name: 'recall_memory',
+          arguments: { query: 'cursor plugin', limit: 1 },
+        });
+        expect(api.requests.some((request) => request.path.startsWith('/recall'))).toBe(true);
         expect(
-          api.requests.every((request) => request.authorization === 'Bearer cursor-plugin-key')
+          api.requests.every(
+            (request) =>
+              request.authorization ===
+              (request.path === '/health' ? undefined : 'Bearer cursor-plugin-key')
+          )
         ).toBe(true);
         expect(client.invalidStdoutLines).toEqual([]);
       } finally {
@@ -448,10 +476,24 @@ describe('Cursor MCP host boundary', () => {
           skipPrompts: true,
         });
         const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        Object.assign(config.mcpServers.memory, {
-          command: process.execPath,
-          args: ['--import', import.meta.resolve('tsx'), path.join(REPO_ROOT, 'src/index.ts')],
-        });
+        // The CLI can list tools but not call one, and listing sends no request. So the
+        // launcher does one recall with the environment Cursor gave it, then the server.
+        const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+        const server = [
+          process.execPath,
+          '--import',
+          import.meta.resolve('tsx'),
+          path.join(REPO_ROOT, 'src/index.ts'),
+        ]
+          .map(quote)
+          .join(' ');
+        const launcher = path.join(root, 'launch-memory');
+        fs.writeFileSync(
+          launcher,
+          `#!/bin/sh\n${server} recall --query cursor-cli --limit 1 >/dev/null </dev/null\nexec ${server}\n`,
+          { mode: 0o755 }
+        );
+        Object.assign(config.mcpServers.memory, { command: launcher, args: [] });
         fs.writeFileSync(configPath, JSON.stringify(config));
         const env: NodeJS.ProcessEnv = {
           PATH: process.env.PATH,
@@ -471,9 +513,11 @@ describe('Cursor MCP host boundary', () => {
         const names = [...listed.stdout.matchAll(/^- ([A-Za-z_]+) \(/gm)].map((match) => match[1]);
         expect(names.sort()).toEqual([...TOOL_NAMES].sort());
         expect(new Set(names).size).toBe(6);
-        expect(
-          api.requests.every((request) => request.authorization === 'Bearer cursor-cli-key')
-        ).toBe(true);
+        const recalls = api.requests.filter((request) => request.path.startsWith('/recall'));
+        expect(recalls.length).toBeGreaterThan(0);
+        expect(recalls.map((request) => request.authorization)).toEqual(
+          recalls.map(() => 'Bearer cursor-cli-key')
+        );
       } finally {
         await api.close();
       }

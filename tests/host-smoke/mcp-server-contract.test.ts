@@ -141,9 +141,12 @@ describe('MCP server real stdio contract', () => {
         '/memory',
         '/recall?query=stdio+smoke&limit=1&tags=host-smoke',
       ]);
-      expect(fakeApi.requests.every((request) => request.authorization === 'Bearer test-key')).toBe(
-        true
-      );
+      expect(
+        fakeApi.requests.every(
+          (request) =>
+            request.authorization === (request.path === '/health' ? undefined : 'Bearer test-key')
+        )
+      ).toBe(true);
     } finally {
       await client.close();
       await fakeApi.close();

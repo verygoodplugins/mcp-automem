@@ -140,7 +140,11 @@ describe('Codex host contract', () => {
           ])
         );
         expect(
-          api.requests.every((request) => request.authorization === 'Bearer codex-smoke-key')
+          api.requests.every(
+            (request) =>
+              request.authorization ===
+              (request.path === '/health' ? undefined : 'Bearer codex-smoke-key')
+          )
         ).toBe(true);
       } finally {
         await client.close();
@@ -209,8 +213,24 @@ describe('Codex host contract', () => {
             arguments: {},
           });
           expect(api.requests.some((request) => request.path === '/health')).toBe(true);
+          // The health check carries no key, so only a recall shows which one is used.
+          await client.request('mcpServer/tool/call', {
+            threadId: thread.thread.id,
+            server: 'memory',
+            tool: 'recall_memory',
+            arguments: { query: 'codex app server', limit: 1 },
+          });
+          const recalls = api.requests.filter((request) => request.path.startsWith('/recall'));
+          expect(recalls.length).toBeGreaterThan(0);
+          expect(recalls.map((request) => request.authorization)).toEqual(
+            recalls.map(() => 'Bearer codex-smoke-key')
+          );
           expect(
-            api.requests.every((request) => request.authorization === 'Bearer codex-smoke-key')
+            api.requests.every(
+              (request) =>
+                request.authorization ===
+                (request.path === '/health' ? undefined : 'Bearer codex-smoke-key')
+            )
           ).toBe(true);
           expect(client.invalidStdoutLines).toEqual([]);
         } finally {
