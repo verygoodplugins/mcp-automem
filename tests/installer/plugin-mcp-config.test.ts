@@ -26,6 +26,8 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const SHIPPED_MCP_CONFIGS = [
   'plugins/automem/.mcp.json',
+  // automem-remote declares its server inline.
+  'plugins/automem-remote/.claude-plugin/plugin.json',
   'templates/claude_desktop_config.json',
   'templates/cursor_mcp.json',
   'templates/antigravity/mcp_config.json',

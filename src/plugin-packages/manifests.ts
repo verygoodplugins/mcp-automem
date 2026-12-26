@@ -1,5 +1,6 @@
 import {
   CLAUDE_LOCAL_USER_CONFIG,
+  CLAUDE_REMOTE_USER_CONFIG,
   CURSOR_LOCAL_ONLY_VARIABLES,
   CURSOR_LOCAL_VARIABLES,
   CURSOR_PLUGIN_SHAPE,
@@ -14,6 +15,7 @@ import {
 } from './metadata.js';
 
 export type JsonObject = Record<string, unknown>;
+export type ClaudePluginName = 'automem' | 'automem-remote';
 
 /** The fields every plugin manifest starts with, in the order they are printed. */
 function sharedFields(version: string): JsonObject {
@@ -36,17 +38,40 @@ const REMOTE_IDENTITY: JsonObject = {
   displayName: PACKAGE_METADATA.remoteDisplayName,
 };
 
-export function renderClaudeManifest(version: string): JsonObject {
+/**
+ * `automem-remote` declares its server inline, because many machines ignore `.mcp.json`
+ * globally and a plugin without that file installs with no server. The token goes in
+ * `X-API-Key`: a blank one still lets Claude Code sign in with OAuth, while a blank
+ * `Authorization` header blocks it.
+ */
+const CLAUDE_CONNECTIONS: Record<ClaudePluginName, JsonObject> = {
+  automem: { mcpServers: './.mcp.json', userConfig: CLAUDE_LOCAL_USER_CONFIG },
+  'automem-remote': {
+    mcpServers: {
+      memory: {
+        type: 'http',
+        url: '${user_config.mcp_url}',
+        headers: { 'X-API-Key': '${user_config.mcp_token}' },
+      },
+    },
+    userConfig: CLAUDE_REMOTE_USER_CONFIG,
+  },
+};
+
+export function renderClaudeManifest(
+  version: string,
+  plugin: ClaudePluginName = 'automem'
+): JsonObject {
   return {
     ...sharedFields(version),
     // Claude Code names these fields its own way, and Cursor documents no equivalent.
     displayName: PACKAGE_METADATA.displayName,
+    ...(plugin === 'automem-remote' ? REMOTE_IDENTITY : {}),
     icon: './assets/icon.png',
     documentationUrl: PACKAGE_LINKS.docs,
     supportUrl: PACKAGE_LINKS.support,
     privacyPolicyUrl: PACKAGE_LINKS.privacy,
-    mcpServers: './.mcp.json',
-    userConfig: CLAUDE_LOCAL_USER_CONFIG,
+    ...CLAUDE_CONNECTIONS[plugin],
   };
 }
 
@@ -120,14 +145,27 @@ export function renderCursorManifest(
   );
 }
 
-/** The remote-only sibling, listed in the Cursor catalog only in the `two-plugin` shape. */
+/**
+ * The `automem-remote` folder's Cursor manifest. Cursor also loads plugins enabled in Claude
+ * Code, whatever its own catalog lists. Such a copy has no form there to hold a
+ * bridge URL. In the `switching` shape this one therefore adds nothing. The empty hooks, rules,
+ * skills and commands are needed, because Cursor loads the default folder for one that is left
+ * out. Without mcpServers it loads no server either; the empty one only says so outright.
+ * The `two-plugin` shape lists the plugin and gives it the bridge.
+ */
 export function renderCursorRemoteManifest(
   version: string,
   options: Partial<CursorRenderOptions> = {}
 ): JsonObject {
-  const remote = cursorRemote(options.sendTokenHeader ?? CURSOR_SEND_TOKEN_HEADER);
+  const { shape = CURSOR_PLUGIN_SHAPE, sendTokenHeader = CURSOR_SEND_TOKEN_HEADER } = options;
+  const identity = { ...sharedFields(version), ...REMOTE_IDENTITY };
+  if (shape === 'switching') {
+    const nothing = { mcpServers: {}, hooks: {}, rules: [], skills: [], commands: [] };
+    return { ...identity, logo: 'assets/icon.svg', ...nothing };
+  }
+  const remote = cursorRemote(sendTokenHeader);
   return cursorManifest(
-    { ...sharedFields(version), ...REMOTE_IDENTITY },
+    identity,
     {
       ...remote.variables,
       AUTOMEM_MCP_URL: {
@@ -155,6 +193,14 @@ export function renderClaudeMarketplace(version: string): JsonObject {
         version,
         author: { name: PACKAGE_METADATA.author.name },
         displayName: PACKAGE_METADATA.displayName,
+      },
+      {
+        name: PACKAGE_METADATA.remoteName,
+        source: './plugins/automem-remote',
+        description: PACKAGE_METADATA.remoteDescription,
+        version,
+        author: { name: PACKAGE_METADATA.author.name },
+        displayName: PACKAGE_METADATA.remoteDisplayName,
       },
     ],
   };

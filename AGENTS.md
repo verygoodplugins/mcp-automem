@@ -39,11 +39,11 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-7 JSON files are checked with Prettier's `json-stringify` parser instead of its default
+9 JSON files are checked with Prettier's `json-stringify` parser instead of its default
 `json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
 `.release-please-manifest.json`, the two marketplace catalogs (`.claude-plugin/` and
-`.cursor-plugin/`) and the two `plugin.json` manifests
-under `plugins/`. Release Please rewrites the six that carry a version, and each of its JSON
+`.cursor-plugin/`) and the four `plugin.json` manifests
+under `plugins/`. Release Please rewrites the eight that carry a version, and each of its JSON
 updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
@@ -58,12 +58,15 @@ if a generated one is missing.
 
 ### Host packages
 
-`src/plugin-packages/` generates every host's manifest and marketplace catalog, and the packaged icons.
+`src/plugin-packages/` generates every host's manifest and marketplace catalog, the packaged icons,
+and all of `plugins/automem-remote/` except its README.
 `scripts/sync-plugin-packages.ts` writes them during `prebuild`. **Never hand-edit a manifest or
 a catalog: change `src/plugin-packages/` and run `npm run build`.**
 
 - `metadata.ts` holds the names, copy, links, form fields and enabled tools. `manifests.ts` has
   one renderer per host. `files.ts` lists the outputs.
+- `plugins/automem/` is the source for the hooks and scripts. The build copies
+  them into `plugins/automem-remote/` and deletes anything there that it did not write.
 - Versions come from `package.json`. A new manifest with a `version` needs a `json`
   `extra-files` entry.
 - The Cursor manifest passes `AUTOMEM_REQUIRE_API_URL=1`. Its `:-` placeholders turn an unfilled
@@ -91,6 +94,10 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   `~/.cursor/plugins/local/automem`. It has no form in Cursor, so with nothing exported, memory
   calls there are refused. Exporting `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` together works, and so
   does disabling the plugin in Claude Code, which removes it there as well.
+- `plugins/automem-remote/` is for Claude Code. The Cursor catalog leaves it out.
+  Cursor also loads plugins enabled in Claude Code, so the folder has a Cursor manifest that adds
+  nothing. Do not delete it: Cursor would then load the Claude manifest, with literal
+  `${user_config.*}` text as the server's URL and header.
 
 ### Template version markers
 
@@ -279,9 +286,10 @@ The server exposes 6 tools to AI assistants. Several are mode-multiplexed — th
 
 ## Claude Code Integration
 
-Two install modes ship the same policy-generated behavior:
+These install modes ship the same policy-generated behavior:
 
 - **Plugin (recommended for users):** the marketplace payload in `plugins/automem/` + the catalog at `.claude-plugin/marketplace.json`. Bundles the MCP server (plugin tool names are namespaced: `mcp__plugin_automem_memory__*`), two hooks via `hooks/hooks.json` (SessionStart recall + PostToolUse store tracker — the Stop nudge is not registered by the plugin), the memory-management skill, and slash commands. `userConfig` in `plugin.json` prompts for the API URL/key at enable time. Claude Code does not pass plugin options to a stdio MCP server by itself, so the plugin's `.mcp.json` maps them into the server's environment as `CLAUDE_PLUGIN_OPTION_API_URL` / `CLAUDE_PLUGIN_OPTION_API_KEY`, which the server resolves in `src/env.ts`. Unless `AUTOMEM_CONNECTION_FILE` is set (it is authoritative), URL precedence: `AUTOMEM_API_URL` (environment or project `.env`), then the plugin option, then the deprecated `AUTOMEM_ENDPOINT`, then the default. An environment key (`AUTOMEM_API_KEY`) always wins, unless the host passed the URL variable as literal `${...}` text (then it is not sent to the URL used instead). When the host passed a key variable as such text, a key from the project `.env` is used only if that `.env` names no server or the one in use. When the plugin also has a saved URL, its key is sent only to that endpoint. Keep `AUTOMEM_*` names out of `.mcp.json`; see `tests/installer/plugin-mcp-config.test.ts`.
+- **Remote plugin (`automem-remote`):** the same hooks, connected to an MCP bridge over HTTP instead of a local MCP server. Its form asks for the Remote MCP URL and an optional token: blank means OAuth sign-in from `/mcp`, filled means an `X-API-Key` header. The server is declared inline in `plugin.json`, because a global git ignore rule for `.mcp.json` would leave the plugin with no server. Tool names start with `mcp__plugin_automem-remote_memory__`. Enable one of the two plugins, not both. The folder is generated; see "Host packages" above.
 - **CLI installer (settings-level alternative + migration path):** the `claude-code` command writes hook scripts into `~/.claude/hooks/` and merges hook registrations plus exactly the six `mcp__memory__*` permissions into `~/.claude/settings.json` — nothing else (no `Bash(*)` grants, env, or deny/ask blocks; re-runs strip the retired hook-era grants via `RETIRED_PERMISSIONS`). By default (`--profile silent`) it registers only SessionStart + PostToolUse; pass `--profile nudged` to also merge `settings.stop-nudge.json` and register the Stop storage-nudge hook.
 
 The hooks are built around LLM-judged storage — the model decides what is durable; hooks only prompt and observe, never write memories themselves. The default install registers two hooks; the Stop nudge is opt-in (see below):

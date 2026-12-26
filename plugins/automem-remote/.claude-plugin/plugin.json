@@ -1,0 +1,48 @@
+{
+  "name": "automem-remote",
+  "version": "0.19.3",
+  "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
+  "author": {
+    "name": "Very Good Plugins",
+    "email": "info@verygoodplugins.com",
+    "url": "https://github.com/verygoodplugins"
+  },
+  "homepage": "https://automem.ai",
+  "repository": "https://github.com/verygoodplugins/mcp-automem",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "context",
+    "automem",
+    "mcp",
+    "persistence",
+    "knowledge-graph"
+  ],
+  "displayName": "AutoMem (remote)",
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://automem.ai/docs/",
+  "supportUrl": "https://github.com/verygoodplugins/mcp-automem/issues",
+  "privacyPolicyUrl": "https://automem.ai/privacy/",
+  "mcpServers": {
+    "memory": {
+      "type": "http",
+      "url": "${user_config.mcp_url}",
+      "headers": {
+        "X-API-Key": "${user_config.mcp_token}"
+      }
+    }
+  },
+  "userConfig": {
+    "mcp_url": {
+      "type": "string",
+      "title": "Remote MCP URL",
+      "description": "Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL. After saving, open /mcp and sign in to memory."
+    },
+    "mcp_token": {
+      "type": "string",
+      "title": "Remote MCP token",
+      "description": "Leave empty to sign in with OAuth from /mcp. Fill it only for a bridge without OAuth sign-in or a headless install: the AUTOMEM_API_TOKEN set on your AutoMem server, sent in a header. To go back to OAuth, uninstall and reinstall this plugin.",
+      "sensitive": true
+    }
+  }
+}

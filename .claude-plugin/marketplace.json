@@ -19,6 +19,16 @@
         "name": "Very Good Plugins"
       },
       "displayName": "AutoMem"
+    },
+    {
+      "name": "automem-remote",
+      "source": "./plugins/automem-remote",
+      "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
+      "version": "0.19.3",
+      "author": {
+        "name": "Very Good Plugins"
+      },
+      "displayName": "AutoMem (remote)"
     }
   ]
 }
