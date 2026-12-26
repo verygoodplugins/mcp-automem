@@ -27,6 +27,24 @@ it('removes its own registration beside a bridge when nobody can be asked', () =
   ).toMatchObject({ plugin: { remove: true }, removalNote: expect.any(String) });
 });
 
+it('takes a changed project file only when the user agreed to it', () => {
+  const [mcp] = files.paths;
+  const rule = '/p/.cursor/rules/automem.mdc';
+  const hooks = '/p/.cursor/hooks.json';
+  const found = { files: { ...files, paths: [mcp, rule], changed: [rule, hooks] } };
+  const unasked = decideCursorDoubling({ ...commands, ...found, toBridge: true, asked: false });
+  expect(unasked.files).toMatchObject({ remove: true, paths: [mcp], keep: [rule, hooks] });
+  expect(unasked.removalNote).toContain(`left ${rule} and the AutoMem entry in ${hooks} in place`);
+
+  const agreed = { files: { ...found.files, remove: true } };
+  for (const toBridge of [true, false]) {
+    const asked = decideCursorDoubling({ ...commands, ...agreed, toBridge, asked: true });
+    // The plan lists each one, also one that did not count as a part of the setup.
+    expect(asked.files?.paths).toEqual([mcp, rule, hooks]);
+    expect(asked.files?.keep).toBeUndefined();
+  }
+});
+
 it.each([
   ['an entry of the user', { files: { ...files, own: false } }, false, 'did not write'],
   ['a declined removal of files', { files }, true, '/h/.cursor/mcp.json'],

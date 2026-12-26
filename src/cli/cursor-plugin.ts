@@ -7,6 +7,7 @@ import { cursorConnectionPath } from '../env.js';
 import { isAutoMemServerEntry, isRecord, log, sameFile } from './host-toolkit.js';
 import { checkRemoteConnection, normalizeMcpUrl, type RemoteConnection } from './connection.js';
 import { findDoubledCursorServers, readCursorDocument } from './cursor-config.js';
+import { findChangedCursorFiles } from './cursor-project-files.js';
 import { type OwnedEntry, readOwnedEntry } from './ownership.js';
 import { InstallError } from './install-error.js';
 
@@ -329,6 +330,8 @@ export interface CursorFileInstall {
   own: boolean;
   /** Whether one of the servers is the MCP bridge that the installer recorded. */
   bridge: boolean;
+  /** Project files that the removal takes too, but that this version did not write so. */
+  changed: string[];
 }
 
 function hasAutoMemServer(mcpPath: string, owned: OwnedEntry | undefined): boolean {
@@ -424,5 +427,6 @@ export function detectCursorFileInstall(params: {
     // Missing rule: nothing to report.
   }
 
-  return { paths, projectRegistrations, unreadable, own, bridge };
+  const changed = findChangedCursorFiles(params.projectDir);
+  return { paths, projectRegistrations, unreadable, own, bridge, changed };
 }

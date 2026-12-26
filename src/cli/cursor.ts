@@ -1,7 +1,5 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   detectProjectName,
   log,
@@ -19,6 +17,7 @@ import {
   writeCursorMcpDocument,
 } from './cursor-config.js';
 import { claudeCopyStep } from './cursor-doubling.js';
+import { renderCursorProjectFiles } from './cursor-project-files.js';
 import { CURSOR_PLUGIN_NAME, cursorLocalPluginDir, readCursorPluginName } from './cursor-plugin.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
@@ -39,8 +38,6 @@ export interface CursorSetupOptions {
   connection?: Connection;
 }
 
-const TEMPLATE_ROOT = fileURLToPath(new URL('../../templates/cursor/', import.meta.url));
-
 export async function applyCursorSetup(options: CursorSetupOptions): Promise<HostSetupResult> {
   const projectDir = path.resolve(options.projectDir ?? process.cwd());
   const projectName = options.projectName ?? detectProjectName(projectDir);
@@ -59,21 +56,9 @@ export async function applyCursorSetup(options: CursorSetupOptions): Promise<Hos
     MCP_SERVER_NAME: mcp.serverName,
     MCP_TOOL_PREFIX: `mcp_${mcp.serverName.replace(/[^A-Za-z0-9_]/g, '_')}_`,
   };
-  const rule = replaceTemplateVars(
-    fs.readFileSync(path.join(TEMPLATE_ROOT, 'automem.mdc.template'), 'utf8'),
-    vars
+  const { rule, script } = renderCursorProjectFiles((template) =>
+    replaceTemplateVars(template, vars)
   );
-  // Runtime values are serialized as JavaScript strings, never interpolated into code.
-  const script = fs
-    .readFileSync(path.join(TEMPLATE_ROOT, 'session-start.mjs.template'), 'utf8')
-    .replace('"{{CURSOR_RECALL_CONTEXT}}"', () =>
-      JSON.stringify(
-        replaceTemplateVars(
-          fs.readFileSync(path.join(TEMPLATE_ROOT, 'session-start-context.md'), 'utf8'),
-          vars
-        )
-      )
-    );
 
   log(`\nSetting up Cursor AutoMem for ${projectName}`, options.quiet);
   for (const name of mcp.removed) {

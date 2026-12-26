@@ -348,6 +348,7 @@ describe('Cursor double-registration detection', () => {
       unreadable: [],
       own: true,
       bridge: false,
+      changed: [],
     });
   });
 
