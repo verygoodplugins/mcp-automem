@@ -28,6 +28,7 @@ import {
   updateClaudeMarketplace,
 } from './claude-plugin.js';
 import {
+  CLAUDE_CODE_REMOTE_PLUGIN_REF,
   claudeBridgeRemovalCommands,
   claudeProjectSteps,
   claudeUserConfigPath,
@@ -39,13 +40,25 @@ import {
   settleLocalClaudePlugin,
 } from './claude-remote.js';
 import { readCurrentConnection } from './current-connection.js';
-import { type CursorBlock, type CursorDoubling, decideCursorDoubling } from './cursor-doubling.js';
+import {
+  type CursorBlock,
+  claudeCopyStep,
+  type CursorDoubling,
+  decideCursorDoubling,
+} from './cursor-doubling.js';
 import { InstallError, printableCause } from './install-error.js';
 import { bridgeCandidates, deploysToCloud } from './client-connections.js';
 import type { ClientConnections } from './client-connections.js';
 import type { PluginCommandRunner, RemoteConnection } from './connection.js';
-import { asksForRemote, type ConnectionOptions } from './connection-input.js';
-import { describeConnection, remoteClaudePluginSteps } from './remote-install.js';
+import { asksForRemote, claudeConnectorLink, type ConnectionOptions } from './connection-input.js';
+import {
+  applyRemoteClient,
+  approveRemoteClaudeTools,
+  describeConnection,
+  doubledConnectorNote,
+  remoteClaudePluginSteps,
+  signInSteps,
+} from './remote-install.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { resolveCodexPaths } from './codex-config.js';
 import { applyCursorSetup } from './cursor.js';
@@ -83,6 +96,7 @@ import {
 } from '../endpoint-classifier.js';
 import {
   AUTOMEM_API_KEY_NAMES,
+  AUTOMEM_ENDPOINT_NAMES,
   watchBackups,
   mergeEnvContent,
   isRecord,
@@ -2531,6 +2545,20 @@ export function writeProjectEnv(params: {
   return { removedKeys, previousEndpoint };
 }
 
+/** For a run in which every tool uses the MCP bridge, so that none needs the AutoMem API. */
+export function unusedEnvNote(envPath: string, endpoint?: string): string {
+  const has = (names: readonly string[]) => names.some((name) => readEnvFileValue(envPath, name));
+  const parts = [
+    ...(has(AUTOMEM_ENDPOINT_NAMES) ? ['API URL'] : []),
+    ...(has(AUTOMEM_API_KEY_NAMES) ? ['API key'] : []),
+  ];
+  const commands = `The commands ${AUTOMEM_NPX_COMMAND} recall and queue`;
+  return parts.length > 0
+    ? `${tildify(envPath)} still holds the AutoMem ${parts.join(' and ')} of an earlier setup, and this run did not change it. ` +
+        `The tools of this run do not need it. ${commands} use it when you run them in that folder. If nothing else there uses AutoMem, delete the AUTOMEM_ lines, or the file if it holds nothing else.`
+    : `No .env was written, because every tool uses the MCP bridge. ${commands} still need AUTOMEM_API_URL${endpoint ? ` (${endpoint})` : ''} and AUTOMEM_API_KEY.`;
+}
+
 function randomToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(24)))
     .map((byte) => byte.toString(16).padStart(2, '0'))
@@ -3273,6 +3301,23 @@ export function renderInstallPlan(
   return out.join('\n');
 }
 
+async function askApiUrl(): Promise<string> {
+  promptCaption("Your AutoMem server's web address — you got this when you set it up.");
+  const entered = await cancelable(
+    promptText({ message: 'AutoMem API URL', validate: validateEndpointAnswer })
+  );
+  return entered.trim();
+}
+
+async function askApiKey(): Promise<string | undefined> {
+  promptCaption(API_KEY_PROMPT_CAPTION);
+  // Masked: the key must never echo in cleartext as the user types.
+  const entered = await cancelable(
+    promptPassword({ message: API_KEY_PROMPT, validate: validateApiKeyAnswer })
+  );
+  return entered.trim() || undefined;
+}
+
 async function resolveInteractiveOptions(
   parsed: ParsedInstallOptions,
   environment: InstallEnvironment,
@@ -3316,7 +3361,6 @@ async function resolveInteractiveOptions(
   else if (parsed.apiKeyFromFlag) assertUsableConnection({ apiKey: parsed.apiKey });
 
   let endpoint = parsed.endpoint;
-  let apiKey = parsed.apiKey;
   let localDir = parsed.localDir ?? defaultLocalDir(environment.homeDir);
 
   let cloudProvider = parsed.cloudProvider;
@@ -3373,36 +3417,11 @@ async function resolveInteractiveOptions(
     endpoint = endpoint ?? DEFAULT_AUTOMEM_API_URL;
   }
 
-  // InstaPods/Railway provision endpoint + token during apply. 'existing', and the
-  // cloud 'other' option, collect them here up front. (A cloud run with an explicit
-  // --endpoint still skips provisioning via the apply-phase `!endpoint` guard.)
-  const collectEndpointHere =
-    target === 'existing' || (target === 'cloud' && cloudProvider === 'other');
-
-  if (collectEndpointHere && !endpoint) {
-    promptCaption("Your AutoMem server's web address — you got this when you set it up.");
-    endpoint = (
-      await cancelable(
-        promptText({
-          message: 'AutoMem API URL',
-          validate: validateEndpointAnswer,
-        })
-      )
-    ).trim();
-  }
-
-  if (collectEndpointHere && !apiKey) {
-    promptCaption(API_KEY_PROMPT_CAPTION);
-    // Masked: the key must never echo in cleartext as the user types.
-    const entered = (
-      await cancelable(
-        promptPassword({
-          message: API_KEY_PROMPT,
-          validate: validateApiKeyAnswer,
-        })
-      )
-    ).trim();
-    apiKey = entered || undefined;
+  // A remote connection may need neither, so with a remote flag these come later.
+  let apiKey = parsed.apiKey;
+  if (!asksForRemote(parsed) && collectsServerDetails({ target, cloudProvider })) {
+    endpoint ||= await askApiUrl();
+    apiKey ||= await askApiKey();
   }
 
   let clients = parsed.clients;
@@ -3521,6 +3540,19 @@ async function resolveInteractiveOptions(
     claudeCodeMode,
     cursorMode,
   };
+}
+
+/**
+ * Whether the user gives the server's address and key in this run. InstaPods and
+ * Railway provide them during apply, unless an explicit --endpoint skips that.
+ */
+function collectsServerDetails(
+  options: Pick<ResolvedInstallOptions, 'target' | 'cloudProvider'>
+): boolean {
+  return (
+    options.target === 'existing' ||
+    (options.target === 'cloud' && options.cloudProvider === 'other')
+  );
 }
 
 async function applyAgentInstall(
@@ -4062,13 +4094,21 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           ).trim() || undefined;
       }
     }
+    const { remote, needsRest } = connections;
 
     const agentSteps = resolved.noAgentInstall
       ? []
       : resolved.clients.map((client) => ({ client, key: `agent:${client}` }));
+    // Without the `claude` command only the user can install the plugin.
+    const claudePluginByHand =
+      resolved.claudeCodeMode === 'plugin' && !environment.prerequisites.claude;
     const steps: ChecklistStep[] = [
-      { key: 'verify', label: 'Verify endpoint' },
-      { key: 'env', label: 'Write .env' },
+      ...(needsRest
+        ? [
+            { key: 'verify', label: 'Verify endpoint' },
+            { key: 'env', label: 'Write .env' },
+          ]
+        : []),
       ...agentSteps.map(({ client, key }) => ({
         key,
         label:
@@ -4090,94 +4130,113 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }[] = [];
     // Plain lines for the closing summary. Unlike agentFailures they are not
     // manual steps: they never change the card title or the exit code.
-    const installNotes: string[] = [];
+    const installNotes: string[] = [...connections.notes];
     let claudeRefusal: InstallError | undefined;
     try {
-      list.start('verify');
-      // Retry rather than single-shot: a just-provisioned cloud endpoint can still
-      // flicker for a beat after the warmup (the happy path passes on attempt 1, so
-      // local/existing targets see no added delay).
-      const verify = await waitForAutoMemEndpoint({
-        endpoint,
-        apiKey,
-        attempts: 8,
-        intervalMs: 2000,
-        verifyRecall: true,
-        // From the second try onward, show the ladder — 16 quiet seconds of
-        // spinner otherwise reads as a hang.
-        onAttempt: (attempt, attempts) => {
-          if (attempt > 1)
-            list.update('verify', `Verify endpoint — attempt ${attempt}/${attempts}`);
-        },
-      });
-      if (!verify.ok) {
-        list.fail('verify');
-        // Retry against the endpoint we actually verified — for a cloud run
-        // that's the freshly provisioned deployment. Reconstructing the
-        // resolve-time cloud options would re-provision (and re-bill) a second
-        // deployment instead of reconnecting to the one that already exists.
-        const retryCommand =
-          resolved.target === 'local'
-            ? equivalentInstallCommand({
-                ...resolved,
-                apiKeyProvided: resolved.apiKeyFromFlag,
-              })
-            : retryExisting(endpoint, apiKey);
-        // Be precise about machine state per target: a cloud deploy already
-        // exists (and may bill), a local run has cloned/started containers.
-        const machineState =
-          resolved.target === 'cloud'
-            ? CLOUD_MACHINE_STATE
-            : resolved.target === 'local'
-              ? 'The local server may still be starting — no agent files were changed.'
-              : "Nothing was installed — your machine wasn't changed.";
-        if (verify.reason) {
-          // These steps name the folder and Compose project of a stack this run started.
-          // A server that was already running can belong to another one.
-          if (resolved.localDocker?.mode === 'new') {
-            throw localSetupError({
+      if (needsRest && endpoint) {
+        list.start('verify');
+        // Retry rather than single-shot: a just-provisioned cloud endpoint can still
+        // flicker for a beat after the warmup (the happy path passes on attempt 1, so
+        // local/existing targets see no added delay).
+        const verify = await waitForAutoMemEndpoint({
+          endpoint,
+          apiKey,
+          attempts: 8,
+          intervalMs: 2000,
+          verifyRecall: true,
+          // From the second try onward, show the ladder — 16 quiet seconds of
+          // spinner otherwise reads as a hang.
+          onAttempt: (attempt, attempts) => {
+            if (attempt > 1)
+              list.update('verify', `Verify endpoint — attempt ${attempt}/${attempts}`);
+          },
+        });
+        if (!verify.ok) {
+          list.fail('verify');
+          // Retry against the endpoint we actually verified — for a cloud run
+          // that's the freshly provisioned deployment. Reconstructing the
+          // resolve-time cloud options would re-provision (and re-bill) a second
+          // deployment instead of reconnecting to the one that already exists.
+          const retryCommand =
+            resolved.target === 'local'
+              ? equivalentInstallCommand({
+                  ...resolved,
+                  apiKeyProvided: resolved.apiKeyFromFlag,
+                })
+              : retryExisting(endpoint, apiKey);
+          // Be precise about machine state per target: a cloud deploy already
+          // exists (and may bill), a local run has cloned/started containers.
+          const machineState =
+            resolved.target === 'cloud'
+              ? CLOUD_MACHINE_STATE
+              : resolved.target === 'local'
+                ? 'The local server may still be starting — no agent files were changed.'
+                : "Nothing was installed — your machine wasn't changed.";
+          if (verify.reason) {
+            // These steps name the folder and Compose project of a stack this run started.
+            // A server that was already running can belong to another one.
+            if (resolved.localDocker?.mode === 'new') {
+              throw localSetupError({
+                reason: verify.reason,
+                message: verify.message,
+                endpoint,
+                localDir: resolved.localDir ?? plan.localDir,
+                retryCommand,
+              });
+            }
+            throw endpointSetupError({
               reason: verify.reason,
               message: verify.message,
-              endpoint,
-              localDir: resolved.localDir ?? plan.localDir,
-              retryCommand,
+              // With a specific reason, waiting for a slow start is the wrong advice.
+              machineState: resolved.target === 'local' ? LOCAL_NOTHING_WRITTEN : machineState,
+              retryCommand:
+                verify.reason === 'api-key-required' && resolved.target !== 'local'
+                  ? retryExisting(endpoint, 'needed')
+                  : retryCommand,
             });
           }
-          throw endpointSetupError({
-            reason: verify.reason,
-            message: verify.message,
-            // With a specific reason, waiting for a slow start is the wrong advice.
-            machineState: resolved.target === 'local' ? LOCAL_NOTHING_WRITTEN : machineState,
-            retryCommand:
-              verify.reason === 'api-key-required' && resolved.target !== 'local'
-                ? retryExisting(endpoint, 'needed')
-                : retryCommand,
-          });
+          throw new InstallError(
+            "Couldn't reach your AutoMem server.",
+            `${machineState}\n` +
+              `Check the URL is right, or wait a minute (the server may still be starting) and re-run:\n` +
+              `  ${retryCommand}\n` +
+              `Technical detail: ${verify.message}`
+          );
         }
-        throw new InstallError(
-          "Couldn't reach your AutoMem server.",
-          `${machineState}\n` +
-            `Check the URL is right, or wait a minute (the server may still be starting) and re-run:\n` +
-            `  ${retryCommand}\n` +
-            `Technical detail: ${verify.message}`
+        list.done('verify', `Endpoint verified (${theme.link(endpoint.replace(/\/$/, ''))})`);
+
+        list.start('env');
+        const envPath = path.join(environment.cwd, '.env');
+        const envResult = writeProjectEnv({ envPath, endpoint, apiKey });
+        list.done(
+          'env',
+          envResult.removedKeys.length
+            ? `Wrote ${tildify(envPath)} (removed ${envResult.removedKeys.join(', ')} — issued for ${toBaseUrl(envResult.previousEndpoint ?? '')})`
+            : `Wrote ${tildify(envPath)}`
         );
       }
-      list.done('verify', `Endpoint verified (${theme.link(endpoint.replace(/\/$/, ''))})`);
-
-      list.start('env');
-      const envPath = path.join(environment.cwd, '.env');
-      const envResult = writeProjectEnv({ envPath, endpoint, apiKey });
-      list.done(
-        'env',
-        envResult.removedKeys.length
-          ? `Wrote ${tildify(envPath)} (removed ${envResult.removedKeys.join(', ')} — issued for ${toBaseUrl(envResult.previousEndpoint ?? '')})`
-          : `Wrote ${tildify(envPath)}`
-      );
 
       // Each agent installs independently: a failure (e.g. the openclaw CLI hanging
       // or absent) marks just that step ✗ and is collected for a manual-fix note —
       // it never aborts the others. Only verify/env above are fatal.
-      for (const { client, key } of agentSteps) {
+      // Claude Code first, because Cursor also loads the plugins that are on there.
+      const applyOrder = [...agentSteps].sort(
+        (a, b) => Number(b.client === 'claude-code') - Number(a.client === 'claude-code')
+      );
+      const pushClaudeCopyStep = (connection?: RemoteConnection): boolean => {
+        const { homeDir } = environment;
+        const step = claudeCopyStep({ homeDir, cursorMode: resolved.cursorMode, connection });
+        if (!step) return false;
+        agentFailures.push({
+          client: 'cursor',
+          message: 'Cursor loads the AutoMem plugin of Claude Code.',
+          hint: step.hint,
+          nonBlocking: !step.replaces,
+        });
+        return true;
+      };
+      for (const { client, key } of applyOrder) {
+        const connection = remote.get(client);
         if (client === 'cursor' && doubling.blocked) {
           const { reason, commands } = doubling.blocked;
           list.fail(key, `${clientGlyph(client, theme)} Cursor needs a manual step`);
@@ -4188,11 +4247,82 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           });
           continue;
         }
+        if (connection && !(client === 'claude-code' && claudePluginByHand)) {
+          list.start(key);
+          try {
+            const { stepsToDo, notes = [] } = await applyRemoteClient(client, connection, {
+              ...resolved,
+              endpoint,
+              apiKey,
+              removeCursorFiles: doubling.files?.remove,
+              removeCursorPlugin: doubling.plugin?.remove,
+              homeDir: environment.homeDir,
+              cwd: environment.cwd,
+              codexHome: environment.clientRoots.codex,
+              runCommand: defaultPluginCommand,
+            });
+            installNotes.push(...notes);
+            if (client === 'cursor' && doubling.removalNote) {
+              installNotes.push(doubling.removalNote);
+            }
+            for (const hint of stepsToDo) {
+              agentFailures.push({
+                client,
+                message: `${clientLabel(client)} needs a manual step.`,
+                hint,
+                showPluginCommands: false,
+                nonBlocking: true,
+              });
+            }
+            const row = `${clientGlyph(client, theme)} ${clientLabel(client)}`;
+            const claudeCopy = client === 'cursor' && pushClaudeCopyStep(connection);
+            if (stepsToDo.length > 0 || claudeCopy) list.fail(key, `${row} needs a manual step`);
+            else list.done(key, `${row} connected to the MCP bridge`);
+            if (client === 'claude-code') {
+              const doubled = doubledConnectorNote(connection.mcpUrl, defaultPluginCommand);
+              if (doubled) installNotes.push(doubled);
+            }
+          } catch (error) {
+            list.fail(
+              key,
+              `${clientGlyph(client, theme)} ${clientLabel(client)} needs a manual step`
+            );
+            const cause = printableCause(error);
+            if (
+              client === 'claude-code' &&
+              !environment.prerequisites.claude &&
+              hasRemotePlugin(environment.homeDir)
+            ) {
+              agentFailures.push({
+                client,
+                message: 'Claude Code still has the remote AutoMem plugin.',
+                hint: `Claude Code: the remote AutoMem plugin is still there and holds the bridge token, if one was saved for it. Remove it before you add a server. Run  claude plugin uninstall ${CLAUDE_CODE_REMOTE_PLUGIN_REF}`,
+                showPluginCommands: false,
+              });
+            }
+            agentFailures.push({
+              client,
+              message: `Could not connect ${clientLabel(client)} to the MCP bridge.`,
+              hint: `${clientLabel(client)}: ${cause ? `${cause} Then re-run` : 'Re-run'}  ${equivalentInstallCommand(
+                {
+                  ...resolved,
+                  target: 'existing',
+                  cloudProvider: undefined,
+                  endpoint,
+                  clients: [client],
+                  apiKeyProvided: Boolean(apiKey),
+                }
+              )}`,
+              showPluginCommands: false,
+            });
+          }
+          continue;
+        }
         if (client === 'claude-code' && resolved.claudeCodeMode === 'plugin') {
           // Before any change: the plugin would load every tool of such a server again.
           claudeRefusal = claudePluginRefusal(
             environment.homeDir,
-            undefined,
+            connection?.mcpUrl,
             environment.prerequisites.claude ? defaultPluginCommand : NO_CLAUDE
           );
           if (claudeRefusal) {
@@ -4214,11 +4344,16 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           let preApprovalFailed = false;
           if (shouldPreApproveClaudeCodePlugin(environment)) {
             try {
-              applyClaudeCodePluginPermissions({
-                targetDir: path.join(environment.homeDir, '.claude'),
-                dryRun: false,
-                quiet: true,
-              });
+              if (connection && approveRemoteClaudeTools(environment.homeDir).length > 0) {
+                throw new Error('settings.json was not updated.');
+              }
+              if (!connection) {
+                applyClaudeCodePluginPermissions({
+                  targetDir: path.join(environment.homeDir, '.claude'),
+                  dryRun: false,
+                  quiet: true,
+                });
+              }
             } catch {
               preApprovalFailed = true;
               agentFailures.push({
@@ -4261,7 +4396,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           list.start(key);
           try {
             const pluginInstall = await installClaudeCodePlugin({
-              endpoint,
+              endpoint: endpoint!, // a local connection always has one
               apiKey,
               dryRun: false,
               runCommand: defaultPluginCommand,
@@ -4406,7 +4541,11 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       throw applyErr;
     }
 
-    const nextSteps: string[] = [`endpoint  ${theme.link(endpoint)}`];
+    const bridge = [...remote.values()][0];
+    const nextSteps: string[] = [
+      ...(endpoint ? [`endpoint  ${theme.link(endpoint)}`] : []),
+      ...(bridge ? [`MCP bridge  ${theme.link(bridge.mcpUrl)}`] : []),
+    ];
     // The finish line earns its box only if it says what to do NOW: restart the
     // tools that were just wired, and a concrete way to see memory working.
     // Only surface the manual /plugin commands when the auto-install didn't run or
@@ -4442,16 +4581,24 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (installedClients.includes('codex')) {
       nextSteps.push('Codex: a new session will load AutoMem.');
     }
+    const awaitingSignIn = resolved.clients.filter(
+      (client) => remote.get(client)?.auth === 'oauth' && installedClients.includes(client)
+    );
+    nextSteps.push(...signInSteps(awaitingSignIn, remote, resolved));
     if (installedClients.length > 0) nextSteps.push('Try it: ask "what do you remember about me?"');
     nextSteps.push(`Docs: ${theme.link('https://automem.ai')}`);
     if (claudePluginIsManual) {
       nextSteps.push('Claude Code plugin — run these inside Claude Code:');
+      const connection = remote.get('claude-code');
       const goFirst = claudeBridgeRemovalCommands(environment.homeDir);
       if (goFirst.length > 0) nextSteps.push(`  ${bridgeGoesFirst(environment.homeDir)}`);
-      for (const cmd of [...goFirst, ...CLAUDE_CODE_PLUGIN_COMMANDS]) {
+      const commands = connection
+        ? remoteClaudePluginSteps(connection)
+        : CLAUDE_CODE_PLUGIN_COMMANDS;
+      for (const cmd of [...goFirst, ...commands]) {
         nextSteps.push(`  ${cmd}`);
       }
-      if (apiKey) nextSteps.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
+      if (apiKey && !connection) nextSteps.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
     }
     if (cursorPluginKept && !doubling.blocked) {
       nextSteps.push(
@@ -4468,8 +4615,11 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`
       );
     }
-    if (installedClients.includes('grok')) {
+    if (installedClients.includes('grok') && !remote.has('grok')) {
       nextSteps.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
+    }
+    if (!needsRest) {
+      installNotes.push(unusedEnvNote(path.join(environment.cwd, '.env'), endpoint));
     }
     const backups = newBackups();
     if (backups) installNotes.push(backups);
@@ -4488,10 +4638,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         );
       }
     }
+    const connectorLink = bridge && claudeConnectorLink(bridge.mcpUrl);
     nextSteps.push(
-      resolved.target === 'local'
-        ? 'Moving to the cloud later? Your tools keep working — see INSTALLATION.md → Moving to another host.'
-        : 'Claude on your phone: see INSTALLATION.md → Remote MCP via HTTP (Sidecar).'
+      connectorLink
+        ? `Claude on the web and your phone: add AutoMem as a connector  ${theme.link(connectorLink)}`
+        : resolved.target === 'local'
+          ? 'Moving to the cloud later? Your tools keep working — see INSTALLATION.md → Moving to another host.'
+          : 'Claude on your phone: see INSTALLATION.md → Remote MCP via HTTP (Sidecar).'
     );
     nextSteps.push('Backups: every changed file keeps a <file>.bak copy.');
     // The card is a box, so rows snap in whole (never half-drawn) but slowly —
@@ -4531,8 +4684,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // The tour is an ordinary user message, offered once after a successful
     // setup. Headless, --yes, dry-run and explicitly skipped installs never
     // launch an assistant, touch the clipboard, or start an inference request.
-    if (interactive && !resolved.yes && !resolved.noWelcome && installedClients.length > 0) {
-      const targets = welcomeTargets({ clients: installedClients, platform: environment.platform });
+    const readyClients = installedClients.filter(
+      (client) =>
+        !remote.has(client) ||
+        (!awaitingSignIn.includes(client) && !agentFailures.some((f) => f.client === client))
+    );
+    if (interactive && !resolved.yes && !resolved.noWelcome && readyClients.length > 0) {
+      const targets = welcomeTargets({ clients: readyClients, platform: environment.platform });
       process.stdout.write('\n');
       promptCaption(
         'Meet your assistant and see how AutoMem saves useful context. You can skip this.'
