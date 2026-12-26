@@ -2,6 +2,57 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.20.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.19.3...mcp-automem-v0.20.0) (2026-12-26)
+
+
+### Features
+
+* add a keyless check of what AUTOMEM_API_URL points at ([846e8eb](https://github.com/verygoodplugins/mcp-automem/commit/846e8ebe2496872860f362e8ddbb7103bfadef84))
+* add listing links and icons to the plugins and generate their manifests ([7794627](https://github.com/verygoodplugins/mcp-automem/commit/7794627b7a1caf05dc5e38fbf2d17a887e1c40d6))
+* **claude-code:** add the automem-remote plugin for OAuth and header connections ([4dab21c](https://github.com/verygoodplugins/mcp-automem/commit/4dab21cff1311b1f7c16dfc3f07147c0b3f752b9))
+* **claude-code:** add the memory skill and slash commands to automem-remote ([4b0614a](https://github.com/verygoodplugins/mcp-automem/commit/4b0614a4a9ab7b7edcfd3fbfb86f32e4d0fc0f8d))
+* **copilot:** register the AutoMem server and connect to an MCP bridge ([7ba2d6f](https://github.com/verygoodplugins/mcp-automem/commit/7ba2d6f1e1b9e1995a7f804d6a1ce1c49dd36638))
+* **cursor:** let one plugin entry connect to a local server or an MCP bridge ([82516a0](https://github.com/verygoodplugins/mcp-automem/commit/82516a08ab0cc4ab9f2662c01e3879a787c0a04b))
+* **extension:** add a privacy link and make the registry header optional for /mcp ([82568a8](https://github.com/verygoodplugins/mcp-automem/commit/82568a8059935c46622fe147fbd09c528aef779d))
+* **hermes:** connect Hermes to an MCP bridge ([723da2c](https://github.com/verygoodplugins/mcp-automem/commit/723da2c6b4c2fa0ee34406642f697072fde9be61))
+* **install:** default the guided installer to a local Docker install ([#308](https://github.com/verygoodplugins/mcp-automem/issues/308)) ([086decd](https://github.com/verygoodplugins/mcp-automem/commit/086decdd700c59880cce1dc966e14e28b24cb0ab))
+* **install:** deliver the plugin API key and pre-approve memory tools ([#316](https://github.com/verygoodplugins/mcp-automem/issues/316)) ([4acc1c1](https://github.com/verygoodplugins/mcp-automem/commit/4acc1c13bf10784995c0f2dcdebed5190e9ec0c1))
+* **installer:** offer an MCP bridge in the guided install ([7e680cc](https://github.com/verygoodplugins/mcp-automem/commit/7e680cc0b02e47836cb8e4ce9e7b5203a5afdd04))
+* let a host mark the API URL as required and keep a saved key with its saved URL ([c0a51ba](https://github.com/verygoodplugins/mcp-automem/commit/c0a51ba51d0e329a593791467bb2862c5681d14e))
+* make memory guidance fit any connection and stop pre-approving delete_memory ([f262259](https://github.com/verygoodplugins/mcp-automem/commit/f2622598c6a7695953f3f7cca53bfef2a22e3c41))
+* package the skill and listing for Codex, ChatGPT desktop and Grok Build ([79fa267](https://github.com/verygoodplugins/mcp-automem/commit/79fa2679ae22ae6bb47e55887c52813d7f38be65))
+
+
+### Bug Fixes
+
+* bound the look at the host by one timeout ([3711897](https://github.com/verygoodplugins/mcp-automem/commit/3711897ddfcb9c984627a78a41ef634f49160ee4))
+* change no host config halfway and name the AutoMem servers that stay ([93bf3b1](https://github.com/verygoodplugins/mcp-automem/commit/93bf3b1b0ee1c7044f90e51a900306025bc36a7e))
+* **claude-code:** approve no deletion beside a remote server named memory ([570d121](https://github.com/verygoodplugins/mcp-automem/commit/570d12132bc940592cc55e0522457b880fdb67f7))
+* **claude-code:** never let an old bridge read the new token ([c0ed7b7](https://github.com/verygoodplugins/mcp-automem/commit/c0ed7b7d5e3024ed5fe380b7967c07adf65d14b5))
+* **claude-code:** take the approval of deletion away before a bridge is connected ([6328524](https://github.com/verygoodplugins/mcp-automem/commit/63285246b89e4a69321e6eaac83bd078da993b1c))
+* **codex:** keep a remote server and the settings of the user on a repeated run ([16f4fe0](https://github.com/verygoodplugins/mcp-automem/commit/16f4fe0a6997dacc53074ad1df1ae8921ce6f7be))
+* **codex:** make uninstall find a renamed entry and the key beside it ([93ec3f6](https://github.com/verygoodplugins/mcp-automem/commit/93ec3f67e5292a3248b1da56f7463b6e65f0acf7))
+* **cursor:** keep a remote server and refuse a second one on a repeated run ([1fdda58](https://github.com/verygoodplugins/mcp-automem/commit/1fdda583beec298356fa7daf8d0ce2cd79f01fa6))
+* **cursor:** keep project files that the installer did not write ([73583a1](https://github.com/verygoodplugins/mcp-automem/commit/73583a17fe0692357e7ad97bfd737ea966136ae1))
+* **cursor:** mind the project's servers when the bridge entry is kept ([381cf47](https://github.com/verygoodplugins/mcp-automem/commit/381cf47bad537688ad4031e56fa8979193c713d3))
+* **cursor:** use the saved connection when Claude Code brings its own plugin copy ([68626fc](https://github.com/verygoodplugins/mcp-automem/commit/68626fc2a937420a97692a4b135bc9064e866895))
+* **extension:** say local servers need an API key too ([#335](https://github.com/verygoodplugins/mcp-automem/issues/335)) ([77703b1](https://github.com/verygoodplugins/mcp-automem/commit/77703b1349e80644c33ebbfa4e3ab58419b00f7d))
+* **grok:** keep a remote server and the settings of the user on a repeated run ([1943583](https://github.com/verygoodplugins/mcp-automem/commit/19435835269167d58205bcbbf767c36bacb8bd24))
+* **hermes:** save a new API key beside a kept bridge connection ([5387223](https://github.com/verygoodplugins/mcp-automem/commit/5387223ccb576f8a3199bb8de924fdef74530ff5))
+* ignore an unexpanded ${VAR} placeholder in the API URL and key ([ce7ef60](https://github.com/verygoodplugins/mcp-automem/commit/ce7ef60f0e097eeeec8f5c2c1526c3bd8d2e87ba))
+* **install:** accept only an AutoMem answer as a working recall ([06d969c](https://github.com/verygoodplugins/mcp-automem/commit/06d969c0d47d4a129b5cface998205da3dc98b68))
+* **install:** check the endpoint and key before the plan is shown ([76dba62](https://github.com/verygoodplugins/mcp-automem/commit/76dba62f9ef670f25e8c594d3b3132909d5b96c6))
+* **installer:** keep the API key and the project folder out of the claude command ([c6d63b8](https://github.com/verygoodplugins/mcp-automem/commit/c6d63b8ebfbbe9ee2034c9b42c0292c843e71aaf))
+* **installer:** leave one AutoMem server in Claude Code after a local install ([917bcc6](https://github.com/verygoodplugins/mcp-automem/commit/917bcc68d412e79557980ae7c55d96a1d4876fad))
+* **installer:** print commands that finish a tool in the mode of the run ([6334085](https://github.com/verygoodplugins/mcp-automem/commit/6334085adc10e749bea049cebe7d9f08ee57a19f))
+* **install:** mask more secret shapes in server log excerpts ([#318](https://github.com/verygoodplugins/mcp-automem/issues/318)) ([9cc688f](https://github.com/verygoodplugins/mcp-automem/commit/9cc688fa0e1770c2f212e61755f4e30fa097cdb6))
+* **install:** wait up to five minutes for the local server and fail fast when the API crashes ([#317](https://github.com/verygoodplugins/mcp-automem/issues/317)) ([bedc92a](https://github.com/verygoodplugins/mcp-automem/commit/bedc92abd10bd7ea00a7998159c692bf3b8eb4cb))
+* keep the API key away from an MCP bridge or a server with no token ([99ad132](https://github.com/verygoodplugins/mcp-automem/commit/99ad132bbeef10a35f31d3e1de7c2125197aee3d))
+* **openclaw:** never rewrite a config file that cannot be read ([ed49b2e](https://github.com/verygoodplugins/mcp-automem/commit/ed49b2ee6cebc7a8d1e8cb5cb5fa803b33a8cd58))
+* **openclaw:** stage env.js in the lean plugin package ([#330](https://github.com/verygoodplugins/mcp-automem/issues/330)) ([c82d27f](https://github.com/verygoodplugins/mcp-automem/commit/c82d27f5be9d67110cc22e973bfa61a7235ed97f))
+* spot an open bridge that spreads its answer over lines ([f6cc786](https://github.com/verygoodplugins/mcp-automem/commit/f6cc78604dd91617a50e104c0ee828d3d1667119))
+* **uninstall:** leave no key or bridge connection behind without a word ([50e3f1f](https://github.com/verygoodplugins/mcp-automem/commit/50e3f1ff4e5ec78b7bfc613b16504442fc441aa1))
+
 ## [0.19.3](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.19.2...mcp-automem-v0.19.3) (2026-11-08)
 
 
