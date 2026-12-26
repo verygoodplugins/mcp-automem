@@ -339,13 +339,14 @@ export class AutoMemClient {
    * A health check also retries a 2xx that is not JSON, in case the body was cut.
    */
   private async classifyEndpoint(
-    overrides?: RequestOverrides,
+    overrides?: RequestOverrides & { deadlineAt?: number },
     retryCutBody = false
   ): Promise<AutoMemEndpointClassification> {
     const maxRetries = overrides?.maxRetries ?? this.config.maxRetries ?? 3;
     for (let attempt = 0; ; attempt += 1) {
       const result = await classifyAutoMemEndpoint(this.config.endpoint, {
         timeoutMs: overrides?.timeoutMs ?? this.config.timeoutMs ?? 25_000,
+        deadlineAt: overrides?.deadlineAt,
       });
       const reason = transientReason(result);
       const cutBody =
@@ -367,13 +368,16 @@ export class AutoMemClient {
     }
   }
 
-  /** One short look at the host for a call, which must not wait for it long. */
+  /**
+   * One short look at the host for a call, which must not wait for it long. The deadline
+   * covers all of its requests: a gateway can refuse /health and leave the others open.
+   */
   private lookAtHost(overrides?: RequestOverrides): Promise<AutoMemEndpointClassification> {
-    const timeoutMs = overrides?.timeoutMs ?? this.config.timeoutMs ?? HOST_LOOK_TIMEOUT_MS;
-    return this.classifyEndpoint({
-      timeoutMs: Math.min(timeoutMs, HOST_LOOK_TIMEOUT_MS),
-      maxRetries: 0,
-    });
+    const timeoutMs = Math.min(
+      overrides?.timeoutMs ?? this.config.timeoutMs ?? HOST_LOOK_TIMEOUT_MS,
+      HOST_LOOK_TIMEOUT_MS
+    );
+    return this.classifyEndpoint({ timeoutMs, maxRetries: 0, deadlineAt: Date.now() + timeoutMs });
   }
 
   /** Why an endpoint is not a usable, or not a verified, REST API. */

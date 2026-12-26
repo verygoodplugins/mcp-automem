@@ -1805,6 +1805,27 @@ describe('AutoMemClient', () => {
 });
 
 describe('configurable timeout and retry budget', () => {
+  it('looks at the host within one timeout when the bridge paths never answer', async () => {
+    vi.stubGlobal('fetch', (url: string | URL, init?: RequestInit) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/health') return Promise.resolve(new Response('{}', { status: 401 }));
+      if (pathname === '/recall') return Promise.resolve(new Response('{"results":[]}'));
+      return new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      );
+    });
+    const keyed = new AutoMemClient({
+      endpoint: 'http://localhost:8001',
+      apiKey: 'test-key',
+      timeoutMs: 200,
+      maxRetries: 0,
+    });
+    const started = Date.now();
+    await expect(keyed.recallMemory({ query: 'x' })).resolves.toMatchObject({ results: [] });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    vi.unstubAllGlobals();
+  });
+
   it('honors a configured maxRetries of 0', async () => {
     let calls = 0;
     const originalFetch = globalThis.fetch;
