@@ -21,6 +21,8 @@ import { renderCursorProjectFiles } from './cursor-project-files.js';
 import { CURSOR_PLUGIN_NAME, cursorLocalPluginDir, readCursorPluginName } from './cursor-plugin.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { renderFinish } from './ui/finish.js';
 import { InstallError } from './install-error.js';
 
 export interface CursorSetupOptions {
@@ -85,19 +87,25 @@ export async function applyCursorSetup(options: CursorSetupOptions): Promise<Hos
   writeFileWithBackup(rulePath, rule, options);
   writeFileWithBackup(scriptPath, script, options);
   writeFileWithBackup(hooksPath, `${JSON.stringify(hooks, null, 2)}\n`, options);
-  log(
-    options.dryRun
-      ? '\nCursor setup preview complete; no files changed.'
-      : `\nCursor ${mcp.kept ? 'rule and hook' : 'configuration'} installed. Open a new Agent conversation${mcp.kept ? '' : ' and approve the memory MCP server when prompted'}.`,
-    options.quiet
-  );
-  log(
-    'The session-start hook guides recall; the always-on rule supplies the fallback. Memory storage remains model-judged.',
-    options.quiet
-  );
-  if (options.connection?.transport === 'remote' && options.connection.auth === 'oauth') {
-    log(`Then open Settings → Tools & MCPs and sign in to ${mcp.serverName}.`, options.quiet);
+  if (options.dryRun) {
+    log('\nCursor setup preview complete; no files changed.', options.quiet);
+    return { stepsToDo: [] };
   }
+  const { connection } = options;
+  log(
+    renderFinish({
+      title: `Cursor ${mcp.kept ? 'rule and hook are' : 'is'} set up. To finish:`,
+      steps: [
+        ...(connection?.transport === 'remote' && connection.auth === 'oauth'
+          ? [{ text: `Sign in: open Settings → Tools & MCPs → ${mcp.serverName}` }]
+          : []),
+        { text: 'Open a new Agent chat, and approve the memory server if Cursor asks.' },
+        { text: 'Ask: "What do you remember about me?"' },
+      ],
+      guides: [{ label: 'Cursor', url: CLIENT_GUIDES.cursor }],
+    }),
+    options.quiet
+  );
   return { stepsToDo: [] };
 }
 

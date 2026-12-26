@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   hyperlink,
   makeTheme,
@@ -9,12 +9,11 @@ import {
 } from './theme.js';
 import { bulletList, keyValueRows, statusMark } from './table.js';
 import { badge, makeLogger, noteBox, sectionTitle } from './messages.js';
-import { renderNotes, renderSuccessCard, renderSuccessOutro } from './brand.js';
 import { escapeCliText, formatJson, joinCliList, truncateCliText } from './output.js';
 import { animationEnabled, revealHeroLine, revealLines } from './animate.js';
 import { startChecklist } from './checklist.js';
 import { startSpinner } from './tasks.js';
-import { WORDMARK_WIDTH, centerBlock, centerLine } from '../install-ui.js';
+import { WORDMARK, WORDMARK_WIDTH, centerBlock, centerLine } from '../install-ui.js';
 
 const stream = process.stdout;
 
@@ -189,78 +188,6 @@ describe('ui/output', () => {
   });
 });
 
-describe('ui/brand', () => {
-  it('renders a branded success outro with the title and next steps', () => {
-    const outro = renderSuccessOutro('AutoMem is installed', ['endpoint  https://x'], stream);
-    expect(outro).toContain('AutoMem is installed');
-    expect(outro).toContain('endpoint  https://x');
-  });
-
-  it('renderSuccessCard falls back to a clean outro without color/unicode (CI/pipe)', () => {
-    const card = renderSuccessCard('AutoMem is installed', ['endpoint  https://x'], stream);
-    expect(card).toContain('AutoMem is installed');
-    expect(card).toContain('endpoint  https://x');
-    // non-TTY fallback must not emit a box border or cursor escapes
-    expect(card).not.toContain('╭');
-  });
-
-  const terminal = (columns: number) => ({ isTTY: true, columns }) as NodeJS.WriteStream;
-  const inTerminal = (run: () => void) => {
-    vi.stubEnv('NO_COLOR', '');
-    vi.stubEnv('AUTOMEM_ASCII', '');
-    vi.stubEnv('TERM', 'xterm-256color');
-    vi.stubEnv('WT_SESSION', 'x'); // Windows shows Unicode only in its own terminal.
-    try {
-      run();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  };
-
-  it.each([40, 80, 200])('keeps every row of the card inside its border at %i columns', (columns) =>
-    inTerminal(() => {
-      const url = `https://${'long-bridge-name-'.repeat(8)}.example/mcp`;
-      const { link } = makeTheme(terminal(columns));
-      const lines = [
-        `MCP bridge  ${link(url)}`,
-        'The sign-in page asks for your AutoMem API token. It is the one that you were given for the server of this bridge, and it goes nowhere else.',
-        url,
-      ];
-      const card = renderSuccessCard('AutoMem is installed', lines, terminal(columns));
-      // The mascot above it has a frame of its own.
-      const rows = card.slice(card.lastIndexOf('╭')).split('\n');
-      const box = rows.filter((row) => row.trim());
-      expect(new Set(box.map((row) => stripAnsi(row).trim().length)).size).toBe(1);
-      expect(visibleLength(box[0])).toBeLessThanOrEqual(columns);
-      expect(box.slice(1, -1).every((row) => /^│.*│$/.test(stripAnsi(row)))).toBe(true);
-      // Nothing is lost, and no word is cut unless it is longer than a row.
-      const text = box.map((row) => stripAnsi(row).replace(/[│╭╮╰╯─]/g, '')).join(' ');
-      expect(text.replace(/\s+/g, ' ')).toContain('It is the one that you were given');
-      expect(text.replace(/\s+/g, '')).toContain(url);
-    })
-  );
-
-  it('prints notes without a border, and leaves commands and links in one piece', () =>
-    inTerminal(() => {
-      const command = `npx tool install ${'--flag value '.repeat(12)}`.trim();
-      const url = `https://example.com/${'a'.repeat(120)}`;
-      const prose = 'No .env was written. one two three four five six seven eight nine ten '
-        .repeat(4)
-        .trim();
-      const text = stripAnsi(renderNotes('Good to know', [prose, command, url], terminal(60)));
-      expect(text).not.toMatch(/[│╭╯]/);
-      expect(text).toContain(command);
-      expect(text).toContain(url);
-      const wrapped = text.split('\n').filter((row) => /one|six|ten/.test(row));
-      expect(wrapped.length).toBeGreaterThan(1);
-      expect(wrapped.every((row) => row.length <= 60)).toBe(true);
-    }));
-
-  it('prints nothing for no notes', () => {
-    expect(renderNotes('Good to know', [], stream)).toBe('');
-  });
-});
-
 describe('ui/checklist', () => {
   it('degrades pending/running glyphs to ASCII when unicode is off', () => {
     const prev = process.env.AUTOMEM_ASCII;
@@ -404,6 +331,10 @@ describe('install-ui/centering', () => {
     // colored input centers by visible width, not byte length
     const colored = makeTheme(stream, { color: 'always' }).style.gold('AutoMem');
     expect(stripAnsi(centerLine(colored)).trimStart()).toBe('AutoMem');
+  });
+
+  it('draws the wordmark without the escape of its backtick', () => {
+    expect(WORDMARK).toContain('__ `__');
   });
 
   it('shifts a multi-line block by a uniform pad, preserving internal layout', () => {

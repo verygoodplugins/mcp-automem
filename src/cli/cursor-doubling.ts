@@ -102,7 +102,7 @@ export function claudeCopyStep(params: {
     : "Cursor also loads Claude Code's copy of the AutoMem plugin, so every memory tool appears twice.";
   const signIn =
     replaces && connection?.auth === 'oauth'
-      ? ` Then restart Cursor and ${signInStep('cursor', { claudeCodeMode: 'plugin', cursorMode })}.`
+      ? ` Then restart Cursor and sign in: ${signInStep('cursor', { claudeCodeMode: 'plugin', cursorMode })}.`
       : ' Then restart Cursor.';
   // The installer replaces its own bridge entry by itself, but leaves local files in place.
   const first = replaces || connection ? '' : `${AUTOMEM_NPX_COMMAND} uninstall cursor && `;
@@ -119,38 +119,20 @@ export function claudeCopyStep(params: {
 
 /**
  * What to do about an AutoMem plugin from a Cursor marketplace, which the installer can
- * neither see for sure nor remove. `keep` is the other way out, for a bridge.
+ * neither see for sure nor remove. The guide has the way to keep that copy instead.
  */
 export function marketplaceCopyStep(params: {
   homeDir: string;
   cursorMode: 'plugin' | 'files';
   connection?: RemoteConnection;
-}): { remove: string; keep: string[] } | undefined {
+}): string | undefined {
   if (!hasCursorMarketplaceDownload(params.homeDir)) return undefined;
-  const { connection } = params;
-  const token =
-    connection?.auth === 'header' ? 'enter your token below it' : 'leave its token empty';
-  let remove =
-    'Cursor: first open Customize and remove AutoMem if it is listed without the Local tag. Cursor runs that marketplace copy instead of this one.';
   if (params.cursorMode === 'files') {
-    remove =
-      'Cursor: open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.';
-  } else if (!connection) {
-    remove =
-      'Cursor: if Customize lists AutoMem without the Local tag as well, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
+    return 'In Cursor, open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.';
   }
-  return {
-    remove,
-    // With the AutoMem API that copy needs nothing: it has a form of its own, or uses the
-    // connection that this run saves.
-    keep: connection
-      ? [
-          `To keep Cursor's marketplace copy instead: open its Configure form, enter the MCP bridge address as Remote MCP URL and ${token}. ` +
-            'If the form has no such field, refresh that marketplace in Cursor, or remove and add it again. Then remove the Local copy:',
-          `  ${AUTOMEM_NPX_COMMAND} uninstall cursor`,
-        ]
-      : [],
-  };
+  return params.connection
+    ? 'In Cursor, open Customize and remove AutoMem if it is listed without the Local tag. Cursor would run that marketplace copy instead of this one.'
+    : 'In Cursor, open Customize. If AutoMem is listed without the Local tag too, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
 }
 
 export interface CursorDoubling {

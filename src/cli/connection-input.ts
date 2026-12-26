@@ -219,8 +219,8 @@ export function signInStep(
     case 'cursor':
       // Cursor shows a local plugin by its folder name.
       return modes.cursorMode === 'files'
-        ? 'open Settings → Tools & MCPs and sign in to memory'
-        : 'open Customize → Automem → memory and sign in (this Local copy has no form to fill in)';
+        ? 'open Settings → Tools & MCPs → memory'
+        : 'open Customize → Automem → memory';
     case 'grok':
       return 'run /mcps, select memory, press i';
     case 'hermes':
@@ -232,19 +232,6 @@ export function signInStep(
   }
 }
 
-/** What an AutoMem 0.17 bridge lacks. In OAuth mode its version is not known. */
-export function bridgeGapNote(auth: RemoteAuth): string {
-  const subject = auth === 'header' ? 'This MCP bridge' : 'If this MCP bridge is AutoMem 0.17, it';
-  return `${subject} does not yet support replacing a memory in one step, batch store, bulk delete by tag, typed relation properties, or validity dates on update. Upgrading the AutoMem server's bridge adds them.`;
-}
-
-/** Opens the "add connector" form of claude.ai, filled in. It needs an https bridge. */
-export function claudeConnectorLink(mcpUrl: string): string | undefined {
-  if (!mcpUrl.startsWith('https://')) return undefined;
-  const query = new URLSearchParams({
-    modal: 'add-custom-connector',
-    connectorName: 'AutoMem',
-    connectorUrl: mcpUrl,
-  });
-  return `https://claude.ai/customize/connectors?${query}`;
-}
+/** For a bridge whose tools were seen to do less than those of the local MCP server. */
+export const BRIDGE_GAP_NOTE =
+  "This MCP bridge is older than this installer and lacks some memory features. Upgrading the AutoMem server's bridge adds them.";

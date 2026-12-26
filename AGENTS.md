@@ -283,7 +283,7 @@ src/
     ├── cursor-doubling.ts       # What happens to an AutoMem server that Cursor has already
     ├── standalone-connection.ts # The same for the `copilot` and `hermes` commands
     ├── kept-remote.ts    # The remote entry that a host command run without a server leaves alone
-    ├── connection-map.ts # The closing picture of what connects to what
+    ├── ui/finish.ts     # How every setup ends: the steps left to do and the guide of the tool. No background there
     ├── bridge-check.ts   # Is this URL a bridge, and is it open? Sends no credential
     ├── bridge-verify.ts  # Proves a token with one recall through the bridge
     ├── ownership.ts      # Record of the remote entry we wrote (<host home>/automem/mcp-entry.json)

@@ -171,8 +171,12 @@ it(
     expect(grok).toContain('enabled = true');
     expect(grok).not.toContain('command');
     expect(run.output).toContain('hermes mcp login automem');
-    expect(run.output).toContain('If this MCP bridge is AutoMem 0.17');
-    expect(run.output).toContain('No .env was written');
+    // Only what is left to do, and the guide of each tool.
+    expect(run.output).not.toMatch(
+      /0\.17|No \.env was|How it all connects|FalkorDB|connectors\?modal|\.bak copy\.|INSTALLATION\.md/
+    );
+    expect(run.output).toContain('https://automem.ai/docs/platforms/grok/');
+    expect(run.output).toContain('https://automem.ai/docs/platforms/hermes/');
     expect(run.output).toContain('The sign-in page asks for your AutoMem API token');
     expect(fs.existsSync(at('.env'))).toBe(false);
     expect(api?.requests).toEqual([]);
@@ -217,7 +221,7 @@ it(
 
     const right = await install(args, { AUTOMEM_MCP_TOKEN: BRIDGE_TOKEN });
     expect(right).toMatchObject({ code: 0 });
-    expect(right.output).toContain('This MCP bridge does not yet support');
+    expect(right.output).toContain('This MCP bridge is older than this installer');
     expect(right.output).not.toContain(BRIDGE_TOKEN);
     const holders = liveFilesContaining(root, BRIDGE_TOKEN);
     expect(holders.length).toBeGreaterThan(0);
@@ -356,7 +360,7 @@ it(
     expect(local).toMatchObject({ code: 0 });
     const said = local.output.replace(/[│\s]+/g, ' ');
     expect(said).toContain('removed the remote AutoMem plugin, and the token saved for it');
-    expect(said).toContain('settings mode does not add the local MCP server itself');
+    expect(said).toContain('add the local MCP server to ~/.claude.json');
     expect(JSON.parse(read('.e2e-claude-state.json')).remotePlugin).toBeNull();
   },
   TIMEOUT
@@ -637,7 +641,7 @@ it(
     const run = await install(['--endpoint', await startApi(), ...settings]);
     expect(run.code).toBe(1);
     expect(run.output.replace(/[│\s]+/g, ' ')).toMatch(
-      /claude mcp remove memory --scope user.*settings mode does not add the local MCP server/
+      /claude mcp remove memory --scope user.*add the local MCP server to/
     );
   },
   TIMEOUT
@@ -934,7 +938,8 @@ it(
       const { code, output } = await automem(['claude-code']);
       expect(code).toBe(0);
       expect(output.includes('Add MCP server to ~/.claude.json')).toBe(!on);
-      expect(output.includes('/plugin install')).toBe(!on);
+      // The plugin has the same hooks, so beside these they would run twice.
+      expect(output).not.toContain('/plugin install');
       expect(output).toContain(`${on ? 1 : 2}. Restart Claude Code`);
     }
   },
@@ -1204,7 +1209,7 @@ it(
     const toLocal = ['--endpoint', await startApi(), ...settings];
     const said =
       /Could not read \S+\.claude\.json, so AutoMem cannot tell .*did not add the approval/;
-    const asks = /Add MCP server|\/plugin install|does not add the local MCP server/;
+    const asks = /Add MCP server|\/plugin install|add the local MCP server/;
     const broken = '{"mcpServers": {"fake-key-of-the-user"';
     const bridged = async () => install(['--mcp-url', await startBridge(), ...settings]);
     for (const before of [() => {}, bridged]) {
@@ -1579,9 +1584,7 @@ it(
     const done = text.slice(text.indexOf('AutoMem is installed'));
     expect(done).toContain(warning);
     expect(done.indexOf(warning)).toBeLessThan(done.indexOf('Sign in from Cursor'));
-    // The way to keep that copy names the field, and removes the one from this run.
-    expect(done).toContain('Remote MCP URL');
-    expect(done).toContain('uninstall cursor');
+    expect(done).toContain('https://automem.ai/docs/platforms/cursor/');
     expect(snapshot(at('.cursor', 'plugins', 'cache'))).toEqual(before);
 
     // With the AutoMem API it is the same, but there is no bridge URL to enter.

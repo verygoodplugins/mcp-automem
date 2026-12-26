@@ -3394,13 +3394,11 @@ it('tells what an earlier .env still holds, without its values', () => {
   const envPath = path.join(dir, '.env');
   const note = (text: string) => {
     fs.writeFileSync(envPath, text);
-    return unusedEnvNote(envPath, 'https://api.example');
+    return unusedEnvNote(envPath);
   };
   try {
-    expect(unusedEnvNote(envPath, 'https://api.example')).toMatch(
-      /^No \.env was written.*\(https:\/\/api\.example\)/
-    );
-    expect(note('OTHER=1\nAUTOMEM_API_KEY=\n')).toMatch(/^No \.env was written/);
+    expect(unusedEnvNote(envPath)).toBeUndefined();
+    expect(note('OTHER=1\nAUTOMEM_API_KEY=\n')).toBeUndefined();
     const both = note('AUTOMEM_ENDPOINT=https://old.example\nAUTOMEM_API_TOKEN=fake-key\n');
     expect(both).toContain(`${envPath} still holds the AutoMem API URL and API key`);
     expect(both).not.toContain('fake-key');

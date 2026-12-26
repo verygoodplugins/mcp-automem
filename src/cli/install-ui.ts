@@ -48,7 +48,9 @@ export const WORDMARK = String.raw`
    / /| |/ / / / __/ __ \/ /|_/ / _ \/ __ \`__ \
   / ___ / /_/ / /_/ /_/ / /  / /  __/ / / / / /
  /_/  |_\__,_/\__/\____/_/  /_/\___/_/ /_/ /_/
-`.trimEnd();
+`
+  .replaceAll('\\`', '`') // A raw string keeps the escape.
+  .trimEnd();
 
 // Visible width of the widest wordmark row — the centering target so the mascot
 // and footer sit centered under the graphic instead of hugging the left edge.

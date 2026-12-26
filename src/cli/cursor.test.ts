@@ -308,7 +308,7 @@ describe('Cursor files mode through the MCP bridge', () => {
     await setup({ connection: oauth, quiet: false });
     expect(servers()).toEqual({ memory: { url: oauth.mcpUrl } });
     const output = printed.mock.calls.join('\n');
-    expect(output).toContain('sign in to memory');
+    expect(output).toContain('Tools & MCPs → memory');
     expect(output).not.toContain('fake-');
   });
 

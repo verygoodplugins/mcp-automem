@@ -1047,11 +1047,7 @@ describe('hermes command with the bridge flags', () => {
   });
 
   it('registers the bridge with OAuth, and goes back to the local server that is named', async () => {
-    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
     await run('--mcp-url', bridge.mcpUrl);
-    // Also with --quiet: what an older bridge lacks.
-    expect(said.mock.calls).toEqual([[expect.stringContaining('AutoMem 0.17')]]);
-    said.mockRestore();
     expect(parseYaml(config()).mcp_servers.automem).toMatchObject({
       url: bridge.mcpUrl,
       auth: 'oauth',

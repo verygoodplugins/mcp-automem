@@ -5,6 +5,7 @@ import path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
 import {
   AGENT_CLIENTS,
+  CLIENT_GUIDES,
   CLIENT_LABELS,
   DEFAULT_AGENT_CLIENTS,
   type AgentClient,
@@ -63,8 +64,7 @@ import { isLoopbackBridge, normalizeMcpUrl } from './connection.js';
 import type { PluginCommandRunner, RemoteConnection } from './connection.js';
 import {
   asksForRemote,
-  bridgeGapNote,
-  claudeConnectorLink,
+  BRIDGE_GAP_NOTE,
   expandConnectionArgs,
   readConnectionOptions,
   resolveBridgeToken,
@@ -78,7 +78,7 @@ import {
   describeConnection,
   doubledConnectorNote,
   remoteClaudePluginSteps,
-  signInSteps,
+  signInStepFor,
   signInTokenNote,
 } from './remote-install.js';
 import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
@@ -176,12 +176,8 @@ import { playInstallerSplash, shouldUseInstallerAnimation } from './install-ui.j
 import { makeTheme } from './ui/theme.js';
 import { keyValueRows, type TableRow } from './ui/table.js';
 import { sectionTitle } from './ui/messages.js';
-import {
-  renderBrandHeader,
-  renderNotes,
-  renderSuccessCard,
-  renderWorkingMascot,
-} from './ui/brand.js';
+import { renderBrandHeader } from './ui/brand.js';
+import { FIRST_RECALL_STEP, renderFinish, type FinishStep } from './ui/finish.js';
 import { startSpinner } from './ui/tasks.js';
 import {
   DOCKER_DOWNLOAD_URL,
@@ -191,7 +187,6 @@ import {
   runDockerInstall,
   type DockerInstallRunner,
 } from './docker-install.js';
-import { renderConnectionMap } from './connection-map.js';
 import { startChecklist, type ChecklistStep } from './ui/checklist.js';
 import { revealHeroLine, revealLines } from './ui/animate.js';
 import {
@@ -1925,7 +1920,7 @@ export function buildInstallPlan(params: {
     notes: [
       ...(connections?.notes ?? []),
       ...(claudeCopy ? [claudeCopy.hint] : []),
-      ...(marketplaceCopy ? [marketplaceCopy.remove] : []),
+      ...(marketplaceCopy ? [marketplaceCopy] : []),
     ],
     actions,
   };
@@ -2639,18 +2634,16 @@ export function writeProjectEnv(params: {
   return { removedKeys, previousEndpoint };
 }
 
-/** For a run in which every tool uses the MCP bridge, so that none needs the AutoMem API. */
-export function unusedEnvNote(envPath: string, endpoint?: string): string {
+/** For a run in which no tool needs the AutoMem API: what an earlier setup left in .env. */
+export function unusedEnvNote(envPath: string): string | undefined {
   const has = (names: readonly string[]) => names.some((name) => readEnvFileValue(envPath, name));
   const parts = [
     ...(has(AUTOMEM_ENDPOINT_NAMES) ? ['API URL'] : []),
     ...(has(AUTOMEM_API_KEY_NAMES) ? ['API key'] : []),
   ];
-  const commands = 'The AutoMem commands recall and queue';
   return parts.length > 0
-    ? `${tildify(envPath)} still holds the AutoMem ${parts.join(' and ')} of an earlier setup, and this run did not change it. ` +
-        `The tools of this run do not need it. ${commands} use it when you run them in that folder. If nothing else there uses AutoMem, delete the AUTOMEM_ lines, or the file if it holds nothing else.`
-    : `No .env was written, because every tool uses the MCP bridge. ${commands} still need AUTOMEM_API_URL${endpoint ? ` (${endpoint})` : ''} and AUTOMEM_API_KEY.`;
+    ? `${tildify(envPath)} still holds the AutoMem ${parts.join(' and ')} of an earlier setup. The tools of this run do not need it.`
+    : undefined;
 }
 
 function randomToken(): string {
@@ -3306,7 +3299,7 @@ export function renderInstallPlan(
   // At-a-glance summary chip.
   // Unique clients: one tool can carry several stages (an install plus a guide).
   const agentCount = new Set(plan.actions.map((action) => action.client).filter(Boolean)).size;
-  const chip = `${plan.actions.length} stages · ${targetLabel(plan.target)} · ${
+  const chip = `${plan.actions.length} stage${plan.actions.length === 1 ? '' : 's'} · ${targetLabel(plan.target)} · ${
     agentCount ? `${agentCount} AI tool${agentCount === 1 ? '' : 's'}` : 'no AI tools'
   }${plan.dryRun ? ' · dry run' : ''}`;
   out.push(`  ${theme.style.dim(chip)}`, '');
@@ -4230,10 +4223,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       }
     }
 
-    // Apply phase: a working mascot, then a static line for streaming docker,
-    // then a live checklist that ticks each remaining step ✓ as it completes.
+    // Apply phase: a static line for streaming docker, then a live checklist that ticks
+    // each remaining step ✓ as it completes.
     const theme = makeTheme(process.stdout);
-    process.stdout.write(renderWorkingMascot(process.stdout));
     process.stdout.write(`\n${sectionTitle('Applying', theme)}\n`);
 
     newBackups = watchBackups(keyFiles(resolved, environment));
@@ -4537,6 +4529,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // Plain lines for the closing summary. Unlike agentFailures they are not
     // manual steps: they never change the card title or the exit code.
     const installNotes: string[] = [...connections.notes];
+    /** What the user has to do for a setup that did not fail. */
+    const openSteps: string[] = [];
     let claudeRefusal: InstallError | undefined;
     try {
       if (needsRest && endpoint) {
@@ -4919,8 +4913,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             const [noteNow, noteLast] =
               stepsToDo.length > 0 ? [undefined, serverNote] : [serverNote, undefined];
             installNotes.push(
-              ...[...notes, keyCopies, strangerNote, noteNow].filter((note) => note !== undefined)
+              ...[...notes, keyCopies, strangerNote].filter((note) => note !== undefined)
             );
+            if (noteNow) openSteps.push(noteNow);
             const hints = [
               ...stepsToDo,
               ...others.map((other) => `Claude Code: ${other}`),
@@ -4967,23 +4962,13 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }
 
     const bridge = [...remote.values()][0];
-    // The card holds only what to do now. The rest goes below it, without a border.
-    const byHand: string[] = [];
-    const goodToKnow: string[] = [];
-    const nextSteps: string[] = [
-      ...(endpoint ? [`endpoint  ${theme.link(endpoint)}`] : []),
-      ...(bridge ? [`MCP bridge  ${theme.link(bridge.mcpUrl)}`] : []),
-    ];
-    // The finish line earns its box only if it says what to do NOW: restart the
-    // tools that were just wired, and a concrete way to see memory working.
     // Only surface the manual /plugin commands when the auto-install didn't run or
     // didn't succeed — i.e. the `claude` binary was absent, or the install failed.
     const pluginAutoInstallFailed = agentFailures.some(
       (failure) => failure.client === 'claude-code' && failure.showPluginCommands !== false
     );
     // Plugin mode without the `claude` binary installs nothing yet — the /plugin
-    // commands below ARE the install. Restarting Claude Code before running them
-    // would do nothing, so keep it out of the restart line.
+    // commands below ARE the install.
     const claudePluginIsManual =
       !resolved.noAgentInstall &&
       resolved.clients.includes('claude-code') &&
@@ -4991,23 +4976,71 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       !claudeRefusal &&
       (!environment.prerequisites.claude || pluginAutoInstallFailed);
     const blockingFailureClients = clientsWithBlockingFailures(agentFailures);
-    const installedClients = resolved.noAgentInstall
-      ? []
-      : resolved.clients.filter(
-          (client) =>
-            !blockingFailureClients.has(client) &&
-            !(client === 'claude-code' && claudePluginIsManual)
-        );
-    const clientsToRestart = installedClients.filter(
-      (client) => client !== 'cursor' && client !== 'codex'
+    const chosenClients = resolved.noAgentInstall ? [] : resolved.clients;
+    const installedClients = chosenClients.filter(
+      (client) =>
+        !blockingFailureClients.has(client) && !(client === 'claude-code' && claudePluginIsManual)
     );
-    if (clientsToRestart.length > 0) {
-      nextSteps.push(
-        `Restart ${clientsToRestart.map((client) => clientLabel(client)).join(' / ')} to pick up the connection.`
+
+    let tokenNote = '';
+    if (bridge?.auth === 'oauth') {
+      // Only a match makes the two one server: the user can name any bridge.
+      const sameServer =
+        bridge.mcpUrl === provisionedBridge ||
+        bridge.mcpUrl === (await findBridgeHint({ endpoint, dryRun: false }));
+      const { localDocker } = resolved;
+      const localDir = localDocker?.mode === 'reuse' ? localDocker.localDir : plan.localDir;
+      const envFile =
+        resolved.target === 'local' && isLoopbackBridge(bridge.mcpUrl) && localDir
+          ? tildify(path.join(localDir, '.env'))
+          : undefined;
+      const ownBridge = localDocker?.mode === 'new' && (sameServer || bridgeWasDown);
+      tokenNote = signInTokenNote(
+        sameServer && deployedOn === 'railway'
+          ? { kind: 'railway' }
+          : envFile
+            ? { kind: 'local', envFile, ownBridge }
+            : undefined
       );
     }
-    if (installedClients.includes('codex')) {
-      nextSteps.push('Codex: a new session will load AutoMem.');
+
+    // What the user still has to do, in that order. Nothing else belongs here: the guide
+    // of the tool has the background.
+    const finishSteps: FinishStep[] = [];
+    if (claudePluginIsManual) {
+      const connection = remote.get('claude-code');
+      const goFirst = claudeBridgeRemovalCommands(environment.homeDir);
+      finishSteps.push({
+        text: 'Claude Code plugin: run these inside Claude Code',
+        details: [
+          ...(goFirst.length > 0 ? [bridgeGoesFirst(environment.homeDir)] : []),
+          ...goFirst,
+          ...(connection ? remoteClaudePluginSteps(connection) : CLAUDE_CODE_PLUGIN_COMMANDS),
+          ...(apiKey && !connection ? [CLAUDE_CODE_PLUGIN_API_KEY_HINT] : []),
+          ...(connection?.auth === 'oauth' ? [tokenNote] : []),
+        ],
+      });
+    }
+    for (const failure of agentFailures) {
+      finishSteps.push({
+        text: failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint }),
+      });
+    }
+    finishSteps.push(...openSteps.map((text) => ({ text })));
+    if (cursorPluginKept && !doubling.blocked) {
+      finishSteps.push({
+        text: `Cursor: the AutoMem plugin is still installed (loads twice). Disable it in Cursor → Customize, or delete ${tildify(cursorLocalPlugin!.path)}.`,
+      });
+    }
+    if (cursorProjectRegistrations.length > 0) {
+      finishSteps.push({
+        text: `Cursor: remove the AutoMem server from ${cursorProjectRegistrations.map((p) => tildify(p)).join(', ')} by hand (loads twice).`,
+      });
+    }
+    if (cursorDoubleRegistration && !doubling.blocked) {
+      finishSteps.push({
+        text: `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`,
+      });
     }
     // Before the sign-in, which Cursor does not even offer while it runs the other copy.
     const marketplaceCopy = installedClients.includes('cursor')
@@ -5017,155 +5050,60 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
           connection: remote.get('cursor'),
         })
       : undefined;
-    if (marketplaceCopy) {
-      nextSteps.push(marketplaceCopy.remove);
-      goodToKnow.push(...marketplaceCopy.keep);
-    }
-    const awaitingSignIn = resolved.clients.filter(
-      (client) => remote.get(client)?.auth === 'oauth' && installedClients.includes(client)
+    if (marketplaceCopy) finishSteps.push({ text: marketplaceCopy });
+    // The others load AutoMem in their next session, which the last step asks for.
+    const restarts = [
+      ...(installedClients.includes('openclaw') ? ['the OpenClaw gateway'] : []),
+      ...(installedClients.includes('hermes') ? ['Hermes'] : []),
+    ];
+    if (restarts.length > 0) finishSteps.push({ text: `Restart ${restarts.join(' and ')}.` });
+    const awaitingSignIn = installedClients.filter(
+      (client) => remote.get(client)?.auth === 'oauth'
     );
-    nextSteps.push(...signInSteps(awaitingSignIn, remote, resolved));
-    // Only a match makes the two one server: the user can name any bridge.
-    const sameServer = Boolean(
-      bridge &&
-      (bridge.mcpUrl === provisionedBridge ||
-        bridge.mcpUrl === (await findBridgeHint({ endpoint, dryRun: false })))
-    );
-    if (bridge?.auth === 'oauth') {
-      const { localDocker } = resolved;
-      const localDir = localDocker?.mode === 'reuse' ? localDocker.localDir : plan.localDir;
-      const envFile =
-        resolved.target === 'local' && isLoopbackBridge(bridge.mcpUrl) && localDir
-          ? tildify(path.join(localDir, '.env'))
-          : undefined;
-      const ownBridge = localDocker?.mode === 'new' && (sameServer || bridgeWasDown);
-      nextSteps.push(
-        signInTokenNote(
-          sameServer && deployedOn === 'railway'
-            ? { kind: 'railway' }
-            : envFile
-              ? { kind: 'local', envFile, ownBridge }
-              : undefined
-        )
-      );
-    }
-    if (installedClients.length > 0) nextSteps.push('Try it: ask "what do you remember about me?"');
-    if (claudePluginIsManual) {
-      byHand.push('Claude Code plugin — run these inside Claude Code:');
-      const connection = remote.get('claude-code');
-      const goFirst = claudeBridgeRemovalCommands(environment.homeDir);
-      if (goFirst.length > 0) byHand.push(`  ${bridgeGoesFirst(environment.homeDir)}`);
-      const commands = connection
-        ? remoteClaudePluginSteps(connection)
-        : CLAUDE_CODE_PLUGIN_COMMANDS;
-      for (const cmd of [...goFirst, ...commands]) {
-        byHand.push(`  ${cmd}`);
-      }
-      if (apiKey && !connection) byHand.push(`  ${CLAUDE_CODE_PLUGIN_API_KEY_HINT}`);
-    }
-    if (cursorPluginKept && !doubling.blocked) {
-      byHand.push(
-        `Cursor: the AutoMem plugin is still installed (loads twice). Disable it in Cursor → Customize, or delete ${tildify(cursorLocalPlugin!.path)}.`
-      );
-    }
-    if (cursorProjectRegistrations.length > 0) {
-      byHand.push(
-        `Cursor: remove the AutoMem server from ${cursorProjectRegistrations.map((p) => tildify(p)).join(', ')} by hand (loads twice).`
-      );
-    }
-    if (cursorDoubleRegistration && !doubling.blocked) {
-      byHand.push(
-        `Cursor: a file-based AutoMem install is still registered (loads twice). Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`
-      );
-    }
-    if (installedClients.includes('grok') && !remote.has('grok')) {
-      goodToKnow.push(`Grok Bot (optional): ${GROK_BOT_PLUGIN_STEP}`);
-    }
-    if (bridge && (bridge.auth === 'oauth' || bridgeHasGap)) {
-      installNotes.push(bridgeGapNote(bridge.auth));
-    }
-    if (!needsRest) {
-      installNotes.push(unusedEnvNote(path.join(environment.cwd, '.env'), endpoint));
-    }
-    const backups = newBackups();
-    if (backups) installNotes.push(backups);
-    goodToKnow.push(...installNotes);
-    const followUps: string[] = [];
-    if (agentFailures.length > 0) {
-      // Count tools, not entries: one tool can carry two follow-ups.
-      const failedToolCount = new Set(agentFailures.map((failure) => failure.client)).size;
-      const subject =
-        failedToolCount === 1
-          ? '1 AI tool needs a manual step:'
-          : `${failedToolCount} AI tools need a manual step:`;
-      followUps.push(subject);
-      for (const failure of agentFailures) {
-        followUps.push(
-          `${failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint })}`
-        );
-      }
-    }
-    const connectorLink = bridge && claudeConnectorLink(bridge.mcpUrl);
-    goodToKnow.push(
-      connectorLink
-        ? `Claude on the web and your phone: add AutoMem as a connector  ${theme.link(connectorLink)}`
-        : resolved.target === 'local'
-          ? 'Moving to the cloud later? Your tools keep working — see INSTALLATION.md → Moving to another host.'
-          : 'Claude on your phone: see INSTALLATION.md → Remote MCP via HTTP (Sidecar).'
-    );
-    goodToKnow.push(
-      'Backups: every changed file keeps a <file>.bak copy.',
-      `Docs: ${theme.link('https://automem.ai')}`
-    );
-    // The card is a box, so rows snap in whole (never half-drawn) but slowly —
-    // a deliberate beat per row so the finish lands instead of flashing past.
+    const signIn = signInStepFor(awaitingSignIn, remote, resolved, tokenNote);
+    if (signIn) finishSteps.push(signIn);
+    const onlyClient = chosenClients.length === 1 ? clientLabel(chosenClients[0]) : undefined;
     // Deliberate --no-agent-install runs keep the plain title; the callout is
     // for a wizard user who ended up with nothing connected.
     const zeroAgents = !resolved.noAgentInstall && resolved.clients.length === 0;
+    let finishTitle = 'AutoMem is installed';
+    if (agentFailures.length > 0) finishTitle += ' — with follow-ups:';
+    else if (zeroAgents) finishTitle += ' — but not connected to any AI tool';
+    else if (finishSteps.length > 0) {
+      finishTitle += `. To finish${onlyClient ? ` in ${onlyClient}` : ''}:`;
+    } else if (installedClients.length > 0) {
+      finishTitle += `. Try it${onlyClient ? ` in ${onlyClient}` : ''}:`;
+    }
     if (zeroAgents) {
-      byHand.unshift(
-        `Connect one, here Claude Code: ${AUTOMEM_NPX_COMMAND} install --clients claude-code`
-      );
+      finishSteps.push({
+        text: `Connect one, here Claude Code: ${AUTOMEM_NPX_COMMAND} install --clients claude-code`,
+      });
     }
-    const cardTitle =
-      agentFailures.length > 0
-        ? 'AutoMem is installed — with follow-ups'
-        : zeroAgents
-          ? 'AutoMem is installed — but not connected to any AI tool'
-          : 'AutoMem is installed';
-    await revealLines(renderSuccessCard(cardTitle, nextSteps), {
-      typed: true,
-      wordDelayMs: 42,
-      lineBeatMs: 75,
-      structuralBeatMs: 120,
-    });
-    const [followUpTitle = '', ...followUpSteps] = followUps;
-    for (const notes of [
-      renderNotes(followUpTitle, followUpSteps),
-      renderNotes('Still to do by hand', byHand),
-    ]) {
-      if (notes) process.stdout.write(`${notes}\n`);
+    if (installedClients.length > 0 || claudePluginIsManual) {
+      finishSteps.push(FIRST_RECALL_STEP);
     }
+
+    // Only what this run found.
+    if (bridgeHasGap) installNotes.push(BRIDGE_GAP_NOTE);
+    const oldEnv = needsRest ? undefined : unusedEnvNote(path.join(environment.cwd, '.env'));
+    if (oldEnv) installNotes.push(oldEnv);
+    const backups = newBackups();
+    if (backups) installNotes.push(backups);
+    await revealLines(
+      renderFinish({
+        title: finishTitle,
+        steps: finishSteps,
+        notes: installNotes,
+        guides: chosenClients.map((client) => ({
+          label: clientLabel(client),
+          url: CLIENT_GUIDES[client],
+        })),
+      }),
+      { typed: true, wordDelayMs: 42, lineBeatMs: 75, structuralBeatMs: 120 }
+    );
     // A partial install (some agents needed a manual step) still completes the
     // rest, but exits non-zero so scripts/CI notice the follow-ups.
     if (agentFailures.length > 0) process.exitCode = 1;
-
-    // The picture closes the questions, ahead of the welcome chat, which may take
-    // over the terminal.
-    process.stdout.write(
-      `\n${renderConnectionMap({
-        clients: installedClients.filter((client) => !remote.has(client)),
-        endpoint,
-        local: resolved.target === 'local',
-        bridge: bridge && {
-          clients: installedClients.filter((client) => remote.has(client)),
-          url: bridge.mcpUrl,
-          sameServer,
-        },
-        theme,
-      })}\n`
-    );
-    process.stdout.write(`\n${renderNotes('Good to know', goodToKnow)}`);
 
     // The tour is an ordinary user message, offered once after a successful
     // setup. Headless, --yes, dry-run and explicitly skipped installs never

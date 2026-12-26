@@ -193,63 +193,6 @@ export function padEndVisible(value: string, target: number): string {
   return `${value}${' '.repeat(target - length)}`;
 }
 
-/** Cut one long word to rows of `width`. A link stays a link in each row. */
-function cutWord(word: string, width: number): string[] {
-  // eslint-disable-next-line no-control-regex -- intentional: the escape codes of the word
-  const parts = word.match(/\x1B][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B\[[0-?]*[ -/]*[@-~]|[^]/g) ?? [];
-  const closeLink = '\x1b]8;;\x1b\\';
-  const rows: string[] = [];
-  let row = '';
-  let length = 0;
-  let link = '';
-  for (const part of parts) {
-    if (part.startsWith('\x1b]8;')) link = visibleLink(part) ? part : '';
-    if (part.length > 1) {
-      row += part;
-      continue;
-    }
-    if (length === width) {
-      rows.push(link ? row + closeLink : row);
-      row = link;
-      length = 0;
-    }
-    row += part;
-    length += 1;
-  }
-  return [...rows, row];
-}
-
-/** Whether this code opens a link. One without an address closes it. */
-// eslint-disable-next-line no-control-regex -- intentional: OSC 8 ends with BEL or ST
-const visibleLink = (code: string): boolean => /^\x1b]8;[^;]*;[^\x07\x1b]/.test(code);
-
-/**
- * Break a line between words, so that no row is wider than `width`. Later rows get the
- * indent of the first. A longer word is cut, or stays whole with `keepWords`.
- */
-export function wrapVisible(
-  line: string,
-  width: number,
-  options: { keepWords?: boolean } = {}
-): string[] {
-  if (visibleLength(line) <= width) return [line];
-  const indent = /^ */.exec(line)![0].slice(0, Math.max(0, width - 1));
-  const room = width - indent.length;
-  const rows: string[] = [];
-  let row = '';
-  for (const word of line.trimStart().split(' ')) {
-    if (row && visibleLength(row) + 1 + visibleLength(word) <= room) {
-      row += ` ${word}`;
-      continue;
-    }
-    if (row) rows.push(row);
-    const cut = options.keepWords ? [word] : cutWord(word, room);
-    rows.push(...cut.slice(0, -1));
-    row = cut.at(-1)!;
-  }
-  return [...rows, row].map((it) => indent + it);
-}
-
 export function repeatVisible(char: string, count: number): string {
   return Array.from({ length: Math.max(0, count) }, () => char).join('');
 }

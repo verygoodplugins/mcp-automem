@@ -12,6 +12,8 @@ import {
   usesOwnHeadersFile,
 } from './claude-remote.js';
 import { refuseConnectionFlags } from './connection-input.js';
+import { CLIENT_GUIDES } from './clients.js';
+import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import { withBackupNote } from './host-toolkit.js';
 import { InstallError } from './install-error.js';
 import { findKeptRemote, keptRemotePlugin, type KeptRemote } from './kept-remote.js';
@@ -984,8 +986,6 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
       options.quiet
     );
   }
-  log('', options.quiet);
-  log('Next steps:', options.quiet);
   // A local server, or the local plugin, would be a second one beside a remote server, or
   // beside that plugin. A file that cannot be read may have one.
   const hasServer =
@@ -993,18 +993,18 @@ export async function applyClaudeCodeSetup(cliOptions: ClaudeCodeSetupOptions): 
     kept !== undefined ||
     unchecked ||
     claudePluginEnabled(claudeFolder(homeDir), CLAUDE_CODE_PLUGIN_REF);
-  if (!hasServer) {
-    log('1. Add MCP server to ~/.claude.json (see INSTALLATION.md)', options.quiet);
-  }
-  log(`${hasServer ? 1 : 2}. Restart Claude Code`, options.quiet);
-  if (hasServer) return;
-  log('', options.quiet);
   log(
-    'Tip: the AutoMem plugin is the recommended install for Claude Code — it bundles the MCP server and these hooks, prompts for your endpoint, and auto-updates:',
+    renderFinish({
+      title: 'Claude Code hooks are set up. To finish:',
+      steps: [
+        ...(hasServer ? [] : [{ text: 'Add MCP server to ~/.claude.json, as the guide shows.' }]),
+        { text: 'Restart Claude Code.' },
+        FIRST_RECALL_STEP,
+      ],
+      guides: [{ label: 'Claude Code', url: CLIENT_GUIDES['claude-code'] }],
+    }),
     options.quiet
   );
-  log('  /plugin marketplace add verygoodplugins/mcp-automem', options.quiet);
-  log('  /plugin install automem@verygoodplugins-mcp-automem', options.quiet);
 }
 
 export async function runClaudeCodeSetup(args: string[] = []): Promise<void> {

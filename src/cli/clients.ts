@@ -30,6 +30,19 @@ export const CLIENT_LABELS: Record<AgentClient, string> = {
   grok: 'Grok Build',
 };
 
+const guide = (page: string) => `https://automem.ai/docs/platforms/${page}/`;
+
+/** The page that takes a user of this host through the setup. */
+export const CLIENT_GUIDES: Record<AgentClient | 'copilot', string> = {
+  codex: guide('codex'),
+  'claude-code': guide('claude-code'),
+  cursor: guide('cursor'),
+  openclaw: guide('openclaw'),
+  hermes: guide('hermes'),
+  grok: guide('grok'),
+  copilot: guide('github-copilot'),
+};
+
 /** Pre-selected when the installer runs without an explicit --clients list. */
 export const DEFAULT_AGENT_CLIENTS = [
   'codex',

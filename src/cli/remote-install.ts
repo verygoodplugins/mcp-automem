@@ -22,6 +22,7 @@ import { applyCursorSetup } from './cursor.js';
 import { installCursorPlugin, removeCursorLocalPlugin } from './cursor-plugin.js';
 import { applyGrokSetup } from './grok.js';
 import { applyHermesSetup, type HermesInstallMode } from './hermes.js';
+import type { FinishStep } from './ui/finish.js';
 import { removeCursorFileInstall } from './uninstall.js';
 
 // The guided installer's work for a tool that connects to the MCP bridge.
@@ -150,15 +151,25 @@ export function describeConnection(connection: RemoteConnection | undefined): st
   }`;
 }
 
-/** One line per tool that the user still has to sign in to the bridge. */
-export function signInSteps(
+/** What the user still has to do to sign in to the bridge, for all tools in one step. */
+export function signInStepFor(
   clients: readonly AgentClient[],
   remote: ReadonlyMap<AgentClient, RemoteConnection>,
-  modes: { claudeCodeMode: string; cursorMode: string }
-): string[] {
-  return clients
-    .filter((client) => remote.get(client)?.auth === 'oauth')
-    .map((client) => `Sign in from ${CLIENT_LABELS[client]}: ${signInStep(client, modes)}`);
+  modes: { claudeCodeMode: string; cursorMode: string },
+  tokenNote: string
+): FinishStep | undefined {
+  const waiting = clients.filter((client) => remote.get(client)?.auth === 'oauth');
+  if (waiting.length === 0) return undefined;
+  if (waiting.length === 1) {
+    const [client] = waiting;
+    const text = `Sign in from ${CLIENT_LABELS[client]}: ${signInStep(client, modes)}`;
+    return { text, details: [tokenNote] };
+  }
+  const width = Math.max(...waiting.map((client) => CLIENT_LABELS[client].length));
+  const rows = waiting.map(
+    (client) => `  ${CLIENT_LABELS[client].padEnd(width)}  ${signInStep(client, modes)}`
+  );
+  return { text: 'Sign in from each tool:', details: [...rows, tokenNote] };
 }
 
 /**
@@ -169,7 +180,7 @@ export function signInSteps(
 export function signInTokenNote(
   server?: { kind: 'railway' } | { kind: 'local'; envFile: string; ownBridge: boolean }
 ): string {
-  let where = 'It is the one that you were given for the server of this bridge.';
+  let where = 'It is the AUTOMEM_API_TOKEN of the server behind this bridge.';
   if (server?.kind === 'railway') {
     where = 'In Railway, open the automem service, then Variables, and copy AUTOMEM_API_TOKEN.';
   } else if (server) {

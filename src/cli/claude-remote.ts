@@ -928,7 +928,7 @@ export function localServerNote(homeDir: string): string | undefined {
   } catch {
     return undefined; // There may be one.
   }
-  return `Claude Code: settings mode does not add the local MCP server itself. Add it to ${claudeUserConfigPath(homeDir)}, as shown in INSTALLATION.md under Claude Code, Option B.`;
+  return `Claude Code: add the local MCP server to ${claudeUserConfigPath(homeDir).replace(homeDir + path.sep, '~/')}, as its guide shows.`;
 }
 
 /**

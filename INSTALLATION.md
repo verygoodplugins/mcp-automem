@@ -38,8 +38,8 @@ a fresh Docker install leaves its socket usable only by root until your user joi
 (`sudo usermod -aG docker "$USER"`); sign out and back in, then re-run it.
 
 It then looks for AI tools on your machine and asks one question per tool it finds
-("I see you're using Cursor. Want me to install the Cursor plugin?"). It ends with a
-picture of how everything connects, and offers the welcome conversation, where your assistant interviews you
+("I see you're using Cursor. Want me to install the Cursor plugin?"). It ends with the
+steps that are left to do in each tool, and offers the welcome conversation, where your assistant interviews you
 briefly and starts building your memory graph.
 
 Two other places are available as options: **In the cloud** (for always-on access) and
@@ -354,7 +354,7 @@ npx @verygoodplugins/mcp-automem@latest install --yes --target existing \
 - The `codex`, `grok` and `cursor` commands refuse these flags, so use `install` for them. `hermes` and `copilot` take the same three flags. `copilot` is not in the `--clients` list.
 - To go back to a local connection, run `install` again with `--transport stdio`, `--target existing`, `--endpoint` and `AUTOMEM_API_KEY`.
 
-A bridge on AutoMem 0.17 can do less than the local MCP server. It cannot replace a memory in one step, store in batches, delete by tag, add typed properties to links, or change validity dates on update. The installer says so when that applies. Upgrading the bridge adds these.
+A bridge on AutoMem 0.17 can do less than the local MCP server. It cannot replace a memory in one step, store in batches, delete by tag, add typed properties to links, or change validity dates on update. With `--auth header` the installer says so when that applies. Upgrading the bridge adds these.
 
 **Check it with a recall.** After you connect or sign in, start a new session and ask "What do you remember about me?". The host must call `recall_memory` without an authentication error. An empty answer is fine on a new server. A health check is not enough, because it does not test the token.
 
@@ -1113,6 +1113,8 @@ Re-running the command also deletes the orphaned files from the retired session-
 > **Nudge note:** Copilot's `agentStop` output contract is `{decision, reason}` -- a `block` decision re-prompts the agent using `reason`. Unlike Claude Code's `Stop` hook it cannot inject hidden, non-prompting context, so the storage nudge is opt-in (`--profile full`) only; the default `lean` install keeps session end silent. The nudge fires at most once per session and only after a substantive session (>= 5 `user.message` turns in the transcript).
 
 > **Windows note:** All hook templates invoke PowerShell with `-NoProfile` to prevent profile output from corrupting hook JSON payloads. This matches how bash hooks work (non-interactive `bash script.sh` skips `~/.bashrc`). If your hook scripts need something from your profile (custom PATH entries, modules), move that setup into the hook script itself or into environment variables.
+
+> **After the install:** Copilot asks you to approve the AutoMem tools on first use in each project, and saves that in `permissions-config.json` in the Copilot config directory. If VS Code shows every memory tool twice, remove the AutoMem entry from `.vscode/mcp.json` or from your VS Code settings.
 
 ### 3. Verify Installation
 
