@@ -9,6 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/npm/l/@verygoodplugins/mcp-automem" alt="License" /></a>
   <a href="https://automem.ai/discord"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://x.com/automem_ai"><img src="https://img.shields.io/badge/X-@automem__ai-000000?logo=x&logoColor=white" alt="X (Twitter)" /></a>
+  <a href="https://ouroboros-sentinel.dev/trust/verygoodplugins/mcp-automem"><img src="https://api.ouroboros-sentinel.dev/badge/verygoodplugins/mcp-automem.svg" alt="Ouroboros Sentinel Verified" /></a>
 </p>
 
 **One command. Infinite memory. Perfect recall across all your AI tools.**
