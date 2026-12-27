@@ -16,15 +16,16 @@ jobs:
     name: Check Links
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check links in documentation
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           # Release-asset "latest download" URLs (e.g. the .mcpb button in README)
           # 404 transiently on a release: this link check runs concurrently with the
           # release workflow, which uploads the asset ~1 min after creating the
           # release. Exclude them — the build-extension job validates the asset.
+          # img.shields.io only serves the README badges, and it often times out for CI.
           args: >-
             --verbose
             --no-progress
@@ -34,6 +35,7 @@ jobs:
             --exclude 'x.com/i/communities'
             --exclude 'github.com/.*/compare/.*\.\.\..*'
             --exclude 'github.com/.*/releases/latest/download/.*'
+            --exclude '^https://img\.shields\.io/'
             README.md
             INSTALLATION.md
             CHANGELOG.md
@@ -42,9 +44,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -108,7 +110,7 @@ jobs:
       # never contaminates lint/build/test scope (`eslint .` / `vitest run` would
       # otherwise traverse automem-website/ and fail on its source).
       - name: Check out automem-website (for the curl|sh install bootstrap)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: verygoodplugins/automem-website
           path: automem-website
@@ -158,18 +160,18 @@ jobs:
       ENRICHMENT_ENABLE_SUMMARIES: 'false'
       PORT: '18011'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: npm
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
       - name: Install client dependencies
         run: npm ci
       - name: Check out the service fixture
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: verygoodplugins/automem
           # Pin the service contract; update deliberately when integration requirements change.
@@ -206,9 +208,9 @@ jobs:
     name: Hook commands (windows-latest)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: 'npm'

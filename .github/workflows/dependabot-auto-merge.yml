@@ -55,14 +55,14 @@ jobs:
       # runs. The same swap is what a merge queue would need: GITHUB_TOKEN cannot add a
       # pull request to one either.
       #
-      # Pinned to an exact version rather than the `v3` major, so a new release cannot
+      # Pinned to a commit, like every action here, so a new release or a moved tag cannot
       # change what runs here without a commit. `client-id` is used because `app-id` is
       # deprecated in v3 and warns on every run. The `permission-*` inputs narrow the
       # minted token to what this job actually does, independently of whatever
       # permissions the App itself is granted.
       - name: Mint a GitHub App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3.2.0
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ secrets.AUTOMERGE_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
@@ -95,17 +95,22 @@ jobs:
       - name: Fetch Dependabot metadata
         id: metadata
         if: steps.provenance.outputs.dependabot-only == 'true'
-        uses: dependabot/fetch-metadata@v2
+        uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2.5.0
         with:
           github-token: ${{ steps.app-token.outputs.token }}
 
+      # npm only. Updates to the actions themselves are read by a person, because the
+      # workflows they run in can publish to npm. The token minted above cannot merge a
+      # change to `.github/workflows/` anyway.
+      #
       # Patch and minor only. Majors — the dev-vitest-majors, dev-toolchain-majors and
       # dev-other-majors groups in dependabot.yml — stay manual: they are the
       # ones that break builds. For a grouped PR, update-type is the highest
       # bump in the group, so a group containing a major is not auto-merged.
-      - name: Arm auto-merge for patch and minor bumps
+      - name: Arm auto-merge for npm patch and minor bumps
         if: >-
           steps.provenance.outputs.dependabot-only == 'true' &&
+          steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor')
         # `--match-head-commit` pins the arm to the SHA this run actually validated, so
@@ -117,10 +122,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
 
-      # The inverse case: a human commit landed on the branch, or a rebase turned the
-      # bump into a major. Either way any previously armed auto-merge has to come
-      # back off, or it would merge content this workflow never approved.
-      - name: Cancel auto-merge on a non-Dependabot commit or a major bump
+      # The inverse case: a human commit landed on the branch, a rebase turned the bump
+      # into a major, or it is not an npm bump. Either way any previously armed auto-merge
+      # has to come back off, or it would merge content this workflow never approved.
+      - name: Cancel auto-merge on anything the step above does not allow
         # `!cancelled()` is required: a custom `if:` otherwise carries an implicit
         # `success() &&`, so a failure in the provenance or metadata step would skip
         # this step and leave an armed auto-merge in place — failing open, which is
@@ -128,6 +133,7 @@ jobs:
         if: >-
           !cancelled() &&
           !(steps.provenance.outputs.dependabot-only == 'true' &&
+          steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'))
         run: |

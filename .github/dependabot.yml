@@ -61,3 +61,25 @@ updates:
     commit-message:
       prefix: 'chore(deps)'
     open-pull-requests-limit: 10
+
+  # The workflows pin each action to a commit, with its version in a comment. Dependabot
+  # updates both. These PRs are never auto-merged: see
+  # docs/maintainers/dependabot-auto-merge.md.
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    groups:
+      actions:
+        update-types:
+          - 'minor'
+          - 'patch'
+        patterns:
+          - '*'
+      actions-majors:
+        update-types:
+          - 'major'
+        patterns:
+          - '*'
+    commit-message:
+      prefix: 'chore(deps)'
