@@ -3305,7 +3305,7 @@ describe('claude plugin auto-install', () => {
     expect(action?.kind).toBe('install-agent');
     expect(action?.detail).toContain('claude plugin install');
     expect(action?.detail).toBe(
-      'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled and auto-update), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.'
+      'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.'
     );
     expect(action?.detail).toMatch(/pre-approve its memory tools\.$/);
     const rendered = renderInstallPlan(plan);

@@ -39,6 +39,43 @@ function chapter(heading: string): string {
 
 const choose = chapter('## Choose your connection');
 
+describe('Claude', () => {
+  it('puts OAuth before the header and prefills the connector with a plain /mcp URL', () => {
+    const connector = chapter('#### Claude (web, Desktop, iOS, Android)');
+    expect(connector.indexOf('**With OAuth')).toBeGreaterThan(-1);
+    expect(connector.indexOf('**With OAuth')).toBeLessThan(connector.indexOf('**With a header'));
+    // The line break pins that nothing, such as a token, follows /mcp in the link.
+    expect(connector).toContain(
+      'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2F<your-mcp-domain>%2Fmcp\n'
+    );
+    expect(connector).toContain('claude mcp add --web AutoMem "https://<your-mcp-domain>/mcp"');
+  });
+
+  it('says that the connector reaches Claude Code and brings the tools only', () => {
+    const text = chapter('#### The Claude connector in Claude Code');
+    expect(text).toMatch(/brings the memory tools and nothing else/);
+    expect(text).toMatch(/local `automem` plugin:\*\*[^\n]*every memory tool appears twice/);
+  });
+
+  // Claude Code leaves auto-update off for marketplaces that are not Anthropic's own.
+  it.each([
+    ...DOC_FILES,
+    'DEPRECATION.md',
+    'templates/CLAUDE_CODE_INTEGRATION.md',
+    'src/cli/install.ts',
+  ])('does not promise that the plugin updates itself in %s', (file) => {
+    expect(read(file)).not.toMatch(/\b(and|hooks,|\*\*)\s*auto-updates?\b|\bautomatic updates\b/i);
+  });
+
+  it('says how to update the plugin', () => {
+    const update = chapter('#### Update the plugin');
+    expect(update).toContain(`claude plugin update ${CLAUDE_CODE_PLUGIN_REF}`);
+    expect(update).toContain(
+      `claude plugin marketplace update ${CLAUDE_CODE_PLUGIN_REF.split('@')[1]}`
+    );
+  });
+});
+
 describe('Choose your connection', () => {
   /** The cells after the host name, in the row that links to `anchor`. */
   const row = (anchor: string): string[] =>
