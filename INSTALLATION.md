@@ -451,7 +451,7 @@ Claude Code can start this from a terminal. Sign in there with your claude.ai ac
 claude mcp add --web AutoMem "https://<your-mcp-domain>/mcp"
 ```
 
-It opens claude.ai, where you add the connector and sign in as above. The command needs a paid Claude plan and Claude Code 2.1.330 or later (2.1.332 on Team and Enterprise). On Team and Enterprise, an Owner has to add the connector for the organization first.
+It opens claude.ai, where you add the connector and sign in as above. In a Claude Code session that is already open, run `/reload-plugins`, then check that `/mcp` lists the connector. The command needs a paid Claude plan and Claude Code 2.1.330 or later (2.1.332 on Team and Enterprise). On Team and Enterprise, an Owner has to add the connector for the organization first.
 
 Claude won't let you edit a connector's sign-in settings later. To change the token or the URL, remove the connector and add it again. The dialog comes in a few forms and its labels vary. Anthropic's own steps, Team and Enterprise included, are in [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
