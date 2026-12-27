@@ -880,7 +880,9 @@ A [Claude connector](#claude-web-desktop-ios-android) loads in Claude Code too, 
 The connector brings the memory tools and nothing else. The hooks, skill and commands come from a plugin, and which one you pick decides whether the tools double up:
 
 - **`automem-remote` with the same bridge URL:** a terminal session uses the plugin's server and hides the connector. `claude -p`, the Agent SDK and VS Code use the connector instead, so one signed in as **Read only** can't store memories there. Claude's docs don't cover the desktop app's Code tab, so you may see both there.
-- **The local `automem` plugin:** to Claude Code this is a different server, so every memory tool appears twice. Switch to `automem-remote` to keep one connection. Or turn the connector off in `/mcp`, which works in a terminal session and covers the current project only.
+- **The local `automem` plugin:** to Claude Code this is a different server, so every memory tool appears twice. Switch to `automem-remote` to keep one connection, or turn the connector off.
+
+To turn the connector off in a terminal session, use `/mcp`, which covers the current project only. In the desktop app, click **Customize** or **Plugins** in the sidebar and open **Connectors**. Disconnecting it there affects Claude on the web and your phone too, because the connector belongs to your account.
 
 ### Option B: CLI installer (settings-level)
 

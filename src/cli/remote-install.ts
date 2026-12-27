@@ -202,6 +202,6 @@ export function doubledConnectorNote(
   runCommand: PluginCommandRunner
 ): string | undefined {
   return hasClaudeAiConnector(mcpUrl, runCommand)
-    ? 'Your claude.ai account has a connector for this MCP bridge too, and Claude Code can load both. If a memory tool appears twice, turn one of the two off in /mcp.'
+    ? 'Your claude.ai account has a connector for this MCP bridge too, and Claude Code can load both. If a memory tool appears twice, turn the connector off: with /mcp in a terminal session, or under Connectors in the sidebar of the desktop app.'
     : undefined;
 }
