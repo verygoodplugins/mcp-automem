@@ -1,11 +1,7 @@
+import { isIP } from 'node:net';
 import { describeInvalidApiKey } from '../endpoint-classifier.js';
 import { CLIENT_REMOTE_CAPABILITY, type AgentClient } from './clients.js';
-import {
-  isLoopbackBridge,
-  normalizeMcpUrl,
-  type ConnectionReason,
-  type RemoteAuth,
-} from './connection.js';
+import { normalizeMcpUrl, type ConnectionReason, type RemoteAuth } from './connection.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 
 // What the user gives the installer to choose a connection, and the fixed text
@@ -238,12 +234,18 @@ export function signInStep(
   }
 }
 
+/** Names that only resolve on one computer or in one network. */
+const PRIVATE_NAME = /^[^.]+$|\.(localhost|local|lan|internal|home\.arpa)$/;
+
 /**
  * Opens the "add custom connector" form of claude.ai with the name and address filled in.
- * None for a bridge on this computer, which claude.ai cannot reach.
+ * None for a bridge that claude.ai cannot reach. A bare IP address counts as one: with
+ * https it is nearly always a private network.
  */
 export function claudeConnectorLink(mcpUrl: string): string | undefined {
-  if (!mcpUrl.startsWith('https://') || isLoopbackBridge(mcpUrl)) return undefined;
+  const { protocol, hostname } = new URL(mcpUrl);
+  const host = hostname.replace(/^\[|\]$|\.$/g, '');
+  if (protocol !== 'https:' || isIP(host) || PRIVATE_NAME.test(host)) return undefined;
   const query = new URLSearchParams({
     modal: 'add-custom-connector',
     connectorName: 'AutoMem',

@@ -172,9 +172,16 @@ it('builds a Claude connector link that carries only the name and URL', () => {
   );
 });
 
-it.each(['http://localhost:8080/mcp', 'https://localhost:8443/mcp', 'https://127.0.0.1/mcp'])(
-  'has no Claude connector link for %s, which claude.ai cannot reach',
-  (mcpUrl) => {
-    expect(claudeConnectorLink(mcpUrl)).toBeUndefined();
-  }
-);
+it.each([
+  'http://localhost:8080/mcp',
+  'https://localhost:8443/mcp',
+  'https://127.0.0.2/mcp',
+  'https://192.168.1.20/mcp',
+  'https://[fd00::1]/mcp',
+  'https://nas/mcp',
+  'https://nas.local/mcp',
+  'https://nas.lan./mcp',
+  'https://bridge.railway.internal/mcp',
+])('has no Claude connector link for %s, which claude.ai cannot reach', (mcpUrl) => {
+  expect(claudeConnectorLink(mcpUrl)).toBeUndefined();
+});

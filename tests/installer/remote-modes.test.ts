@@ -234,6 +234,18 @@ it.each(['plugin', 'settings'])(
 );
 
 it(
+  'offers the connector link beside the plugin commands when there is no claude command',
+  async () => {
+    const { mcpUrl, env } = await publicBridge();
+    const run = await install(['--mcp-url', mcpUrl, '--clients', 'claude-code'], env);
+    expect(run).toMatchObject({ code: 0 });
+    expect(run.output).toContain('/plugin install automem-remote@');
+    expect(run.output.split('\n')).toContain(`  ${CONNECTOR_LINK}`);
+  },
+  TIMEOUT
+);
+
+it(
   'offers no connector link when the claude.ai account has this bridge already',
   async () => {
     withFakeClaude();
