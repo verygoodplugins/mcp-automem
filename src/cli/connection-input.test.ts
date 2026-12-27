@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   asksForRemote,
+  claudeConnectorLink,
   connectionErrorText,
   connectionReasonText,
   parseConnectionFlags,
@@ -163,4 +164,24 @@ it('names each sign-in step', () => {
   expect(signInStep('grok')).toBe('start a new session, run /mcps, select memory, press i');
   expect(signInStep('hermes')).toBe('hermes mcp login automem');
   expect(signInStep('copilot')).toBe('/mcp auth automem');
+});
+
+it('builds a Claude connector link that carries only the name and URL', () => {
+  expect(claudeConnectorLink('https://b.example/mcp')).toBe(
+    'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2Fb.example%2Fmcp'
+  );
+});
+
+it.each([
+  'http://localhost:8080/mcp',
+  'https://localhost:8443/mcp',
+  'https://127.0.0.2/mcp',
+  'https://192.168.1.20/mcp',
+  'https://[fd00::1]/mcp',
+  'https://nas/mcp',
+  'https://nas.local/mcp',
+  'https://nas.lan./mcp',
+  'https://bridge.railway.internal/mcp',
+])('has no Claude connector link for %s, which claude.ai cannot reach', (mcpUrl) => {
+  expect(claudeConnectorLink(mcpUrl)).toBeUndefined();
 });

@@ -17,6 +17,8 @@ export interface Finish {
   /** Of a server that this run set up, which the user may see nowhere else. */
   addresses?: ReadonlyArray<{ label: string; url: string }>;
   guides?: ReadonlyArray<{ label: string; url: string }>;
+  /** One thing the user may also want. Not a step: setup is finished without it. */
+  optional?: { text: string; url: string };
 }
 
 /** The check that every setup ends with: only a recall tests the key or the sign-in. */
@@ -41,7 +43,7 @@ function wrap(line: string, width: number): string[] {
 
 /** It has no border, which would end up in every command or link that is copied from it. */
 export function renderFinish(
-  { title, steps, notes = [], addresses = [], guides = [] }: Finish,
+  { title, steps, notes = [], addresses = [], guides = [], optional }: Finish,
   stream: NodeJS.WriteStream = process.stdout
 ): string {
   const theme = makeTheme(stream);
@@ -63,6 +65,7 @@ export function renderFinish(
   if (addresses.length > 0) {
     out.push('', ...addresses.map(({ label, url }) => `  ${label}: ${theme.link(url)}`));
   }
+  if (optional) out.push('', ...row('  ', optional.text), `  ${theme.link(optional.url)}`);
   if (guides.length === 1) {
     out.push('', `  Guide: ${theme.link(guides[0].url)}`);
   } else if (guides.length > 1) {

@@ -65,6 +65,7 @@ import type { PluginCommandRunner, RemoteConnection } from './connection.js';
 import {
   asksForRemote,
   BRIDGE_GAP_NOTE,
+  claudeConnectorLink,
   expandConnectionArgs,
   readConnectionOptions,
   resolveBridgeToken,
@@ -4529,6 +4530,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // Plain lines for the closing summary. Unlike agentFailures they are not
     // manual steps: they never change the card title or the exit code.
     const installNotes: string[] = [...connections.notes];
+    /** The claude.ai account of the user has this bridge already. */
+    let hasClaudeConnector = false;
     /** What the user has to do for a setup that did not fail. */
     const openSteps: string[] = [];
     let claudeRefusal: InstallError | undefined;
@@ -4685,7 +4688,10 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             } else list.done(key, `${row} connected to the MCP bridge`);
             if (client === 'claude-code') {
               const doubled = doubledConnectorNote(connection.mcpUrl, defaultPluginCommand);
-              if (doubled) installNotes.push(doubled);
+              if (doubled) {
+                installNotes.push(doubled);
+                hasClaudeConnector = true;
+              }
             }
           } catch (error) {
             list.fail(
@@ -5098,11 +5104,25 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (oldEnv) installNotes.push(oldEnv);
     const backups = newBackups();
     if (backups) installNotes.push(backups);
+    // Only for who uses Claude and signs in with OAuth, as the connector does.
+    const claudeCode = remote.get('claude-code');
+    const connectorLink =
+      claudeCode?.auth === 'oauth' &&
+      !hasClaudeConnector &&
+      !blockingFailureClients.has('claude-code')
+        ? claudeConnectorLink(claudeCode.mcpUrl)
+        : undefined;
     await revealLines(
       renderFinish({
         title: finishTitle,
         steps: finishSteps,
         notes: installNotes,
+        optional: connectorLink
+          ? {
+              text: 'To use AutoMem in Claude on the web, desktop and phone too, add it there:',
+              url: connectorLink,
+            }
+          : undefined,
         addresses:
           // Not the target of `resolved`: a deployment turns that into an existing server.
           resolved.target !== 'local' && !deployedOn
