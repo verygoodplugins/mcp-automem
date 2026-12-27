@@ -431,7 +431,7 @@ When a client connects, it opens a page your own sidecar serves. Choose **Read a
 
 #### Claude (web, Desktop, iOS, Android)
 
-1. Put your bridge's domain in this link and open it. Claude shows its **Add custom connector** dialog with the name and URL filled in. Never add a token to the link. When the guided installer connects Claude Code to your bridge with OAuth, it ends with this link, already filled in.
+1. Put your bridge's domain in this link and open it. Claude shows its **Add custom connector** dialog with the name and URL filled in. Never add a token to the link. When the guided installer connects Claude Code to your bridge with OAuth, it ends with this link, already filled in, unless it finds a connector for that bridge on your account.
 
    ```text
    https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2F<your-mcp-domain>%2Fmcp
@@ -439,7 +439,7 @@ When a client connects, it opens a page your own sidecar serves. Choose **Read a
 
    To type it yourself, open [your connectors](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**, and enter `https://<your-mcp-domain>/mcp`.
 2. Choose how to sign in:
-   - **With OAuth (recommended):** this needs [OAuth turned on](#sign-in-with-oauth) on your bridge. Pick **OAuth**, or keep it if the dialog already did, then add the connector and connect it. On the page your bridge opens, choose **Read and write** or **Read only**, paste your AutoMem API token and select **Connect**. If you use Claude Code too, pick **Read and write**: [some of its sessions](#the-claude-connector-in-claude-code) use this connector instead of the plugin.
+   - **With OAuth (recommended):** this needs [OAuth turned on](#sign-in-with-oauth) on your bridge. Pick **OAuth**, or keep it if the dialog already did, then add the connector and connect it. On the page your bridge opens, choose **Read and write** or **Read only**, paste your AutoMem API token and select **Connect**. To store memories from `claude -p`, the Agent SDK or VS Code, pick **Read and write**: [they use this connector](#the-claude-connector-in-claude-code) instead of the Claude Code plugin.
    - **With a header:** pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth when you're sending a header. OAuth keeps the `Authorization` header for itself.
 3. Ask Claude to recall something from AutoMem, for example "What do you remember about me?", and check that it called `recall_memory`. If [the `curl` check above](#send-the-token-in-a-header) answered `401`, a recall that works proves your token is arriving. A health check doesn't, because `check_database_health` never tests the token.
 
