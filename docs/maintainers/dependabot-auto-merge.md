@@ -5,7 +5,7 @@ automation. For agent-driven PR review, CI triage, and readiness, use the instal
 `babysit` skill (`~/.autovault/skills/babysit/SKILL.md`).
 
 `.github/workflows/dependabot-auto-merge.yml` enables GitHub auto-merge (squash) on
-Dependabot PRs for `version-update:semver-patch` and `version-update:semver-minor`
+Dependabot's npm PRs for `version-update:semver-patch` and `version-update:semver-minor`
 bumps. Eligible updates merge automatically once GitHub's required checks and
 branch rules are satisfied.
 
@@ -65,12 +65,17 @@ different stores. The App must be installed on this repository with Contents rea
 Pull requests read/write and Metadata read.
 **If either secret is missing the mint step fails and nothing auto-merges at all** — the
 cancel step still runs on a `GITHUB_TOKEN` fallback, so an already-armed auto-merge is
-disarmed rather than left to fire. If the `github-actions` ecosystem is ever added to
-`dependabot.yml`, two grants are needed, not one: `Workflows: write` on the App *and*
-`permission-workflows: write` on the token step. `create-github-app-token` scopes the
-token it mints to the `permission-*` inputs it is given, so widening the App alone leaves
-the minted token without workflow permission — and either gap stops the merge of a PR
-that touches `.github/workflows/`.
+disarmed rather than left to fire.
+
+**Updates to GitHub Actions are never auto-merged.** Every action in `.github/workflows/` is
+pinned to a commit, with its version in a comment, and Dependabot's `github-actions` entries
+keep both current. The workflow arms auto-merge only when `package-ecosystem` is
+`npm_and_yarn`, because the workflows can publish to npm and a person should read what
+changes in them. Check that the new commit is the one the release tag points to, then merge
+by hand. To auto-merge them after all, change that condition and make two grants, not one:
+`Workflows: write` on the App *and* `permission-workflows: write` on the token step.
+`create-github-app-token` scopes the token it mints to the `permission-*` inputs it is given,
+so either gap stops the merge of a PR that touches `.github/workflows/`.
 
 **The trigger needs an Actions policy, and without one the workflow cannot start.** Since
 2 December 2026 GitHub blocks `pull_request_target` by default in every public repository

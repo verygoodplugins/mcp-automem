@@ -62,7 +62,7 @@ jobs:
       # scopes. So this does not try to predict usability: it lets the attempt fail
       # and retries below. release-please is idempotent and reconciles existing
       # state, so a retry is safe.
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         id: release
         continue-on-error: true
         with:
@@ -77,7 +77,7 @@ jobs:
       - name: Retry the release with GITHUB_TOKEN
         id: release_retry
         if: steps.release.outcome == 'failure'
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           token: ${{ github.token }}
           config-file: release-please-config.json
@@ -105,11 +105,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
