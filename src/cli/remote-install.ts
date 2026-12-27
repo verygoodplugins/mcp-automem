@@ -192,12 +192,16 @@ export function signInTokenNote(
   return `The sign-in page asks for your AutoMem API token. ${where}`;
 }
 
-/** A warning when Claude Code also loads the bridge as a connector of the claude.ai account. */
+/**
+ * A warning when the claude.ai account has a connector for the bridge too. A terminal session
+ * hides one of the two, because their URL is the same. Claude's docs do not say that for the
+ * desktop app, so the note does not promise a duplicate.
+ */
 export function doubledConnectorNote(
   mcpUrl: string,
   runCommand: PluginCommandRunner
 ): string | undefined {
   return hasClaudeAiConnector(mcpUrl, runCommand)
-    ? 'Claude Code also loads the connector for this MCP bridge from your claude.ai account, so every memory tool appears twice. Turn one of the two off in /mcp.'
+    ? 'Your claude.ai account has a connector for this MCP bridge too, and Claude Code can load both. If a memory tool appears twice, turn one of the two off in /mcp.'
     : undefined;
 }

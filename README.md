@@ -159,7 +159,7 @@ learns how you work and shows you the memory operations as they happen. Choose
 /plugin install automem@verygoodplugins-mcp-automem
 ```
 
-Claude Code prompts for your AutoMem URL and API key at enable time, bundles the MCP server and silent recall/store-tracking hooks, and auto-updates. Prefer hooks and permissions written directly into `~/.claude/` instead? Run `npx @verygoodplugins/mcp-automem@latest claude-code`.
+Claude Code prompts for your AutoMem URL and API key at enable time. The plugin bundles the MCP server and silent recall/store-tracking hooks. New versions don't install themselves until you [turn on auto-update](INSTALLATION.md#update-the-plugin). Prefer hooks and permissions written directly into `~/.claude/` instead? Run `npx @verygoodplugins/mcp-automem@latest claude-code`.
 
 Have an MCP bridge (a URL ending in `/mcp`)? Install `automem-remote@verygoodplugins-mcp-automem` instead and [sign in with OAuth](INSTALLATION.md#remote-plugin-automem-remote). Enable only one of the two plugins.
 
@@ -283,7 +283,7 @@ mcp__memory__recall_memory({
 
 #### Claude Code
 
-- ✅ **Native plugin** - MCP server, silent hooks, and skill in one `/plugin install`, with enable-time config prompts and auto-updates
+- ✅ **Native plugin** - MCP server, silent hooks, and skill in one `/plugin install`, with enable-time config prompts
 - ✅ **LLM-judged storage** - session-start guidance nudges Claude to store, verify, and associate durable memories during normal work
 - ✅ **Memory rules** in CLAUDE.md guide Claude's memory usage
 

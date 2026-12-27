@@ -1772,7 +1772,7 @@ export function buildInstallPlan(params: {
             title: 'Install the Claude Code plugin (recommended)',
             detail: connection
               ? 'Add the marketplace, install the automem-remote plugin via `claude plugin install` (hooks and skill come bundled), save the address of the MCP bridge and any token in Claude Code, pre-approve its memory tools, and turn the local AutoMem plugin off.'
-              : 'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled and auto-update), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.',
+              : 'Add the marketplace, install the plugin via `claude plugin install` (the MCP server, hooks, and skill come bundled), save the endpoint and any API key in Claude Code, and pre-approve its memory tools.',
             client,
             paths: pluginPaths,
             showDetail: true,
@@ -1785,8 +1785,8 @@ export function buildInstallPlan(params: {
           const { homeDir } = environment;
           const goFirst = claudeBridgeRemovalCommands(homeDir);
           const detail = preApprove
-            ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks, and auto-updates. The installer will update settings.json and pre-approve its memory tools.'
-            : 'Run these inside Claude Code — the plugin bundles the MCP server, hooks, and auto-updates.';
+            ? 'Run these inside Claude Code — the plugin bundles the MCP server and hooks. The installer will update settings.json and pre-approve its memory tools.'
+            : 'Run these inside Claude Code — the plugin bundles the MCP server and hooks.';
           actions.push({
             kind: 'manual-step',
             title: 'Install the Claude Code plugin (recommended)',

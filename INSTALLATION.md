@@ -83,7 +83,7 @@ It then verifies the endpoint: `/health`, then a recall, with your API key when
 you supply one. If either does not answer like AutoMem, the installer stops
 before it writes the project `.env` or any agent files. Next, it offers to configure your agents
 (Codex, Claude Code, Cursor, OpenClaw, Hermes). For Claude Code it installs the
-**plugin** (bundles the MCP server + hooks and auto-updates); pass
+**plugin** (bundles the MCP server + hooks); pass
 `--claude-code-mode settings` for the **settings-level** install instead. When the `claude` CLI is on your PATH, the installer
 runs `claude plugin install` for you, then saves the verified endpoint and API key
 in Claude Code with `claude plugin configure` (the key goes in on stdin, never in
@@ -431,14 +431,29 @@ When a client connects, it opens a page your own sidecar serves. Choose **Read a
 
 #### Claude (web, Desktop, iOS, Android)
 
-1. On claude.ai, open the [Connectors directory](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**.
-2. Enter `https://<your-mcp-domain>/mcp` as the server URL.
-3. For sign-in pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth when you're sending a header. OAuth keeps the `Authorization` header for itself.
-4. Ask Claude to recall something from AutoMem, for example "What do you remember about me?", and check that it called `recall_memory`. If [the `curl` check above](#send-the-token-in-a-header) answered `401`, a recall that works proves your token is arriving. A health check doesn't, because `check_database_health` never tests the token.
+1. Put your bridge's domain in this link and open it. Claude shows its **Add custom connector** dialog with the name and URL filled in. Never add a token to the link.
 
-With [OAuth turned on](#sign-in-with-oauth), Claude can skip the header. Leave the dialog on OAuth and paste your token on the page your sidecar opens.
+   ```text
+   https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2F<your-mcp-domain>%2Fmcp
+   ```
 
-Add the connector once and it follows your account into Claude Desktop and the mobile apps. Claude won't let you edit a connector's sign-in settings later. To change the token or the URL, remove the connector and add it again. The dialog comes in a few forms and its labels vary. Anthropic's own steps, Team and Enterprise included, are in [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
+   To type it yourself, open [your connectors](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**, and enter `https://<your-mcp-domain>/mcp`.
+2. Choose how to sign in:
+   - **With OAuth (recommended):** this needs [OAuth turned on](#sign-in-with-oauth) on your bridge. Pick **OAuth**, or keep it if the dialog already did, then add the connector and connect it. On the page your bridge opens, choose **Read and write** or **Read only**, paste your AutoMem API token and select **Connect**.
+   - **With a header:** pick **API key**, send it as `Authorization: Bearer`, and paste your AutoMem API token. If your dialog has no API key option, choose **No sign-in** and add a header named `authorization` under **Request headers**, with the value `Bearer <AUTOMEM_API_TOKEN>`. Claude sends that value exactly as typed, so the `Bearer ` prefix is yours to include. Don't leave the dialog on OAuth when you're sending a header. OAuth keeps the `Authorization` header for itself.
+3. Ask Claude to recall something from AutoMem, for example "What do you remember about me?", and check that it called `recall_memory`. If [the `curl` check above](#send-the-token-in-a-header) answered `401`, a recall that works proves your token is arriving. A health check doesn't, because `check_database_health` never tests the token.
+
+Add the connector once and it follows your account into Claude Desktop, the mobile apps and [Claude Code](#the-claude-connector-in-claude-code). It brings the tools only, so add the [starter instructions](templates/CLAUDE_DESKTOP_INSTRUCTIONS.md) if you want Claude to recall in every chat.
+
+Claude Code can start this from a terminal. Sign in there with your claude.ai account first:
+
+```bash
+claude mcp add --web AutoMem "https://<your-mcp-domain>/mcp"
+```
+
+It opens claude.ai, where you add the connector and sign in as above. The command needs a paid Claude plan and Claude Code 2.1.330 or later (2.1.332 on Team and Enterprise). On Team and Enterprise, an Owner has to add the connector for the organization first.
+
+Claude won't let you edit a connector's sign-in settings later. To change the token or the URL, remove the connector and add it again. The dialog comes in a few forms and its labels vary. Anthropic's own steps, Team and Enterprise included, are in [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
 ![Claude Web Using AutoMem](screenshots/claude-ai-web-memories.jpg)
 _Claude.ai connected to AutoMem via remote MCP_
@@ -743,7 +758,7 @@ Keep this global layer short. Project rules should continue to own recall/store/
 
 ## Claude Code
 
-The recommended install is the **AutoMem plugin** — Claude Code handles install, updates, configuration prompts, and uninstall natively. A settings-level CLI installer remains for environments without plugin support.
+The recommended install is the **AutoMem plugin** — Claude Code handles install, configuration prompts, updates and uninstall. Auto-update is off until you [turn it on](#update-the-plugin). A settings-level CLI installer remains for environments without plugin support.
 
 ### Option A: Plugin (Recommended)
 
@@ -785,6 +800,19 @@ npx @verygoodplugins/mcp-automem@latest uninstall claude-code --clean-all
 ```
 
 `uninstall claude-code` also removes the plugin's five allow rules above, so run it before the guided installer, or re-run the installer afterwards.
+
+#### Update the plugin
+
+Claude Code leaves auto-update off for marketplaces like ours, so the plugin stays on the version you installed. To turn it on, run `/plugin` in Claude Code, open the **Marketplaces** tab, select `verygoodplugins-mcp-automem` and turn on auto-update. **Update marketplace** in the same menu updates the plugin once.
+
+To update once from a terminal:
+
+```bash
+claude plugin marketplace update verygoodplugins-mcp-automem
+claude plugin update automem@verygoodplugins-mcp-automem
+```
+
+For the [remote plugin](#remote-plugin-automem-remote), put `automem-remote` in the second command. A session that is already open keeps the old version until you run `/reload-plugins`.
 
 #### Remote plugin: `automem-remote`
 
@@ -834,7 +862,7 @@ It also adds the allow rules for this plugin. They are not the ones of `automem`
 
 `delete_memory` is left out here too, so Claude Code asks before it runs.
 
-- If your claude.ai account has a connector for the same bridge, Claude Code loads that as well. Turn one of the two off in `/mcp`.
+- If your claude.ai account has a connector for the same bridge, see [The Claude connector in Claude Code](#the-claude-connector-in-claude-code).
 - Claude Code cannot clear a saved token. To go from a token to OAuth, uninstall this plugin and install it again. The installer does that for you.
 
 To remove it, with the token saved for it:
@@ -844,6 +872,15 @@ claude plugin uninstall automem-remote@verygoodplugins-mcp-automem
 ```
 
 `npx @verygoodplugins/mcp-automem@latest uninstall claude-code` removes it too, together with the settings-level hooks and the allow rules of both plugins. It leaves the local plugin itself as it is. If that one is off, turn it on again with `claude plugin enable automem@verygoodplugins-mcp-automem`.
+
+#### The Claude connector in Claude Code
+
+A [Claude connector](#claude-web-desktop-ios-android) loads in Claude Code too, when you're signed in there with the same claude.ai account. It doesn't load when Claude Code runs on an API key or a provider such as Amazon Bedrock.
+
+The connector brings the memory tools and nothing else. The hooks, skill and commands come from a plugin, and which one you pick decides whether the tools double up:
+
+- **`automem-remote` with the same bridge URL:** a terminal session uses the plugin's server and hides the connector. `claude -p`, the Agent SDK and VS Code use the connector instead. Claude's docs don't cover the desktop app's Code tab, so you may see both there.
+- **The local `automem` plugin:** to Claude Code this is a different server, so every memory tool appears twice. Switch to `automem-remote`, or turn the connector off in `/mcp`. That switch covers the current project only.
 
 ### Option B: CLI installer (settings-level)
 
