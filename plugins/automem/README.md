@@ -7,8 +7,10 @@ prompted at enable time, and uninstall is atomic.
 
 ## Installation
 
-```bash
-# In Claude Code:
+Start `claude` in a terminal and enter these in that session, not at the shell
+prompt:
+
+```text
 /plugin marketplace add verygoodplugins/mcp-automem
 /plugin install automem@verygoodplugins-mcp-automem
 ```

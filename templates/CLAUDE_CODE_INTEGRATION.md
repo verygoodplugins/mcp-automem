@@ -16,8 +16,9 @@ Both install modes ship the same policy-generated hook scripts, so behavior is i
 
 ### 1. Plugin (Recommended)
 
+Start `claude` in a terminal and enter these in that session, not at the shell prompt:
+
 ```text
-# In Claude Code:
 /plugin marketplace add verygoodplugins/mcp-automem
 /plugin install automem@verygoodplugins-mcp-automem
 ```

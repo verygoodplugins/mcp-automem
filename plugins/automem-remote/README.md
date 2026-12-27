@@ -10,8 +10,10 @@ Everything here except this README is generated from `plugins/automem` and
 
 ## Installation
 
-```bash
-# In Claude Code:
+Start `claude` in a terminal and enter these in that session, not at the shell
+prompt:
+
+```text
 /plugin marketplace add verygoodplugins/mcp-automem
 /plugin install automem-remote@verygoodplugins-mcp-automem
 ```

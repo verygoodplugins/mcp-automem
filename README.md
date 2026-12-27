@@ -153,11 +153,14 @@ learns how you work and shows you the memory operations as they happen. Choose
 
 **For Claude Code (plugin — recommended):**
 
+Start `claude` in a terminal and enter these in that session, not at the shell prompt:
+
 ```text
-# In Claude Code:
 /plugin marketplace add verygoodplugins/mcp-automem
 /plugin install automem@verygoodplugins-mcp-automem
 ```
+
+Using the shell or the Claude desktop app? See [where to run these](INSTALLATION.md#option-a-plugin-recommended).
 
 Claude Code prompts for your AutoMem URL and API key at enable time. The plugin bundles the MCP server and silent recall/store-tracking hooks. New versions don't install themselves until you [turn on auto-update](INSTALLATION.md#update-the-plugin). Prefer hooks and permissions written directly into `~/.claude/` instead? Run `npx @verygoodplugins/mcp-automem@latest claude-code`.
 
