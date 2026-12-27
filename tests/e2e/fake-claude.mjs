@@ -12,6 +12,9 @@
 //   FAKE_CLAUDE_STATE  JSON state file (default $HOME/.e2e-claude-state.json).
 //                      A saved key or token is recorded only as a fingerprint
 //                      (key-fingerprint.mjs).
+//   FAKE_CLAUDE_CONNECTOR  the URL of a claude.ai connector of the account. Like Claude
+//                      Code, `mcp list` leaves it out while the remote plugin or a
+//                      user-level server has the same URL.
 //   FAKE_CLAUDE_SEED   earlier-install: when there is no state file yet, start as
 //                      if an earlier install had added the marketplace, installed
 //                      the plugin (env mapping per mode) and saved an API key.
@@ -68,6 +71,8 @@ const REMOTE_SERVER = {
 };
 
 const argv = process.argv.slice(2);
+// Settings for this one call, which win over the saved ones.
+const settings = argv[0] === '--settings' ? JSON.parse(argv.splice(0, 2)[1]) : {};
 if (argv[0] === '--version') {
   process.stdout.write('2.1.329 (Claude Code)\n');
   process.exit(0);
@@ -197,6 +202,12 @@ if (group === 'mcp') {
     const lines = Object.entries(servers).map(([key, { url, command }]) =>
       url ? `${key}: ${url} (HTTP) - ✔ Connected` : `${key}: ${command} - ✔ Connected`
     );
+    const connector = process.env.FAKE_CLAUDE_CONNECTOR;
+    const pluginOn = settings.enabledPlugins?.[REMOTE_REF] ?? !state.remotePlugin?.disabled;
+    const hidden =
+      (state.remotePlugin && pluginOn && state.remoteValues?.mcp_url === connector) ||
+      Object.values(servers).some(({ url }) => url === connector);
+    if (connector && !hidden) lines.push(`claude.ai AutoMem: ${connector} - ✔ Connected`);
     out(`Checking MCP server health…\n\n${lines.join('\n')}\n`);
   }
   fail('error: unknown command\n');

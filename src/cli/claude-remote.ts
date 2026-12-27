@@ -1009,10 +1009,20 @@ function projectFolders(cwd: string): string[] {
   }
 }
 
-/** Whether the user's claude.ai connectors, which Claude Code also loads, hold this bridge. */
+/**
+ * Whether the user's claude.ai connectors, which Claude Code also loads, hold this bridge.
+ * Claude Code leaves a connector out of the list while the plugin or a server of the user has
+ * the same URL. So ask before either is set up. The setting is for this one call, and it
+ * takes away a plugin that an earlier run installed.
+ */
 export function hasClaudeAiConnector(mcpUrl: string, runCommand: PluginCommandRunner): boolean {
   const bridge = normalizeMcpUrl(mcpUrl);
-  const { code, stdout } = runCommand('claude', ['mcp', 'list'], CLAUDE_SLOW);
+  const withoutPlugin = { enabledPlugins: { [CLAUDE_CODE_REMOTE_PLUGIN_REF]: false } };
+  const { code, stdout } = runCommand(
+    'claude',
+    ['--settings', JSON.stringify(withoutPlugin), 'mcp', 'list'],
+    CLAUDE_SLOW
+  );
   return (
     code === 0 &&
     stdout

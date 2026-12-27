@@ -4655,6 +4655,10 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         if (connection && !(client === 'claude-code' && claudePluginByHand)) {
           list.start(key);
           try {
+            // Claude Code no longer lists the connector once it has a server for this bridge.
+            const doubled =
+              client === 'claude-code' &&
+              doubledConnectorNote(connection.mcpUrl, defaultPluginCommand);
             const { stepsToDo, notes = [] } = await applyRemoteClient(client, connection, {
               ...resolved,
               endpoint,
@@ -4686,12 +4690,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             else if (connection.auth === 'oauth') {
               list.done(key, `${row} set up for the MCP bridge, sign-in comes next`);
             } else list.done(key, `${row} connected to the MCP bridge`);
-            if (client === 'claude-code') {
-              const doubled = doubledConnectorNote(connection.mcpUrl, defaultPluginCommand);
-              if (doubled) {
-                installNotes.push(doubled);
-                hasClaudeConnector = true;
-              }
+            if (doubled) {
+              installNotes.push(doubled);
+              hasClaudeConnector = true;
             }
           } catch (error) {
             list.fail(
