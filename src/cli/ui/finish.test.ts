@@ -62,6 +62,22 @@ describe('ui/finish', () => {
     );
   });
 
+  it('puts an optional link after the steps, without a number and in one piece', () => {
+    const url = `https://claude.example/?q=${'x'.repeat(120)}`;
+    const text = renderFinish(
+      {
+        title: 'Done',
+        steps: [{ text: 'Sign in' }],
+        optional: { text: 'To use it elsewhere too, open:', url },
+        guides: [{ label: 'Cursor', url: 'https://guide.example/cursor/' }],
+      },
+      terminal(80)
+    );
+    expect(stripAnsi(text)).toContain(
+      `  1. Sign in\n\n  To use it elsewhere too, open:\n  ${url}\n\n  Guide: `
+    );
+  });
+
   it('leaves out what is not there', () => {
     expect(renderFinish({ title: 'Done', steps: [] }, pipe).trim()).toMatch(/^\S+ Done$/);
   });

@@ -192,6 +192,99 @@ it(
   TIMEOUT
 );
 
+/** The fake bridge under a public address, which claude.ai could reach. */
+const publicBridge = async () => {
+  const { origin } = new URL(await startBridge());
+  const hook = path.join(bin, 'public-bridge.mjs');
+  fs.writeFileSync(
+    hook,
+    `const real = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = String(input?.url ?? input);
+  if (!url.startsWith('https://bridge.example')) return real(input, init);
+  const answer = await real(url.replace('https://bridge.example', '${origin}'), init);
+  const swap = (text) => text.replaceAll('${origin}', 'https://bridge.example');
+  const headers = [...answer.headers].map(([name, value]) => [name, swap(value)]);
+  return new Response(swap(await answer.text()), { status: answer.status, headers });
+};
+`
+  );
+  const env = { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` };
+  return { mcpUrl: 'https://bridge.example/mcp', env };
+};
+const CONNECTOR_LINK =
+  'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2Fbridge.example%2Fmcp';
+
+it.each(['plugin', 'settings'])(
+  'offers the Claude apps a connector link after an OAuth install of Claude Code (%s)',
+  async (mode) => {
+    withFakeClaude();
+    const { mcpUrl, env } = await publicBridge();
+    const args = ['--mcp-url', mcpUrl, '--clients', 'claude-code', '--claude-code-mode', mode];
+    const run = await install(args, { ...env, AUTOMEM_MCP_TOKEN: BRIDGE_TOKEN });
+    expect(run).toMatchObject({ code: 0 });
+    expect(run.output.split('\n')).toContain(`  ${CONNECTOR_LINK}`);
+    // It is no step: the last one stays the check of Claude Code itself.
+    expect(run.output.indexOf('What do you remember about me?')).toBeLessThan(
+      run.output.indexOf(CONNECTOR_LINK)
+    );
+    expect(run.output).not.toContain(BRIDGE_TOKEN);
+  },
+  TIMEOUT
+);
+
+it(
+  'offers no connector link when the claude.ai account has this bridge already',
+  async () => {
+    withFakeClaude();
+    const { mcpUrl, env } = await publicBridge();
+    // Only `claude mcp list` tells of the account's connectors. No file has them.
+    const claude = path.join(bin, 'claude');
+    const [shebang, ...rest] = fs.readFileSync(claude, 'utf8').split('\n');
+    const listed = `claude.ai AutoMem: ${mcpUrl} - ✔ Connected`;
+    const list = `[ "$1 $2" = "mcp list" ] && echo "${listed}" && exit 0`;
+    fs.writeFileSync(claude, [shebang, list, ...rest].join('\n'));
+    const run = await install(['--mcp-url', mcpUrl, '--clients', 'claude-code'], env);
+    expect(run).toMatchObject({ code: 0 });
+    expect(run.output).toContain('Your claude.ai account has a connector for this MCP bridge too');
+    expect(run.output).not.toContain('claude.ai/customize');
+  },
+  TIMEOUT
+);
+
+it(
+  'offers no connector link while Claude Code still needs a manual step',
+  async () => {
+    withFakeClaude();
+    const { mcpUrl, env } = await publicBridge();
+    const mcpServers = { other: { type: 'http', url: mcpUrl } };
+    fs.writeFileSync(at('.claude.json'), JSON.stringify({ mcpServers }));
+    const run = await install(['--mcp-url', mcpUrl, '--clients', 'claude-code'], env);
+    expect(run).toMatchObject({ code: 1 });
+    expect(run.output).toContain('Refusing to add a second AutoMem server');
+    expect(run.output).not.toContain('claude.ai/customize');
+  },
+  TIMEOUT
+);
+
+it(
+  'offers no connector link for another tool or for header mode',
+  async () => {
+    withFakeClaude();
+    const { mcpUrl, env } = await publicBridge();
+    const grok = await install(['--mcp-url', mcpUrl, '--clients', 'grok'], env);
+    expect(grok).toMatchObject({ code: 0 });
+    expect(grok.output).toContain('/mcps');
+    const header = await install(
+      ['--mcp-url', mcpUrl, '--auth', 'header', '--clients', 'claude-code'],
+      { ...env, AUTOMEM_MCP_TOKEN: BRIDGE_TOKEN }
+    );
+    expect(header).toMatchObject({ code: 0 });
+    for (const { output } of [grok, header]) expect(output).not.toContain('claude.ai/customize');
+  },
+  TIMEOUT
+);
+
 it(
   'stops header mode without AUTOMEM_MCP_TOKEN, and never sends the REST key',
   async () => {

@@ -431,7 +431,7 @@ When a client connects, it opens a page your own sidecar serves. Choose **Read a
 
 #### Claude (web, Desktop, iOS, Android)
 
-1. Put your bridge's domain in this link and open it. Claude shows its **Add custom connector** dialog with the name and URL filled in. Never add a token to the link.
+1. Put your bridge's domain in this link and open it. Claude shows its **Add custom connector** dialog with the name and URL filled in. Never add a token to the link. When the guided installer connects Claude Code to your bridge with OAuth, it ends with this link, already filled in.
 
    ```text
    https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AutoMem&connectorUrl=https%3A%2F%2F<your-mcp-domain>%2Fmcp

@@ -1,6 +1,11 @@
 import { describeInvalidApiKey } from '../endpoint-classifier.js';
 import { CLIENT_REMOTE_CAPABILITY, type AgentClient } from './clients.js';
-import { normalizeMcpUrl, type ConnectionReason, type RemoteAuth } from './connection.js';
+import {
+  isLoopbackBridge,
+  normalizeMcpUrl,
+  type ConnectionReason,
+  type RemoteAuth,
+} from './connection.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 
 // What the user gives the installer to choose a connection, and the fixed text
@@ -231,6 +236,20 @@ export function signInStep(
     case 'openclaw':
       return 'no sign-in is needed: it uses the AutoMem API';
   }
+}
+
+/**
+ * Opens the "add custom connector" form of claude.ai with the name and address filled in.
+ * None for a bridge on this computer, which claude.ai cannot reach.
+ */
+export function claudeConnectorLink(mcpUrl: string): string | undefined {
+  if (!mcpUrl.startsWith('https://') || isLoopbackBridge(mcpUrl)) return undefined;
+  const query = new URLSearchParams({
+    modal: 'add-custom-connector',
+    connectorName: 'AutoMem',
+    connectorUrl: mcpUrl,
+  });
+  return `https://claude.ai/customize/connectors?${query}`;
 }
 
 /** For a bridge whose tools were seen to do less than those of the local MCP server. */
