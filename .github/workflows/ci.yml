@@ -25,6 +25,7 @@ jobs:
           # 404 transiently on a release: this link check runs concurrently with the
           # release workflow, which uploads the asset ~1 min after creating the
           # release. Exclude them — the build-extension job validates the asset.
+          # img.shields.io only serves the README badges, and it often times out for CI.
           args: >-
             --verbose
             --no-progress
@@ -34,6 +35,7 @@ jobs:
             --exclude 'x.com/i/communities'
             --exclude 'github.com/.*/compare/.*\.\.\..*'
             --exclude 'github.com/.*/releases/latest/download/.*'
+            --exclude '^https://img\.shields\.io/'
             README.md
             INSTALLATION.md
             CHANGELOG.md
