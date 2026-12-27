@@ -49,6 +49,20 @@ interface SettingsShape {
   hooks?: Record<string, unknown[]>;
 }
 
+// The setup looks for an MCP bridge connection in the user's home, also with a `targetDir`,
+// and leaves out the approval of delete_memory when it finds one.
+let home: string;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-perms-home-'));
+  vi.spyOn(os, 'homedir').mockReturnValue(home);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 describe('installer permission hygiene', () => {
   let targetDir: string;
 
@@ -225,6 +239,7 @@ describe('Claude Code plugin tool pre-approval', () => {
     await applyClaudeCodeSetup({ targetDir, quiet: true, remote: false });
     const settingsPath = path.join(targetDir, 'settings.json');
     const allow = () => JSON.parse(fs.readFileSync(settingsPath, 'utf8')).permissions.allow;
+    expect(allow()).toContain('mcp__memory__delete_memory');
     applyClaudeCodePluginPermissions({ targetDir, quiet: true, remote: true });
     const wanted = allow();
     expect(wanted).toContain('mcp__memory__recall_memory');
