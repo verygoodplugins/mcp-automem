@@ -52,7 +52,8 @@ const recordPlugins = () => {
 };
 
 const verbs = () =>
-  calls.map(({ args: [group, verb, ...rest] }) => {
+  calls.map(({ args }) => {
+    const [group, verb, ...rest] = args[0] === '--settings' ? args.slice(2) : args;
     if (verb === 'configure') return rest[1] === '--json' ? 'read' : 'save';
     return group === 'mcp' ? `mcp ${verb}` : verb === 'marketplace' ? `${verb} ${rest[0]}` : verb;
   });
@@ -437,6 +438,13 @@ describe('hasClaudeAiConnector', () => {
   ])('%s: %s', (line, expected) => {
     broken['mcp list'] = { stdout: `Checking MCP server health…\n\n${line}\n` };
     expect(hasClaudeAiConnector(mcpUrl, runCommand)).toBe(expected);
+  });
+
+  it('asks as if the remote plugin were off, which hides the connector', () => {
+    hasClaudeAiConnector(mcpUrl, runCommand);
+    const { args } = calls.at(-1)!;
+    expect(args[0]).toBe('--settings');
+    expect(JSON.parse(args[1])).toEqual({ enabledPlugins: { [REMOTE]: false } });
   });
 
   it('is false when Claude Code gives no list', () => {

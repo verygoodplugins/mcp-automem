@@ -110,10 +110,11 @@ const startApi = async (health?: Record<string, unknown>) =>
   (api = await startFakeAutoMemApi(health)).url;
 /** Everything the bridge was sent: paths, headers and bodies. */
 const sentToBridge = () => JSON.stringify(bridge?.requests);
-const withFakeClaude = () =>
+/** `connector` is set in the launcher, because the installer hands on few variables. */
+const withFakeClaude = (connector = '') =>
   fs.writeFileSync(
     path.join(bin, 'claude'),
-    `#!/bin/sh\nexec "${process.execPath}" "${path.join(REPO_ROOT, 'tests/e2e/fake-claude.mjs')}" "$@"\n`,
+    `#!/bin/sh\nexport FAKE_CLAUDE_CONNECTOR="${connector}"\nexec "${process.execPath}" "${path.join(REPO_ROOT, 'tests/e2e/fake-claude.mjs')}" "$@"\n`,
     { mode: 0o755 }
   );
 
@@ -245,21 +246,31 @@ it(
   TIMEOUT
 );
 
-it(
-  'offers no connector link when the claude.ai account has this bridge already',
-  async () => {
-    withFakeClaude();
+it.each(['plugin', 'settings'])(
+  'offers no connector link when the claude.ai account has this bridge already (%s)',
+  async (mode) => {
     const { mcpUrl, env } = await publicBridge();
-    // Only `claude mcp list` tells of the account's connectors. No file has them.
-    const claude = path.join(bin, 'claude');
-    const [shebang, ...rest] = fs.readFileSync(claude, 'utf8').split('\n');
-    const listed = `claude.ai AutoMem: ${mcpUrl} - ✔ Connected`;
-    const list = `[ "$1 $2" = "mcp list" ] && echo "${listed}" && exit 0`;
-    fs.writeFileSync(claude, [shebang, list, ...rest].join('\n'));
-    const run = await install(['--mcp-url', mcpUrl, '--clients', 'claude-code'], env);
+    withFakeClaude(mcpUrl);
+    const args = ['--mcp-url', mcpUrl, '--clients', 'claude-code', '--claude-code-mode', mode];
+    const run = await install(args, env);
     expect(run).toMatchObject({ code: 0 });
     expect(run.output).toContain('Your claude.ai account has a connector for this MCP bridge too');
     expect(run.output).not.toContain('claude.ai/customize');
+  },
+  TIMEOUT
+);
+
+it(
+  'still finds the claude.ai connector when the plugin is there from an earlier run',
+  async () => {
+    withFakeClaude();
+    const { mcpUrl, env } = await publicBridge();
+    const args = ['--mcp-url', mcpUrl, '--clients', 'claude-code'];
+    expect((await install(args, env)).output).toContain(CONNECTOR_LINK);
+    withFakeClaude(mcpUrl);
+    const again = await install(args, env);
+    expect(again).toMatchObject({ code: 0 });
+    expect(again.output).not.toContain('claude.ai/customize');
   },
   TIMEOUT
 );
