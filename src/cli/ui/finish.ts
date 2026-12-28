@@ -1,4 +1,5 @@
-import { makeTheme, padEndVisible, visibleLength } from './theme.js';
+import { makeTheme, padEndVisible } from './theme.js';
+import { wrapRows } from './wrap.js';
 
 // How every installer ends: what the user still has to do, in order, and the guide of the
 // tool. Background belongs in that guide, not here.
@@ -26,32 +27,13 @@ export const FIRST_RECALL_STEP: FinishStep = {
   text: 'Start a new session and ask: "What do you remember about me?"',
 };
 
-/** A wrapped command does not paste, so a line that has one stays whole. */
-const COMMAND = /(?<![\w.])(npx|claude|codex|hermes|openclaw|uv|env) \S|(^|\s)\/(plugin|mcp)/;
-
-/** Break a line between words. A word that is longer than `width`, such as a link, stays whole. */
-function wrap(line: string, width: number): string[] {
-  const rows: string[] = [];
-  for (const word of line.split(' ')) {
-    const row = rows.at(-1);
-    if (row !== undefined && visibleLength(row) + 1 + visibleLength(word) <= width) {
-      rows[rows.length - 1] = `${row} ${word}`;
-    } else rows.push(word);
-  }
-  return rows;
-}
-
 /** It has no border, which would end up in every command or link that is copied from it. */
 export function renderFinish(
   { title, steps, notes = [], addresses = [], guides = [], optional }: Finish,
   stream: NodeJS.WriteStream = process.stdout
 ): string {
   const theme = makeTheme(stream);
-  const row = (mark: string, text: string): string[] => {
-    const rows =
-      !stream.isTTY || COMMAND.test(text) ? [text] : wrap(text, theme.width - mark.length);
-    return rows.map((line, index) => (index === 0 ? mark : ' '.repeat(mark.length)) + line);
-  };
+  const row = (mark: string, text: string): string[] => wrapRows(mark, text, stream);
   const out = ['', `${theme.style.gold(theme.symbol.check)} ${theme.style.bold(title)}`];
   if (steps.length > 0) out.push('');
   steps.forEach(({ text, details = [] }, index) => {

@@ -3,7 +3,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runInstallCommand } from './install.js';
+import { startFakeBridge } from '../../tests/helpers/fake-bridge.js';
+import { CLIENT_LABELS } from './clients.js';
+import { parseInstallArgs, runInstallCommand } from './install.js';
 
 const prompts = vi.hoisted(() => {
   const unexpected = (name: string) =>
@@ -207,5 +209,110 @@ describe('interactive install against a server that needs a key', () => {
     expect(output).toMatch(
       /Connect one, here Claude Code: npx \S+ install --clients claude-code\s*\n/
     );
+  });
+
+  it('starts the Hermes question on the mode that `hermes` uses too', async () => {
+    const { port } = server.address() as { port: number };
+    prompts.promptSelect.mockResolvedValueOnce('mcp');
+    prompts.promptConfirm.mockResolvedValueOnce(false);
+
+    await runInstallCommand([
+      ...['--target', 'existing', '--endpoint', `http://127.0.0.1:${port}`, '--api-key', KEY],
+      ...['--clients', 'hermes', '--transport', 'stdio', '--no-welcome'],
+    ]);
+
+    const [question] = prompts.promptSelect.mock.calls[0] as unknown as [
+      { initialValue: string; options: Array<{ value: string; hint: string }> },
+    ];
+    expect(question.initialValue).toBe(parseInstallArgs([], {}).hermesMode);
+    expect(question.options[0].value).toBe(question.initialValue);
+    expect(
+      question.options.filter(({ hint }) => hint.includes('recommended')).map(({ value }) => value)
+    ).toEqual([question.initialValue]);
+  });
+
+  describe('with --yes', () => {
+    const existing = () => {
+      const { port } = server.address() as { port: number };
+      return ['--target', 'existing', '--endpoint', `http://127.0.0.1:${port}`, '--api-key', KEY];
+    };
+
+    // Previews, because the real `claude` may be on the PATH, and counts as Claude Code.
+    it('picks only default tools that are installed, and names the others it found', async () => {
+      for (const dir of ['.codex', '.cursor', '.grok']) fs.mkdirSync(path.join(root, dir));
+
+      await runInstallCommand([...existing(), '--yes', '--dry-run']);
+
+      expect(asked()).toEqual([]);
+      expect(output).toContain(`Install ${CLIENT_LABELS.codex}`);
+      expect(output).toContain(`Install the ${CLIENT_LABELS.cursor} plugin`);
+      expect(output).not.toContain(CLIENT_LABELS.openclaw);
+      expect(output).not.toContain(CLIENT_LABELS.hermes);
+      expect(output).not.toContain(`Install ${CLIENT_LABELS.grok}`);
+      expect(output).toContain('Also found: Grok Build.');
+    });
+
+    it('says so when it finds no tool', async () => {
+      vi.stubEnv('PATH', ''); // no `claude` either
+
+      await runInstallCommand([...existing(), '--yes']);
+
+      expect(asked()).toEqual([]);
+      expect(output).toContain('No AI tool was found here.');
+      expect(output).toContain('not connected to any AI tool');
+      expect(fs.readdirSync(root)).toEqual(['.env']);
+    });
+
+    it('sets up a tool that it does not find when --clients names it', async () => {
+      await runInstallCommand([...existing(), '--clients', 'openclaw', '--yes', '--dry-run']);
+
+      expect(output).toContain(CLIENT_LABELS.openclaw);
+      expect(output).not.toContain('Also found');
+    });
+
+    it('applies without a question', async () => {
+      await runInstallCommand([...existing(), '--clients', 'grok', '--yes']);
+
+      expect(asked()).toEqual([]);
+      expect(fs.readFileSync(path.join(root, '.grok', 'config.toml'), 'utf8')).toContain(KEY);
+    });
+
+    it('sets up Hermes with its default mode', async () => {
+      await runInstallCommand([...existing(), '--clients', 'hermes', '--yes', '--dry-run']);
+
+      expect(asked()).toEqual([]);
+      expect(output).toContain('Hermes');
+    });
+
+    it('stops for a missing API address instead of asking for it', async () => {
+      const bridge = await startFakeBridge();
+      // OpenClaw calls the API itself, so the bridge alone is not enough.
+      const args = ['--target', 'existing', '--clients', 'openclaw,grok'];
+      try {
+        await expect(
+          runInstallCommand([...args, '--mcp-url', bridge.mcpUrl, '--yes', '--dry-run'])
+        ).rejects.toThrow('An AutoMem API URL is required.');
+      } finally {
+        await bridge.close();
+      }
+
+      expect(asked()).toEqual([]);
+    });
+
+    it.each([
+      ['cloud provider', ['--target', 'cloud'], '--cloud-provider railway'],
+      ['address', ['--target', 'existing'], '--endpoint'],
+      ['address', ['--target', 'cloud', '--cloud-provider', 'other'], '--endpoint'],
+    ])('stops for a missing %s instead of asking for it (%s)', async (_, args, flag) => {
+      const command = [...args, '--clients', 'grok', '--yes'];
+      await expect(runInstallCommand(command)).rejects.toThrow(flag);
+      output = '';
+      await runInstallCommand([...command, '--dry-run']);
+
+      expect(output).toContain(flag);
+      expect(output).not.toContain('AutoMem on InstaPods');
+      expect(asked()).toEqual([]);
+      expect(fs.readdirSync(root)).toEqual([]);
+    });
   });
 });

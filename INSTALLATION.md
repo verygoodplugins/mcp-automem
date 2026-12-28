@@ -128,6 +128,13 @@ the plan.
 > Without a TTY and without `--yes`/`--dry-run`, `install` prints the review
 > plan and stops without writing — re-run with `--yes` to apply.
 
+`--yes` asks no setup questions, in a terminal too. Without `--clients`, it sets up Codex,
+Claude Code, Cursor and OpenClaw, each only if it is installed: the installer looks for the
+tool's folder, such as `~/.codex`, or for `claude` on your PATH. Hermes and Grok Build are
+set up only when you name them. If the server's URL or the hosting provider is missing, the
+run stops and names the flag. Only `--target cloud` still asks in a terminal, because you sign in to the hosting provider
+and agree to its cost there.
+
 After an interactive install, AutoMem offers an optional welcome conversation.
 Choose an installed assistant or **Not now**. The welcome message helps the
 assistant learn your work style while showing the actual memory and relationship
@@ -350,7 +357,7 @@ npx @verygoodplugins/mcp-automem@latest install --yes --target existing \
 - If you also set `AUTOMEM_MCP_URL`, it must name the same bridge. Otherwise the token is not used.
 - Before it changes a tool, the installer tests the token with one recall. It cannot test an OAuth connection, because you sign in later.
 - A run with `--yes`, or without a terminal, connects to a bridge only when `--mcp-url`, `--transport remote` or `--auth` asks for it. If the bridge cannot be used, the run stops. It does not fall back to a local connection.
-- Name the tools with `--clients`. The default list includes OpenClaw, which needs the REST API URL as well.
+- Name the tools with `--clients`. Without it, the run includes OpenClaw if that is installed, and OpenClaw needs the REST API URL as well.
 - The `codex`, `grok` and `cursor` commands refuse these flags, so use `install` for them. `hermes` and `copilot` take the same three flags. `copilot` is not in the `--clients` list.
 - To go back to a local connection, run `install` again with `--transport stdio`, `--target existing`, `--endpoint` and `AUTOMEM_API_KEY`.
 

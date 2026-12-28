@@ -43,7 +43,7 @@ export const CLIENT_GUIDES: Record<AgentClient | 'copilot', string> = {
   copilot: guide('github-copilot'),
 };
 
-/** Pre-selected when the installer runs without an explicit --clients list. */
+/** What a run that asks nothing sets up without --clients, as far as it is installed. */
 export const DEFAULT_AGENT_CLIENTS = [
   'codex',
   'claude-code',

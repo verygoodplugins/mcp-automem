@@ -4,14 +4,15 @@
 // keeps NO_COLOR / non-TTY behavior consistent with the rest of the UI.
 import { checkbox, confirm, input, password, select } from '@inquirer/prompts';
 import { makeTheme } from './theme.js';
+import { wrapRows } from './wrap.js';
 
-// One dim line of plain-language context above a prompt, for questions whose
+// A dim line or two of plain-language context above a prompt, for questions whose
 // jargon (API URL, API key) the prompt message itself can't afford to caption.
 // Dim is deliberate here: captions are auxiliary hierarchy, not load-bearing —
 // the prompt reads fine without them on a worst-case light theme.
 export function promptCaption(text: string): void {
   const t = makeTheme(process.stdout);
-  process.stdout.write(`${t.style.dim(text)}\n`);
+  process.stdout.write(`${wrapRows('', text, process.stdout, t.style.dim).join('\n')}\n`);
 }
 
 export type PromptOption<T> = {
