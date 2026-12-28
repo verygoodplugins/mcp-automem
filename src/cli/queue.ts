@@ -1,7 +1,6 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import fetch from 'node-fetch';
 import { AutoMemClient } from '../automem-client.js';
 import { toBaseUrl } from '../endpoint-classifier.js';
 import { readAutoMemApiKeyFromEnv } from '../env.js';

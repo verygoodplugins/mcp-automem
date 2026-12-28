@@ -308,6 +308,7 @@ GUIDED INSTALL:
   Options:
     --target <local|cloud|existing>  Where AutoMem runs
     --clients <list>                 Comma-separated agents: codex,claude-code,cursor,openclaw,hermes,grok
+                                     (with --yes, default: the first four, if installed)
     --endpoint <url>                 Existing or hosted AutoMem endpoint
     --api-key <key>                  Your server's AUTOMEM_API_TOKEN (local or hosted)
     --mcp-url <url>                  Connect tools to this MCP bridge (or set AUTOMEM_MCP_URL and

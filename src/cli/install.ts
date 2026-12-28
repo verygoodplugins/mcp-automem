@@ -199,6 +199,7 @@ import {
   promptText,
   promptCaption,
 } from './ui/prompts.js';
+import { wrapRows } from './ui/wrap.js';
 
 // Claude Code is plugin-first: the marketplace plugin bundles the MCP server +
 // hooks and is the recommended path. The settings-level write (applyClaudeCodeSetup)
@@ -698,8 +699,13 @@ async function drainBufferedStdin(windowMs = 50): Promise<void> {
 }
 
 // A single themed status line (the rich plan is written directly, not boxed, so
-// these closers match its left-aligned look instead of a clack rail).
-function writeStatus(message: string, tone: 'info' | 'ok' | 'warn' = 'info'): void {
+// these closers match its left-aligned look instead of a clack rail). A command goes
+// below the message on a line of its own, so that it can be copied.
+function writeStatus(
+  message: string,
+  tone: 'info' | 'ok' | 'warn' = 'info',
+  command?: string
+): void {
   const theme = makeTheme(process.stdout);
   const mark =
     tone === 'ok'
@@ -707,7 +713,8 @@ function writeStatus(message: string, tone: 'info' | 'ok' | 'warn' = 'info'): vo
       : tone === 'warn'
         ? theme.style.yellow(theme.symbol.warn)
         : theme.style.dim(theme.symbol.arrow);
-  process.stdout.write(`\n${mark} ${message}\n`);
+  const text = command ? `${message}\n${command}` : message;
+  process.stdout.write(`\n${wrapRows(`${mark} `, text).join('\n')}\n`);
 }
 
 // The instruction that turns a preview into a real install depends on two things
@@ -1514,15 +1521,38 @@ function strangerMemoryNote(homeDir: string, keptEntry = false): string | undefi
     : undefined;
 }
 
-// Plugin-mode tool pre-approval writes ~/.claude/settings.json. Do it only on a
-// machine that has Claude Code (`claude` on PATH, or an existing ~/.claude):
-// otherwise the printed /plugin commands are the whole step and nothing is
-// written under ~/.claude.
-function shouldPreApproveClaudeCodePlugin(environment: InstallEnvironment): boolean {
+/** `claude` on the PATH, or an existing ~/.claude. */
+function hasClaudeCode(environment: InstallEnvironment): boolean {
   return (
     environment.prerequisites.claude ||
     environment.detectedClients.some((detected) => detected.client === 'claude-code')
   );
+}
+
+/**
+ * The tools of a run that asks nothing and names none: the default ones that are installed.
+ * The others that it finds change only when they are named, so those are for a message.
+ */
+export function unattendedClients(environment: InstallEnvironment): {
+  clients: AgentClient[];
+  alsoFound: AgentClient[];
+} {
+  const detected = new Set(environment.detectedClients.map(({ client }) => client));
+  if (hasClaudeCode(environment)) detected.add('claude-code');
+  const clients = DEFAULT_AGENT_CLIENTS.filter((client) => detected.has(client));
+  return {
+    clients,
+    alsoFound: AGENT_CLIENTS.filter(
+      (client) => detected.has(client) && !(clients as AgentClient[]).includes(client)
+    ),
+  };
+}
+
+// Plugin-mode tool pre-approval writes ~/.claude/settings.json. Do it only on a
+// machine that has Claude Code: otherwise the printed /plugin commands are the whole step and nothing is
+// written under ~/.claude.
+function shouldPreApproveClaudeCodePlugin(environment: InstallEnvironment): boolean {
+  return hasClaudeCode(environment);
 }
 
 // Clients whose install actually failed. A non-blocking failure (the plugin is
@@ -1699,6 +1729,13 @@ export function buildInstallPlan(params: {
         ? undefined
         : `git clone ${AUTOMEM_REPO} ${shellQuote(localDir)} && docker compose up -d --build`,
       secret: !reuse,
+    });
+  } else if (options.target === 'cloud' && !options.endpoint && !options.cloudProvider) {
+    actions.push({
+      kind: 'provision-cloud',
+      title: 'Set up AutoMem at a hosting provider',
+      detail: 'No provider is chosen yet.',
+      paths: [],
     });
   } else if (options.target === 'cloud' && !options.endpoint && options.cloudProvider !== 'other') {
     // InstaPods + Railway produce the endpoint + token during apply (after this plan
@@ -3232,60 +3269,53 @@ function clientGlyph(client: AgentClient, theme: RenderTheme): string {
 function renderActionDetail(
   action: InstallAction,
   plan: InstallPlan,
-  theme: RenderTheme
+  theme: RenderTheme,
+  stream: NodeJS.WriteStream
 ): string[] {
-  const lines = renderOwnDetail(action, plan, theme);
-  return action.connection
-    ? [...lines, `     ${theme.style.dim(`connection: ${action.connection}`)}`]
-    : lines;
+  const lines = ownDetail(action, plan, theme);
+  if (action.connection) lines.push(`connection: ${action.connection}`);
+  return lines.flatMap((line) => wrapRows('     ', line, stream, theme.style.dim));
 }
 
-function renderOwnDetail(action: InstallAction, plan: InstallPlan, theme: RenderTheme): string[] {
-  const detail = (value: string): string => `     ${theme.style.dim(value)}`;
+function ownDetail(action: InstallAction, plan: InstallPlan, theme: RenderTheme): string[] {
   const endpoint = (plan.endpoint ?? '<prompted>').replace(/\/$/, '');
   switch (action.kind) {
     case 'verify-endpoint':
       return [
-        detail(
-          `${theme.link(`${endpoint}/health`)}  + recall${plan.apiKeyProvided ? ' with key' : ''}`
-        ),
+        `${theme.link(`${endpoint}/health`)}  + recall${plan.apiKeyProvided ? ' with key' : ''}`,
       ];
     case 'write-env':
       return [
-        detail(
-          `AUTOMEM_API_URL=${plan.endpoint ?? '<prompted>'}${plan.apiKeyProvided ? '  + API key' : ''}`
-        ),
-        detail('saved in the folder you ran this from:'),
+        `AUTOMEM_API_URL=${plan.endpoint ?? '<prompted>'}${plan.apiKeyProvided ? '  + API key' : ''}`,
+        'saved in the folder you ran this from:',
       ];
     case 'prepare-local':
       return action.title === 'Prepare local AutoMem server'
         ? [
-            detail(`docker compose in ${tildify(plan.localDir)}`),
+            `docker compose in ${tildify(plan.localDir)}`,
             ...(plan.localPorts
               ? [
-                  detail(
-                    Object.entries(plan.localPorts)
-                      .map(
-                        ([key, port]) =>
-                          `${LOCAL_PORTS[key as keyof typeof LOCAL_PORTS].label}: ${port}`
-                      )
-                      .join(' · ')
-                  ),
+                  Object.entries(plan.localPorts)
+                    .map(
+                      ([key, port]) =>
+                        `${LOCAL_PORTS[key as keyof typeof LOCAL_PORTS].label}: ${port}`
+                    )
+                    .join(' · '),
                 ]
               : []),
           ]
-        : [detail(action.detail)];
+        : [action.detail];
     case 'provision-cloud':
-      return [detail(action.detail)];
+      return [action.detail];
     case 'manual-step':
-      return [detail(action.detail)];
+      return [action.detail];
     case 'install-agent':
       // Path-writing agent installs are self-explanatory (title + path lines).
       // An action with no paths, or one flagged showDetail (the Claude Code
       // plugin install: its settings.json path alone doesn't say what
       // `claude plugin install` does), carries its explanation in `detail`.
       return (action.paths.length === 0 || action.showDetail) && action.detail
-        ? [detail(action.detail)]
+        ? [action.detail]
         : [];
   }
 }
@@ -3347,7 +3377,7 @@ export function renderInstallPlan(
     out.push(
       `  ${tagStyle(theme, action.kind)(`[${actionTag(action)}]`)} ${theme.style.bold(title)}`
     );
-    out.push(...renderActionDetail(action, plan, theme));
+    out.push(...renderActionDetail(action, plan, theme, stream));
     for (const cmd of action.commands ?? []) {
       const displayed = cmd.replace(/(https?:\/\/\S+)/g, (url) => {
         const trimmed = url.replace(/[.,;:!?)]+$/, '');
@@ -3365,7 +3395,7 @@ export function renderInstallPlan(
 
   if (plan.notes.length > 0) {
     out.push('', sectionTitle('Please note', theme));
-    out.push(...plan.notes.map((note) => `  ${theme.style.yellow(note)}`));
+    out.push(...plan.notes.flatMap((note) => wrapRows('  ', note, stream, theme.style.yellow)));
   }
 
   if (writesFiles) {
@@ -3480,7 +3510,7 @@ async function resolveInteractiveOptions(
   const toolsKnown = clientsExplicit && (hermesModeExplicit || !parsed.clients.includes('hermes'));
   assertRemoteRequest(
     { ...parsed, target, clients: toolsKnown ? parsed.clients : undefined },
-    !parsed.yes
+    true
   );
 
   let endpoint = parsed.endpoint;
@@ -3525,7 +3555,7 @@ async function resolveInteractiveOptions(
       );
     }
     // Ask as soon as the user picks Local Docker, before the remaining questions.
-    await ensureDockerRunning(environment, true, parsed.yes, Boolean(parsed.installDocker));
+    await ensureDockerRunning(environment, true, false, Boolean(parsed.installDocker));
   }
   if (target === 'local') {
     promptCaption("Where the server's files live — the default is fine.");
@@ -3627,14 +3657,16 @@ async function resolveInteractiveOptions(
         message: 'How should AutoMem integrate with Hermes?',
         options: [
           {
-            value: 'provider',
-            label: 'Native memory provider',
-            hint: "recommended — replaces Hermes's built-in memory",
-          },
-          {
             value: 'mcp',
             label: 'MCP tools only',
-            hint: 'standard protocol connection — works everywhere',
+            hint: "recommended — works beside Hermes's built-in memory",
+          },
+          {
+            value: 'provider',
+            label: 'Native memory provider',
+            hint: asksForRemote(parsed)
+              ? "replaces Hermes's built-in memory; uses the AutoMem API, not your MCP bridge"
+              : "replaces Hermes's built-in memory",
           },
           {
             value: 'both',
@@ -3642,7 +3674,7 @@ async function resolveInteractiveOptions(
             hint: 'advanced; exposes two AutoMem paths',
           },
         ],
-        initialValue: 'provider',
+        initialValue: parsed.hermesMode,
       })
     );
   }
@@ -3676,6 +3708,42 @@ function collectsServerDetails(
     options.target === 'existing' ||
     (options.target === 'cloud' && options.cloudProvider === 'other')
   );
+}
+
+/** What a run that asks nothing cannot do without. A preview shows the gap instead. */
+function missingServer(
+  options: ResolvedInstallOptions
+): { message: string; fix: string } | undefined {
+  if (options.endpoint) return undefined;
+  if (options.target === 'cloud' && !options.cloudProvider) {
+    return {
+      message: 'A hosting provider is required.',
+      fix: 'Add --cloud-provider railway or --cloud-provider instapods. For a server you already have, use --target existing with --endpoint.',
+    };
+  }
+  // A remote connection may need no address. That is checked once it is known.
+  if (collectsServerDetails(options) && !asksForRemote(options)) {
+    return {
+      message: 'An AutoMem API URL is required.',
+      fix: 'Pass it with --endpoint, and the key with --api-key or AUTOMEM_API_KEY.',
+    };
+  }
+  return undefined;
+}
+
+function assertServerKnown(options: ResolvedInstallOptions): void {
+  const missing = missingServer(options);
+  if (!missing) return;
+  throw new InstallError(
+    missing.message,
+    `Nothing was installed — your machine wasn't changed.\n${missing.fix}`
+  );
+}
+
+/** A preview still shows the plan, but the same command would stop when it applies. */
+function warnServerMissing(options: ResolvedInstallOptions): void {
+  const missing = missingServer(options);
+  if (missing) writeStatus(`${missing.message} ${missing.fix}`, 'warn');
 }
 
 /** Whether the server has to run before the installer can tell how the tools connect. */
@@ -3743,16 +3811,16 @@ function bridgeTokenReader(
 async function settleConnections(
   options: ResolvedInstallOptions,
   run: {
-    tty: boolean;
+    asks: boolean;
     bridgeToken: (mcpUrl: string | undefined, restKey?: string) => Promise<string>;
     /** The bridge of a server that this run deployed. */
     provisioned?: string;
   }
 ): Promise<{ options: ResolvedInstallOptions; connections: ClientConnections }> {
   const remoteAsked = asksForRemote(options);
-  const interactive = run.tty && !options.yes;
+  const interactive = run.asks;
   // Without a remote flag the user has already answered both.
-  const asksDetails = run.tty && remoteAsked && collectsServerDetails(options);
+  const asksDetails = interactive && remoteAsked && collectsServerDetails(options);
   const choice = await chooseBridge({
     options,
     interactive,
@@ -3992,6 +4060,14 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const clientsExplicit = Boolean(process.env.AUTOMEM_CLIENTS) || argsSpecifyClients(args);
   const hermesModeExplicit = argsSpecifyHermesMode(args);
+  // --yes answers every question, so a terminal makes no difference to what is set up.
+  // Only signing in to a hosting provider and paying for it still ask in one.
+  const unattended = !interactive || parsed.yes;
+  const picksInstalled = unattended && !clientsExplicit && !parsed.noAgentInstall;
+  let alsoFound: AgentClient[] = [];
+  if (picksInstalled) {
+    ({ clients: parsed.clients, alsoFound } = unattendedClients(environment));
+  }
 
   // The splash is Unicode mascot art, so only animate when the terminal can
   // render unicode — otherwise fall through to the plain one-line brand header.
@@ -4012,6 +4088,15 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     process.stdout.write(renderBrandHeader(process.stdout, { compact: true }));
   }
 
+  if (alsoFound.length > 0) {
+    const names = new Intl.ListFormat('en').format(alsoFound.map(clientLabel));
+    writeStatus(
+      `Also found: ${names}. To set up tools beyond the default ones, name them in --clients.`
+    );
+  } else if (picksInstalled && parsed.clients.length === 0) {
+    writeStatus('No AI tool was found here. Name yours in --clients to connect it.', 'warn');
+  }
+
   if (shouldUseNonInteractivePreview({ interactive, yes: parsed.yes, dryRun: parsed.dryRun })) {
     let fallback = pinLocalInstallOptions({
       ...parsed,
@@ -4022,7 +4107,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     let connections: ClientConnections | 'pending' = 'pending';
     if (!(await connectionsWaitForServer(fallback, false))) {
       const bridgeToken = bridgeTokenReader(false);
-      const settled = await settleConnections(fallback, { tty: false, bridgeToken });
+      const settled = await settleConnections(fallback, { asks: false, bridgeToken });
       fallback = settled.options;
       connections = settled.connections;
     }
@@ -4043,6 +4128,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       connections,
     });
     process.stdout.write(`\n${renderInstallPlan(plan)}\n`);
+    warnServerMissing(fallback);
     writeStatus('No TTY detected. Re-run with --yes (or AUTOMEM_YES=1) to apply automatically.');
     return;
   }
@@ -4057,12 +4143,12 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         `  ${theme.style.dim('About 2 minutes. Your AutoMem setup is applied after you approve the plan.')}\n`
       );
     }
-    const unattended = !interactive || parsed.yes;
     let resolved = pinLocalInstallOptions(
-      interactive
-        ? await resolveInteractiveOptions(parsed, environment, clientsExplicit, hermesModeExplicit)
-        : ({ ...parsed, target: defaultInstallTarget(parsed) } as ResolvedInstallOptions)
+      unattended
+        ? { ...parsed, target: defaultInstallTarget(parsed) }
+        : await resolveInteractiveOptions(parsed, environment, clientsExplicit, hermesModeExplicit)
     );
+    if (unattended && !resolved.dryRun) assertServerKnown(resolved);
     if (
       resolved.target === 'local' &&
       resolved.endpointFromFlag &&
@@ -4079,7 +4165,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     let connections: ClientConnections | undefined;
     const settle = async () => {
       ({ options: resolved, connections } = await settleConnections(resolved, {
-        tty: interactive,
+        asks: !unattended,
         bridgeToken,
       }));
     };
@@ -4102,7 +4188,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (resolved.target === 'local' && resolved.endpointFromFlag && !resolved.dryRun) {
       resolved = { ...resolved, endpointFromFlag: false };
     }
-    resolved = await resolveLocalDockerOptions(resolved, environment, interactive);
+    resolved = await resolveLocalDockerOptions(resolved, environment, !unattended);
     const missingPrerequisites = validateInstallPrerequisites(resolved, environment);
     if (!resolved.dryRun && missingPrerequisites.length > 0) {
       throw new InstallError(
@@ -4116,7 +4202,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // applying run may remove the other one, and only after asking. --yes and dry runs
     // list it in the plan with the uninstall command and never remove it silently. With
     // an MCP bridge on either side, planCursorDoubling decides instead.
-    const asks = interactive && !resolved.yes && !resolved.dryRun;
+    const asks = !unattended && !resolved.dryRun;
     const foundFiles = detectCursorFileInstallPlan(resolved, environment, connections);
     const foundPlugin = detectCursorLocalPluginPlan(resolved, environment);
     const answered = asks ? { files: false, plugin: false } : undefined;
@@ -4185,8 +4271,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     if (cursorDoubleRegistration) {
       writeStatus(
         `WARNING: a file-based Cursor install of AutoMem is still registered, so Cursor will load AutoMem twice. ` +
-          `It was not removed. Run  ${CURSOR_UNINSTALL_COMMAND}  then re-run this install.`,
-        'warn'
+          'It was not removed. Run this command, then re-run this install:',
+        'warn',
+        CURSOR_UNINSTALL_COMMAND
       );
     }
     if (cursorProjectRegistrations.length > 0) {
@@ -4198,6 +4285,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     }
 
     if (resolved.dryRun) {
+      if (unattended) warnServerMissing(resolved);
       writeStatus(`Dry run only. No files were changed. ${dryRunApplyHint({ interactive, args })}`);
       return;
     }
@@ -4289,7 +4377,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
               `Port ${err.port} became unavailable while Docker was starting. Checking for a running AutoMem server…`,
               'warn'
             );
-            resolved = await resolveLocalDockerOptions(resolved, environment, interactive, {
+            resolved = await resolveLocalDockerOptions(resolved, environment, !unattended, {
               initial:
                 localDocker?.mode === 'new' ? localDocker.ports : readLocalPorts(plan.localDir),
               unavailablePort: err.port,
@@ -4443,7 +4531,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
     // user who has just read that the server needs a key would give it there.
     const askNeededKey = async () => {
       if (!endpoint || apiKey || resolved.target === 'local') return;
-      if (!interactive || resolved.yes) return;
+      if (unattended) return;
       const probe = await verifyAutoMemEndpoint({ endpoint, verifyRecall: true });
       if (probe.ok || probe.reason !== 'api-key-required') return;
       promptCaption('This AutoMem server requires an API key.');
@@ -4462,7 +4550,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
       try {
         const settled = await settleConnections(
           { ...resolved, endpoint, apiKey },
-          { tty: interactive, bridgeToken, provisioned: provisionedBridge }
+          { asks: !unattended, bridgeToken, provisioned: provisionedBridge }
         );
         connections = settled.connections;
         resolved = settled.options;
@@ -5151,7 +5239,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         !remote.has(client) ||
         (!awaitingSignIn.includes(client) && !agentFailures.some((f) => f.client === client))
     );
-    if (interactive && !resolved.yes && !resolved.noWelcome && readyClients.length > 0) {
+    if (!unattended && !resolved.noWelcome && readyClients.length > 0) {
       const targets = welcomeTargets({ clients: readyClients, platform: environment.platform });
       process.stdout.write('\n');
       promptCaption(
@@ -5172,7 +5260,9 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         if (result.prompt) process.stdout.write(`\n${result.prompt}\n`);
       } else {
         writeStatus(
-          `Welcome conversation skipped. Run \`${AUTOMEM_NPX_COMMAND} welcome\` whenever you are ready.`
+          'Welcome conversation skipped. To start it whenever you are ready, run:',
+          'info',
+          `${AUTOMEM_NPX_COMMAND} welcome`
         );
       }
     }
