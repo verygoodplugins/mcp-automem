@@ -55,8 +55,16 @@ export interface CursorRenderOptions {
   /** Whether the remote entry sends the Remote MCP token as `X-API-Key`. */
   sendTokenHeader: boolean;
 }
-/** Change one constant to switch to a fallback, then run npm run build. */
-export const CURSOR_PLUGIN_SHAPE: CursorPluginShape = 'switching';
+/**
+ * Change one constant to switch shape, then run npm run build.
+ *
+ * `two-plugin` is the shipped shape. Cursor's desktop loader can keep `url` and
+ * `command` on one entry and pick the filled transport, but Grok Bot infers the
+ * transport from `command` when both are present. A marketplace install then
+ * starts the stdio server with no form, and remote HTTP OAuth never begins.
+ * One plugin per transport keeps each server entry unambiguous.
+ */
+export const CURSOR_PLUGIN_SHAPE: CursorPluginShape = 'two-plugin';
 export const CURSOR_SEND_TOKEN_HEADER: boolean = true;
 
 /** The published local MCP server. The dist-tag keeps npx working inside a clone of this repo. */

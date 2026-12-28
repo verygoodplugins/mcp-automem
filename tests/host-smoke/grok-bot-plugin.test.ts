@@ -27,6 +27,10 @@ describe('Grok Bot plugin contract', () => {
       displayName: manifest.displayName,
       logo: manifest.logo,
     });
+    expect(catalog.plugins[1]).toMatchObject({
+      name: 'automem-remote',
+      displayName: 'AutoMem (remote)',
+    });
     expect(manifest.description).not.toMatch(/deprecated/i);
     expect(fs.readFileSync(path.join(PLUGIN, manifest.logo), 'utf8')).toBe(
       fs.readFileSync(path.join(ROOT, 'assets/icon.svg'), 'utf8')
@@ -37,6 +41,11 @@ describe('Grok Bot plugin contract', () => {
     }
     expect(manifest.mcpServers.memory.command).toBe('npx');
     expect(manifest.mcpServers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    expect(manifest.mcpServers.memory).not.toHaveProperty('url');
+    expect(Object.keys(manifest.variables.properties)).toEqual([
+      'AUTOMEM_API_URL',
+      'AUTOMEM_API_KEY',
+    ]);
     expect(manifest.mcpServers.memory.env).toEqual({
       AUTOMEM_API_URL: '${AUTOMEM_API_URL:-}',
       AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',
@@ -57,6 +66,21 @@ describe('Grok Bot plugin contract', () => {
       JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
     );
     expect(fs.readFileSync(path.join(ROOT, 'INSTALLATION.md'), 'utf8')).toContain('## Grok Bot');
+  });
+
+  it('ships a remote-only plugin whose server is HTTP, not stdio', () => {
+    const remote = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'plugins/automem-remote/.cursor-plugin/plugin.json'), 'utf8')
+    );
+    expect(remote.name).toBe('automem-remote');
+    expect(remote.mcpServers.memory.url).toBe('${automem_mcp_url:-}');
+    expect(remote.mcpServers.memory).not.toHaveProperty('command');
+    expect(remote.mcpServers.memory.headers).toEqual({ 'X-API-Key': '${automem_mcp_token:-}' });
+    expect(Object.keys(remote.variables.properties)).toEqual([
+      'AUTOMEM_MCP_URL',
+      'AUTOMEM_MCP_TOKEN',
+    ]);
+    expect(remote.variables).not.toHaveProperty('required');
   });
 
   it('the declared fields reach the stdio server and authenticate every operation', async () => {

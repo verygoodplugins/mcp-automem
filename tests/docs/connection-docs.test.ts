@@ -126,6 +126,8 @@ describe('Choose your connection', () => {
     expect(chapter('## Grok Bot')).toContain(
       'Remote connections on Grok Bot are not verified by us.'
     );
+    expect(chapter('## Grok Bot')).toContain('AutoMem (remote)');
+    expect(chapter('## Cursor IDE')).toContain('AutoMem (remote)');
   });
 
   it('keeps local Docker users on Local and says what each kind of access can do', () => {

@@ -20,9 +20,35 @@
   ],
   "displayName": "AutoMem (remote)",
   "logo": "assets/icon.svg",
-  "mcpServers": {},
-  "hooks": {},
-  "rules": [],
-  "skills": [],
-  "commands": []
+  "hooks": "./cursor/hooks.json",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "AUTOMEM_MCP_URL": {
+        "type": "string",
+        "title": "Remote MCP URL",
+        "description": "Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL."
+      },
+      "AUTOMEM_MCP_TOKEN": {
+        "type": "string",
+        "title": "Remote MCP token",
+        "description": "Leave empty to sign in with OAuth. Fill it only when your bridge has no OAuth sign-in: the AUTOMEM_API_TOKEN set on your AutoMem server, sent to the Remote MCP URL in a header. Never put it in the URL."
+      }
+    }
+  },
+  "mcpServers": {
+    "memory": {
+      "url": "${automem_mcp_url:-}",
+      "headers": {
+        "X-API-Key": "${automem_mcp_token:-}"
+      },
+      "enabledTools": [
+        "recall_memory",
+        "store_memory",
+        "associate_memories",
+        "update_memory",
+        "check_database_health"
+      ]
+    }
+  }
 }

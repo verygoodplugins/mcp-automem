@@ -453,7 +453,7 @@ export type CursorLocalPluginPlan = {
 
 export const CURSOR_UNINSTALL_COMMAND = `${AUTOMEM_NPX_COMMAND} uninstall cursor`;
 const GROK_BOT_PLUGIN_STEP =
-  'For Grok Bot (mobile), add the AutoMem plugin in Grok Bot under Settings → Plugins and enter your REST URL and key there. The `grok` command configured here is the Grok Build CLI; Grok Bot does not read its config.';
+  'For Grok Bot (mobile), add AutoMem (remote) in Grok Bot under Settings → Plugins, enter your Remote MCP URL, and sign in with OAuth. For a local MCP server on the Bot computer, add AutoMem and enter your REST URL and key. The `grok` command configured here is the Grok Build CLI; Grok Bot does not read its config.';
 
 // Re-exported so existing importers (and the CLI surface) keep one entry point,
 // while the definitions themselves stay dependency-free in ./clients.js.

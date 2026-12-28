@@ -112,20 +112,25 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   marketplace, not from the plugin files it downloads. A new field shows up only after the user
   refreshes or re-adds the marketplace. A marketplace copy and the installer's local copy give
   their server the same id, and Cursor runs the marketplace one (`marketplaceCopyStep`).
-- `plugins/automem-remote/` is for Claude Code. The Cursor, Codex and Grok catalogs leave it out.
-  Cursor also loads plugins enabled in Claude Code, so the folder has a Cursor manifest that adds
-  nothing. Do not delete it: Cursor would then load the Claude manifest, with literal
-  `${user_config.*}` text as the server's URL and header.
+- `plugins/automem-remote/` is the remote plugin. Claude Code and the Cursor/Grok Bot catalog
+  both list it. Codex and Grok Build leave it out. Cursor also loads plugins enabled in Claude
+  Code, so the folder always has a Cursor manifest. Do not delete it: Cursor would then load the
+  Claude manifest, with literal `${user_config.*}` text as the server's URL and header.
 
-Two constants in `metadata.ts` switch the Cursor package to a tested fallback. Change one, then
+Two constants in `metadata.ts` choose the Cursor package shape. Change one, then
 build and update the docs that describe the form:
 
-- `CURSOR_PLUGIN_SHAPE = 'two-plugin'` if a host ignores the Remote MCP URL. The Cursor catalog
-  then lists a local and a remote plugin instead of one that switches, and the
-  remote plugin's Cursor manifest gets its server, form, rule and hook.
-  With this shape, an `automem-remote` enabled in Claude Code gives Cursor its rule, skill and hook
-  as well, beside those of any Cursor copy. It starts no second server: it has no form in Cursor,
-  so its URL is blank, and an exported `AUTOMEM_MCP_URL` does not fill it. That was tested on macOS.
+- `CURSOR_PLUGIN_SHAPE = 'two-plugin'` is the shipped shape. Cursor and Grok Bot each get a
+  local plugin (`automem`, stdio, API URL and key) and a remote plugin (`automem-remote`,
+  HTTP `url` only, Remote MCP URL and optional token). A server entry never carries both
+  `url` and `command`. Grok Bot infers the transport from `command` when both are present,
+  so a switching entry starts stdio with no form and never offers remote HTTP OAuth.
+  `CURSOR_PLUGIN_SHAPE = 'switching'` puts both transports on `automem` again, and the
+  Cursor catalog then lists only that plugin. Cursor's desktop loader was tested to let a
+  filled `url` win; Grok Bot was not.
+  With the two-plugin shape, an `automem-remote` enabled in Claude Code gives Cursor its
+  rule, skill and hook as well, beside those of any Cursor copy. A blank Remote MCP URL
+  starts no second server. An exported `AUTOMEM_MCP_URL` does not fill that form on macOS.
   On Windows an export is expected to fill it, which would add a second memory server.
 - `CURSOR_SEND_TOKEN_HEADER = false` if the token header blocks OAuth sign-in.
 
@@ -338,7 +343,7 @@ The server exposes 6 tools to AI assistants. Several are mode-multiplexed — th
 These install modes ship the same policy-generated behavior:
 
 - **Plugin (recommended for users):** the marketplace payload in `plugins/automem/` + the catalog at `.claude-plugin/marketplace.json`. Bundles the MCP server (plugin tool names are namespaced: `mcp__plugin_automem_memory__*`), two hooks via `hooks/hooks.json` (SessionStart recall + PostToolUse store tracker — the Stop nudge is not registered by the plugin), the memory-management skill, and slash commands. `userConfig` in `plugin.json` prompts for the API URL/key at enable time. Claude Code does not pass plugin options to a stdio MCP server by itself, so the plugin's `.mcp.json` maps them into the server's environment as `CLAUDE_PLUGIN_OPTION_API_URL` / `CLAUDE_PLUGIN_OPTION_API_KEY`, which the server resolves in `src/env.ts`. Unless `AUTOMEM_CONNECTION_FILE` is set (it is authoritative), URL precedence: `AUTOMEM_API_URL` (environment or project `.env`), then the plugin option, then the deprecated `AUTOMEM_ENDPOINT`, then the default. An environment key (`AUTOMEM_API_KEY`) always wins, unless the host passed the URL variable as literal `${...}` text (then it is not sent to the URL used instead). When the host passed a key variable as such text, a key from the project `.env` is used only if that `.env` names no server or the one in use. When the plugin also has a saved URL, its key is sent only to that endpoint. Keep `AUTOMEM_*` names out of `.mcp.json`; see `tests/installer/plugin-mcp-config.test.ts`.
-- **Remote plugin (`automem-remote`):** the same skill, commands and hooks, connected to an MCP bridge over HTTP instead of a local MCP server. Its form asks for the Remote MCP URL and an optional token: blank means OAuth sign-in from `/mcp`, filled means an `X-API-Key` header. The server is declared inline in `plugin.json`, because a global git ignore rule for `.mcp.json` would leave the plugin with no server. Tool names start with `mcp__plugin_automem-remote_memory__`. Enable one of the two plugins, not both. The folder is generated; see "Host packages" above.
+- **Remote plugin (`automem-remote`):** the same skill, commands and hooks, connected to an MCP bridge over HTTP instead of a local MCP server. Its form asks for the Remote MCP URL and an optional token: blank means OAuth sign-in from `/mcp`, filled means an `X-API-Key` header. The server is declared inline in `plugin.json`, because a global git ignore rule for `.mcp.json` would leave the plugin with no server. Tool names start with `mcp__plugin_automem-remote_memory__`. Cursor and Grok Bot list this plugin beside `automem`; its Cursor manifest is HTTP only, with no `command`. Enable one of the two plugins, not both. The folder is generated; see "Host packages" above.
 - **CLI installer (settings-level alternative + migration path):** the `claude-code` command writes hook scripts into `~/.claude/hooks/` and merges hook registrations plus exactly the six `mcp__memory__*` permissions into `~/.claude/settings.json` — nothing else (no `Bash(*)` grants, env, or deny/ask blocks; re-runs strip the retired hook-era grants via `RETIRED_PERMISSIONS`). For a server entry on the MCP bridge it leaves `mcp__memory__delete_memory` out and removes that rule from an earlier run. By default (`--profile silent`) it registers only SessionStart + PostToolUse; pass `--profile nudged` to also merge `settings.stop-nudge.json` and register the Stop storage-nudge hook.
 
 The hooks are built around LLM-judged storage — the model decides what is durable; hooks only prompt and observe, never write memories themselves. The default install registers two hooks; the Stop nudge is opt-in (see below):

@@ -295,7 +295,7 @@ export function describeUnexpandedSettings(
     // A host can also run a copy of the plugin that has no form, so name the exports.
     const otherWays =
       env.AUTOMEM_REQUIRE_API_URL === '1'
-        ? ', or a Remote MCP URL there to use an MCP bridge instead, or export AUTOMEM_API_URL and AUTOMEM_API_KEY together'
+        ? ', or install AutoMem (remote) to use an MCP bridge, or export AUTOMEM_API_URL and AUTOMEM_API_KEY together'
         : '';
     // Only Cursor's manifest sets this. A copy that comes from Claude Code has no form there.
     const fromClaudeCode =

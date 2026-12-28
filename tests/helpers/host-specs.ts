@@ -167,7 +167,8 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
     host: 'grok-bot',
     kind: 'package',
     client: null,
-    // What the manifest's form offers. The remote modes are not yet verified in Grok Bot.
+    // What the Cursor/Grok Bot catalog offers: local `automem`, remote `automem-remote`.
+    // The remote modes are not yet verified in Grok Bot.
     modes: ALL_MODES,
     configPath: 'plugins/automem/.cursor-plugin/plugin.json',
     // This surface is installed through a catalog UI, not the Grok Build CLI.

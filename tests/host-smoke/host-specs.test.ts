@@ -46,15 +46,29 @@ describe('host smoke specs', () => {
     const packages = HOST_SMOKE_SPECS.filter((spec) => spec.kind === 'package');
     expect(packages.map((spec) => spec.host)).toEqual(['grok-bot']);
     for (const spec of packages) {
-      const { mcpServers } = JSON.parse(fs.readFileSync(spec.configPath, 'utf8'));
-      expect(Object.keys(mcpServers), spec.host).toEqual(['memory']);
-      const { command, url, headers, enabledTools } = mcpServers.memory;
-      expect(spec.modes, spec.host).toEqual([
-        ...(command ? ['local'] : []),
-        ...(url ? ['remote-oauth'] : []),
-        ...(url && headers?.['X-API-Key'] ? ['remote-header'] : []),
-      ]);
-      expect(spec.expectedToolNames, spec.host).toEqual([...enabledTools].sort());
+      const catalog = JSON.parse(fs.readFileSync('.cursor-plugin/marketplace.json', 'utf8')) as {
+        plugins: Array<{ name: string }>;
+      };
+      const modes = new Set<string>();
+      let enabledTools: string[] | undefined;
+      for (const plugin of catalog.plugins) {
+        const { mcpServers } = JSON.parse(
+          fs.readFileSync(`plugins/${plugin.name}/.cursor-plugin/plugin.json`, 'utf8')
+        );
+        if (!mcpServers || Object.keys(mcpServers).length === 0) continue;
+        expect(Object.keys(mcpServers), plugin.name).toEqual(['memory']);
+        const { command, url, headers, enabledTools: tools } = mcpServers.memory;
+        // One transport per entry: a host that sees `command` may ignore `url`.
+        expect(Boolean(command && url), plugin.name).toBe(false);
+        if (command) modes.add('local');
+        if (url) modes.add('remote-oauth');
+        if (url && headers?.['X-API-Key']) modes.add('remote-header');
+        enabledTools = tools;
+      }
+      expect(spec.modes, spec.host).toEqual(
+        (['local', 'remote-oauth', 'remote-header'] as const).filter((mode) => modes.has(mode))
+      );
+      expect(spec.expectedToolNames, spec.host).toEqual([...(enabledTools ?? [])].sort());
     }
   });
 });
