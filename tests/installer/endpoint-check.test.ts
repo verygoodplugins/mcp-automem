@@ -531,7 +531,7 @@ describe('install --yes against servers that need setup, and a host that fills i
         })) as ToolResult;
         expect(recall.isError).toBe(true);
         expect(recall.content[0].text).toContain('Nothing was sent');
-        expect(recall.content[0].text).toContain('Remote MCP URL');
+        expect(recall.content[0].text).toContain('AutoMem (remote)');
         expect(recall.content[0].text + client.stderr).not.toMatch(/fake-(form|project)-key/);
       } finally {
         await client.close();

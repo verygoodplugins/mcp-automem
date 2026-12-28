@@ -72,26 +72,23 @@ The hooks are pure bash+sed+grep — no Python or jq required.
 ### Cursor and Grok Bot
 
 The same directory carries `.cursor-plugin/plugin.json`, which Cursor and Grok
-Bot read before the Claude manifest. Its configuration form has four fields.
-Fill in one pair:
+Bot read before the Claude manifest. This plugin runs the local MCP server.
+Its configuration form has two fields:
 
 | Connection | Fields |
 |------------|--------|
 | Local MCP server | **AutoMem API URL** and **AutoMem API key** |
-| Remote MCP bridge | **Remote MCP URL**, plus **Remote MCP token** only if the bridge has no OAuth sign-in |
 
-If **Remote MCP URL** is filled, it wins and the API URL and key are not used.
-Leave the token blank to sign in with OAuth. If neither URL is filled and none is
-exported, memory calls are refused with a note that says what to set. Do not rely
-on a project's `.env` here: the server reads `.env` only from the folder it starts
-in, and the Cursor desktop app starts it in your home folder.
+For a remote MCP bridge, install [`automem-remote`](../automem-remote/README.md)
+instead. That plugin's server is HTTP only, so the host can offer remote OAuth.
+Enable only one of the two.
 
-The two **Remote MCP** fields are tested with the Cursor desktop app's plugin
-loader on macOS. We have not tested them on Grok Bot.
+If the API URL is not filled and none is exported, memory calls are refused with
+a note that says what to set. Do not rely on a project's `.env` here: the server
+reads `.env` only from the folder it starts in, and the Cursor desktop app starts
+it in your home folder.
 
-If the server shows `Invalid URL`, enter the full `https://` address in **Remote
-MCP URL**, or clear the field completely. A field with only spaces counts as
-filled.
+The remote plugin's **Remote MCP** fields have not been tested on Grok Bot.
 
 `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` exported in your environment override
 those two fields. Export both together:
@@ -103,17 +100,12 @@ those two fields. Export both together:
   and is not sent to a different exported URL.
 - An empty exported variable counts too, and hides the saved value. Remove it.
 
-The bridge fields come from the form. Exporting `AUTOMEM_MCP_URL` or
-`AUTOMEM_MCP_TOKEN` does nothing on macOS, where we tested it, or on Linux, which
-treats names the same way.
+Do not export `automem_api_url` or `automem_api_key` in lower case. Cursor takes
+those for what you saved in the form, so a saved key can go to the exported
+server.
 
-Do not export any of the four names in lower case, such as `automem_mcp_url` or
-`automem_api_url`. Cursor takes those for what you saved in the form, so a saved
-key or token can go to the exported server.
-
-Windows ignores case in variable names, so there we expect an export to replace a
-bridge field, and a saved API key to follow an exported API URL. We have not
-tested Windows.
+Windows ignores case in variable names, so there we expect a saved API key to
+follow an exported API URL. We have not tested Windows.
 
 The refusal without a URL and the rule for a saved key need version 0.20.0 or
 newer of the local MCP server (`@verygoodplugins/mcp-automem`). An older version
@@ -126,17 +118,18 @@ Cursor-native `sessionStart` hook (`cursor/hooks.json` and
 folder. Its `enabledTools` list leaves out `delete_memory`, but Cursor 3.36.4
 enables all six tools: switch that one off in Cursor if you do not want it.
 Claude Code ignores those files; Cursor ignores `hooks/hooks.json` because the
-manifest declares its own hooks. Cursor also loads the plugins you enabled in Claude Code, but
-`automem-remote` adds nothing there. The guided installer configures its local
-copy automatically. If you copy this directory by hand into
-`~/.cursor/plugins/local/automem`, configure the connection under Cursor →
-Customize → Automem → Configure.
+manifest declares its own hooks. Cursor also loads the plugins you enabled in
+Claude Code. The guided installer configures its local copy automatically. If you
+copy this directory by hand into `~/.cursor/plugins/local/automem`, configure the
+connection under Cursor → Customize → Automem → Configure.
 
 If you have AutoMem from a Cursor marketplace and the installer's copy (tagged
 **Local**), Cursor starts the marketplace one. Keep one of the two. If you keep the
 marketplace one, fill in its form before you remove the Local copy: a blank form
-uses the connection that is saved in the Local copy. If the marketplace form has no **Remote MCP URL** field, Cursor still shows the form it
-indexed earlier: refresh that marketplace, or remove it and add it again.
+uses the connection that is saved in the Local copy. If the marketplace still
+lists only one AutoMem plugin, or its form still has a **Remote MCP URL** field,
+Cursor is showing the catalog it indexed earlier: refresh that marketplace, or
+remove it and add it again.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
 that copy, not of the one in `~/.cursor/plugins/local/automem`. The Claude Code

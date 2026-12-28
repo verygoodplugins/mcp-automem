@@ -371,7 +371,7 @@ describe('unexpanded ${...} templates', () => {
         expect(endpoint).toMatch(
           /^The host passed no value for AUTOMEM_API_URL\. Memory calls are/
         );
-        expect(endpoint).toContain('Remote MCP URL');
+        expect(endpoint).toContain('AutoMem (remote)');
         // The copy of a plugin that one host loads from another can have no form.
         expect(endpoint).toContain('or export AUTOMEM_API_URL and AUTOMEM_API_KEY together');
         expect(endpoint).not.toMatch(/placeholder|fake-form-key/);

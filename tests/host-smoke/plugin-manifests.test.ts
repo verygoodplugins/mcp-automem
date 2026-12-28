@@ -63,6 +63,8 @@ describe('plugin manifest parity', () => {
     expect(Object.keys(mcp.mcpServers)).toEqual(['memory']);
     expect(cursor.mcpServers.memory.command).toBe(mcp.mcpServers.memory.command);
     expect(cursor.mcpServers.memory.args).toEqual(mcp.mcpServers.memory.args);
+    expect(cursor.mcpServers.memory).not.toHaveProperty('url');
+    expect(cursor.mcpServers.memory).not.toHaveProperty('headers');
     expect(Object.keys(cursor.mcpServers.memory.env).sort()).toEqual([
       'AUTOMEM_API_KEY',
       'AUTOMEM_API_URL',
@@ -71,6 +73,25 @@ describe('plugin manifest parity', () => {
       'AUTOMEM_FORM_API_URL',
       'AUTOMEM_REQUIRE_API_URL',
     ]);
+  });
+
+  it('the Cursor remote plugin is HTTP only, with no stdio fallback', () => {
+    const remote = readJson('plugins/automem-remote/.cursor-plugin/plugin.json');
+    expect(cursorCatalog.plugins.map((plugin: { name: string }) => plugin.name)).toEqual([
+      'automem',
+      'automem-remote',
+    ]);
+    expect(Object.keys(remote.mcpServers)).toEqual(['memory']);
+    expect(remote.mcpServers.memory.url).toBe('${automem_mcp_url:-}');
+    expect(remote.mcpServers.memory).not.toHaveProperty('command');
+    expect(remote.mcpServers.memory).not.toHaveProperty('args');
+    expect(remote.mcpServers.memory).not.toHaveProperty('env');
+    expect(remote.mcpServers.memory.headers).toEqual({ 'X-API-Key': '${automem_mcp_token:-}' });
+    expect(Object.keys(remote.variables.properties)).toEqual([
+      'AUTOMEM_MCP_URL',
+      'AUTOMEM_MCP_TOKEN',
+    ]);
+    expect([...remote.mcpServers.memory.enabledTools].sort()).toEqual(PLUGIN_ENABLED_TOOLS);
   });
 
   it('keeps the Claude automem plugin local, with its two inputs', () => {

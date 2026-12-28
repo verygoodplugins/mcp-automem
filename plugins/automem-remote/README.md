@@ -56,16 +56,26 @@ plugin, disable it:
 claude plugin disable automem@verygoodplugins-mcp-automem
 ```
 
-## Cursor
+## Cursor and Grok Bot
 
-Cursor also loads the plugins you enabled in Claude Code. This one adds nothing
-there: no server, rule, skill or hook.
+Cursor and Grok Bot list this plugin beside [`automem`](../automem/README.md).
+Install this one for a remote MCP bridge. Its form asks for **Remote MCP URL**
+and an optional **Remote MCP token**. Leave the token empty to sign in with
+OAuth. The server is HTTP only: there is no local `npx` fallback.
 
-To use your bridge in Cursor, use the
-[`automem`](../automem/README.md#cursor-and-grok-bot) plugin and fill in its
-**Remote MCP URL**. The marketplace plugin has that field, and so does a copy you
-make by hand in `~/.cursor/plugins/local/automem`. The copy that the guided
-installer makes has no form: `install --clients cursor --mcp-url <url>` connects it.
+Cursor also loads the plugins you enabled in Claude Code. Enable only one
+AutoMem plugin in each host.
+
+If the server shows `Invalid URL`, enter the full `https://` address in **Remote
+MCP URL**, or clear the field completely. A field with only spaces counts as
+filled.
+
+The bridge fields come from the form. Exporting `AUTOMEM_MCP_URL` or
+`AUTOMEM_MCP_TOKEN` does nothing on macOS, where we tested it, or on Linux, which
+treats names the same way. Do not export those names in lower case.
+
+The copy that the guided installer makes has no form:
+`install --clients cursor --mcp-url <url>` connects it.
 
 ## Tool names
 
