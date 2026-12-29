@@ -3,10 +3,9 @@ name: Real Clients
 # Runs the host tests against the real Claude Code, Codex and Copilot CLI. Everywhere else
 # these tests skip when the client is absent, and `npm test` installs none of them.
 #
-# Each client runs twice. A failure with the pinned version points at the change. A failure with
-# only the newest release points at the client, so it shows on the pull request but does not fail
-# the workflow: never make a `latest` job a required check. When `latest` passes, raise the pins
-# by hand: Dependabot does not read them.
+# Each client has two jobs, and a failure of either fails the workflow. A failure with the pinned
+# version points at the change. A failure with only the newest release points at the client. When
+# `latest` passes, raise the pins by hand: Dependabot does not read them.
 on:
   # Not filtered by path: the tests use much of src/, plugins/ and the lockfile.
   pull_request:
@@ -22,7 +21,6 @@ jobs:
     name: ${{ matrix.client.name }} (${{ matrix.release }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.release == 'latest' }}
     strategy:
       fail-fast: false
       matrix:
