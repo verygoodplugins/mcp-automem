@@ -29,6 +29,8 @@ function runWithoutClient(client: string, tests: string) {
     env: {
       ...process.env,
       NO_COLOR: '1',
+      // Hermes is also looked for in the home folder.
+      HOME: bin,
       PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       TEST_FILES: tests,
     },
@@ -37,13 +39,12 @@ function runWithoutClient(client: string, tests: string) {
 }
 
 describe('Real client workflow', () => {
-  // Codex is the case where only some of the tests skip.
+  // Codex is the case where only some of the tests skip. The tests of a client may also refuse to
+  // start, so this does not look for a number of skipped tests.
   it.each(clients)(
-    'fails for $name when its tests skip',
+    'fails for $name when the client does not start',
     ({ command: client, tests }) => {
       const { status, output } = runWithoutClient(client, tests);
-      expect(output).toMatch(/\d+ skipped/);
-      expect(output).not.toMatch(/\d+ failed/);
       expect(output).toContain('must execute tests without skips');
       expect(status, output).toBe(1);
     },
