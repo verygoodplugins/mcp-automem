@@ -10,8 +10,7 @@ const job = parse(readFileSync('.github/workflows/real-clients.yml', 'utf8')).jo
 const command: string = job.steps.find(
   (step: { name?: string }) => step.name === 'Require the real-client tests without skips'
 ).run;
-const clients: Array<{ client: string; command: string; tests: string }> =
-  job.strategy.matrix.include;
+const clients: Array<{ name: string; command: string; tests: string }> = job.strategy.matrix.client;
 const directories: string[] = [];
 
 afterEach(() => {
@@ -40,7 +39,7 @@ function runWithoutClient(client: string, tests: string) {
 describe('Real client workflow', () => {
   // Codex is the case where only some of the tests skip.
   it.each(clients)(
-    'fails for $client when its tests skip',
+    'fails for $name when its tests skip',
     ({ command: client, tests }) => {
       const { status, output } = runWithoutClient(client, tests);
       expect(output).toMatch(/\d+ skipped/);

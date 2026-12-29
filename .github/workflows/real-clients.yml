@@ -3,16 +3,15 @@ name: Real Clients
 # Runs the host tests against the real Claude Code, Codex and Copilot CLI. Everywhere else
 # these tests skip when the client is absent, and `npm test` installs none of them.
 #
-# Pull requests use the pinned versions below, so a failure points at the change. The weekly
-# and manual runs use the newest release, so a failure there points at the client. When one of
-# those passes, raise the pins by hand: Dependabot does not read them.
+# Each client runs twice. A failure with the pinned version points at the change. A failure with
+# only the newest release points at the client, so it shows on the pull request but does not fail
+# the workflow: never make a `latest` job a required check. When `latest` passes, raise the pins
+# by hand: Dependabot does not read them.
 on:
   # Not filtered by path: the tests use much of src/, plugins/ and the lockfile.
   pull_request:
   merge_group:
     types: [checks_requested]
-  schedule:
-    - cron: '17 6 * * 1' # Weekly on Monday
   workflow_dispatch:
 
 permissions:
@@ -20,26 +19,28 @@ permissions:
 
 jobs:
   real-client:
-    name: ${{ matrix.client }}
+    name: ${{ matrix.client.name }} (${{ matrix.release }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    continue-on-error: ${{ matrix.release == 'latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - client: Claude Code
+        release: [pinned, latest]
+        client:
+          - name: Claude Code
             command: claude
             package: '@anthropic-ai/claude-code'
             version: 2.1.358
             tests: >-
               tests/host-smoke/claude-plugin-validate.test.ts
               tests/host-smoke/claude-remote-real-host.test.ts
-          - client: Codex
+          - name: Codex
             command: codex
             package: '@openai/codex'
             version: 0.180.0
             tests: tests/host-smoke/codex-real-host.test.ts
-          - client: Copilot CLI
+          - name: Copilot CLI
             command: copilot
             package: '@github/copilot'
             version: 1.0.129
@@ -59,9 +60,9 @@ jobs:
 
       - name: Install the client
         env:
-          CLIENT_COMMAND: ${{ matrix.command }}
-          CLIENT_PACKAGE: ${{ matrix.package }}
-          CLIENT_VERSION: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'latest' || matrix.version }}
+          CLIENT_COMMAND: ${{ matrix.client.command }}
+          CLIENT_PACKAGE: ${{ matrix.client.package }}
+          CLIENT_VERSION: ${{ matrix.release == 'latest' && 'latest' || matrix.client.version }}
         run: |
           npm install --global "$CLIENT_PACKAGE@$CLIENT_VERSION"
           "$CLIENT_COMMAND" --version
@@ -71,7 +72,7 @@ jobs:
       # Vitest would leave out without a message.
       - name: Require the real-client tests without skips
         env:
-          TEST_FILES: ${{ matrix.tests }}
+          TEST_FILES: ${{ matrix.client.tests }}
         run: |
           ls $TEST_FILES
           npx vitest run $TEST_FILES --reporter=verbose --reporter=./scripts/integration-reporter.ts
