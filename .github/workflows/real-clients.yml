@@ -1,6 +1,6 @@
 name: Real Clients
 
-# Runs the host tests against the real Claude Code, Codex and Copilot CLI. Everywhere else
+# Runs the host tests against the real Claude Code, Codex, Copilot CLI and Hermes. Everywhere else
 # these tests skip when the client is absent, and `npm test` installs none of them.
 #
 # Each client has two jobs, and a failure of either fails the workflow. A failure with the pinned
@@ -43,6 +43,11 @@ jobs:
             package: '@github/copilot'
             version: 1.0.129
             tests: tests/host-smoke/copilot-cli-real-host.test.ts
+          # Not on npm: the `hermes-agent` package there is not from Nous Research.
+          - name: Hermes
+            command: hermes
+            version: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # v1.1.2
+            tests: tests/host-smoke/hermes-real-host.test.ts
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -56,14 +61,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install the client
+      - name: Install the client from npm
+        if: matrix.client.package
         env:
-          CLIENT_COMMAND: ${{ matrix.client.command }}
           CLIENT_PACKAGE: ${{ matrix.client.package }}
           CLIENT_VERSION: ${{ matrix.release == 'latest' && 'latest' || matrix.client.version }}
+        run: npm install --global "$CLIENT_PACKAGE@$CLIENT_VERSION"
+
+      # Without a commit, the installer takes the newest stable release.
+      - name: Install Hermes
+        if: matrix.client.name == 'Hermes'
+        env:
+          HERMES_COMMIT: ${{ matrix.release == 'pinned' && matrix.client.version || '' }}
         run: |
-          npm install --global "$CLIENT_PACKAGE@$CLIENT_VERSION"
-          "$CLIENT_COMMAND" --version
+          curl -fsSL "https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT:-main}/scripts/install.sh" -o "$RUNNER_TEMP/install-hermes.sh"
+          bash "$RUNNER_TEMP/install-hermes.sh" --non-interactive --skip-browser --skip-computer-use --no-gateway-service ${HERMES_COMMIT:+--commit "$HERMES_COMMIT"}
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Show the client version
+        env:
+          CLIENT_COMMAND: ${{ matrix.client.command }}
+        run: '"$CLIENT_COMMAND" --version'
 
       # The reporter fails the run when any test was skipped. That also covers a client that is
       # installed but that a test finds too old or too slow. `ls` fails on a renamed file, which
