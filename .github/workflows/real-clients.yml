@@ -1,7 +1,7 @@
 name: Real Clients
 
-# Runs the host tests against the real Claude Code, Codex, Copilot CLI and Hermes. Everywhere else
-# these tests skip when the client is absent, and `npm test` installs none of them.
+# Runs the host tests against the real Claude Code, Codex, Copilot CLI, Grok Build, Cursor and
+# Hermes. Everywhere else these tests skip when the client is absent, and `npm test` installs none.
 #
 # Each client has two jobs, and a failure of either fails the workflow. A failure with the pinned
 # version points at the change. A failure with only the newest release points at the client. When
@@ -43,6 +43,21 @@ jobs:
             package: '@github/copilot'
             version: 1.0.129
             tests: tests/host-smoke/copilot-cli-real-host.test.ts
+          - name: Grok Build
+            command: grok
+            package: '@xai-official/grok'
+            version: 1.0.122
+            tests: tests/host-smoke/grok-real-host.test.ts
+          # The desktop app has the plugin loader, which Grok Bot uses too. The CLI is separate.
+          - name: Cursor
+            command: cursor-agent
+            desktop: https://downloads.cursor.com/production/5c09263f429eb7cf507fe340eafd085d06af34b3/linux/x64/deb/amd64/deb/cursor_3.36.17_amd64.deb
+            cli: https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz
+            tests: >-
+              tests/host-smoke/cursor-real-host.test.ts
+              tests/host-smoke/cursor-transport-switch.test.ts
+              tests/host-smoke/cursor-welcome.test.ts
+              tests/host-smoke/grok-bot-plugin.test.ts
           # Not on npm: the `hermes-agent` package there is not from Nous Research.
           - name: Hermes
             command: hermes
@@ -67,6 +82,36 @@ jobs:
           CLIENT_PACKAGE: ${{ matrix.client.package }}
           CLIENT_VERSION: ${{ matrix.release == 'latest' && 'latest' || matrix.client.version }}
         run: npm install --global "$CLIENT_PACKAGE@$CLIENT_VERSION"
+
+      # The tests look for the desktop app where a Mac has it. It is unpacked but never started.
+      - name: Install Cursor
+        if: matrix.client.name == 'Cursor'
+        env:
+          DESKTOP_URL: ${{ matrix.release == 'pinned' && matrix.client.desktop || '' }}
+          CLI_URL: ${{ matrix.release == 'pinned' && matrix.client.cli || '' }}
+        run: |
+          cd "$RUNNER_TEMP"
+          if [ -z "$DESKTOP_URL" ]; then
+            curl -fsSL 'https://cursor.com/api/download?platform=linux-x64&releaseTrack=stable' -o cursor.json
+            DESKTOP_URL="$(node -p 'JSON.parse(fs.readFileSync("cursor.json")).debUrl')"
+          fi
+          curl -fsSL "$DESKTOP_URL" -o cursor.deb
+          dpkg-deb -x cursor.deb cursor
+          app="$PWD/cursor/usr/share/cursor/resources/app"
+          echo "Cursor desktop $(node -p 'require(process.argv[1]).version' "$app/product.json")"
+          sudo mkdir -p /Applications/Cursor.app/Contents/Resources
+          sudo ln -s "$app" /Applications/Cursor.app/Contents/Resources/app
+
+          if [ -n "$CLI_URL" ]; then
+            curl -fsSL "$CLI_URL" -o cursor-cli.tar.gz
+            mkdir -p cursor-cli "$HOME/.local/bin"
+            tar --strip-components=1 -xzf cursor-cli.tar.gz -C cursor-cli
+            ln -s "$PWD/cursor-cli/cursor-agent" "$HOME/.local/bin/cursor-agent"
+          else
+            curl -fsSL https://cursor.com/install -o install-cursor.sh
+            bash install-cursor.sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Without a commit, the installer takes the newest stable release.
       - name: Install Hermes
