@@ -73,19 +73,56 @@ describe('Claude listing', () => {
     ]);
   });
 
-  it('keeps logo out of the Claude catalog and in the Cursor one', () => {
+  it('keeps logo out of the Claude catalog; Cursor catalog entries stay schema-thin', () => {
     expect(JSON.stringify(renderClaudeMarketplace('1.2.3'))).not.toMatch(/"(logo|icon)"/);
     const cursor = renderCursorMarketplace({ shape: 'switching' });
     expect(cursor.name).toBe('verygoodplugins-mcp-automem');
+    expect(cursor.owner).toEqual({
+      name: 'Very Good Plugins',
+      email: 'info@verygoodplugins.com',
+    });
     expect(cursor.plugins).toEqual([
-      expect.objectContaining({
+      {
         name: 'automem',
         source: './plugins/automem',
-        displayName: 'AutoMem',
-        logo: 'assets/icon.svg',
-      }),
+        description:
+          'Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.',
+      },
     ]);
-    expect(renderCursorMarketplace({ shape: 'two-plugin' }).plugins).toHaveLength(2);
+    expect(renderCursorMarketplace({ shape: 'two-plugin' }).plugins).toEqual([
+      {
+        name: 'automem',
+        source: './plugins/automem',
+        description:
+          'Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.',
+      },
+      {
+        name: 'automem-remote',
+        source: './plugins/automem-remote',
+        description:
+          'Persistent memory across conversations through your remote AutoMem MCP bridge.',
+      },
+    ]);
+  });
+
+  it('omits author.url from Cursor plugin manifests and keeps it on Claude', () => {
+    expect(renderClaudeManifest('1.2.3').author).toEqual({
+      name: 'Very Good Plugins',
+      email: 'info@verygoodplugins.com',
+      url: 'https://github.com/verygoodplugins',
+    });
+    expect(renderCursorManifest('1.2.3').author).toEqual({
+      name: 'Very Good Plugins',
+      email: 'info@verygoodplugins.com',
+    });
+    expect(renderCursorRemoteManifest('1.2.3').author).toEqual({
+      name: 'Very Good Plugins',
+      email: 'info@verygoodplugins.com',
+    });
+    expect(renderCursorManifest('1.2.3')).toMatchObject({
+      displayName: 'AutoMem',
+      logo: 'assets/icon.svg',
+    });
   });
 });
 

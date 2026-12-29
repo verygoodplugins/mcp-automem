@@ -39,7 +39,9 @@ describe('plugin manifest parity', () => {
     for (const key of ['name', 'version', 'description', 'license', 'homepage', 'repository']) {
       expect(cursor[key], key).toBe(claude[key]);
     }
-    expect(cursor.author).toEqual(claude.author);
+    expect(cursor.author).toEqual({ name: claude.author.name, email: claude.author.email });
+    expect(claude.author).toHaveProperty('url');
+    expect(cursor.author).not.toHaveProperty('url');
     expect(cursor.keywords).toEqual(claude.keywords);
     expect(catalog.plugins[0]).toMatchObject({
       name: claude.name,
@@ -48,11 +50,14 @@ describe('plugin manifest parity', () => {
       displayName: claude.displayName,
     });
     expect(cursorCatalog.name).toBe(catalog.name);
-    expect(cursorCatalog.plugins[0]).toMatchObject({
+    expect(cursorCatalog.owner).toEqual({
+      name: cursor.author.name,
+      email: cursor.author.email,
+    });
+    expect(cursorCatalog.plugins[0]).toEqual({
       name: cursor.name,
+      source: './plugins/automem',
       description: cursor.description,
-      displayName: cursor.displayName,
-      logo: cursor.logo,
     });
     expect(claude.displayName).toBe(cursor.displayName);
     expect(claude.version).toBe(pkg.version);

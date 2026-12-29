@@ -4,8 +4,7 @@
   "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
   "author": {
     "name": "Very Good Plugins",
-    "email": "info@verygoodplugins.com",
-    "url": "https://github.com/verygoodplugins"
+    "email": "info@verygoodplugins.com"
   },
   "homepage": "https://automem.ai",
   "repository": "https://github.com/verygoodplugins/mcp-automem",

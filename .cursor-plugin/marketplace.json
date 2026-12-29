@@ -2,8 +2,7 @@
   "name": "verygoodplugins-mcp-automem",
   "owner": {
     "name": "Very Good Plugins",
-    "email": "info@verygoodplugins.com",
-    "url": "https://github.com/verygoodplugins"
+    "email": "info@verygoodplugins.com"
   },
   "metadata": {
     "description": "AutoMem for Cursor and Grok Bot: persistent memory for AI assistants."
@@ -12,48 +11,12 @@
     {
       "name": "automem",
       "source": "./plugins/automem",
-      "displayName": "AutoMem",
-      "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
-      "author": {
-        "name": "Very Good Plugins",
-        "email": "info@verygoodplugins.com",
-        "url": "https://github.com/verygoodplugins"
-      },
-      "homepage": "https://automem.ai",
-      "repository": "https://github.com/verygoodplugins/mcp-automem",
-      "license": "MIT",
-      "keywords": [
-        "memory",
-        "context",
-        "automem",
-        "mcp",
-        "persistence",
-        "knowledge-graph"
-      ],
-      "logo": "assets/icon.svg"
+      "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem."
     },
     {
       "name": "automem-remote",
       "source": "./plugins/automem-remote",
-      "displayName": "AutoMem (remote)",
-      "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
-      "author": {
-        "name": "Very Good Plugins",
-        "email": "info@verygoodplugins.com",
-        "url": "https://github.com/verygoodplugins"
-      },
-      "homepage": "https://automem.ai",
-      "repository": "https://github.com/verygoodplugins/mcp-automem",
-      "license": "MIT",
-      "keywords": [
-        "memory",
-        "context",
-        "automem",
-        "mcp",
-        "persistence",
-        "knowledge-graph"
-      ],
-      "logo": "assets/icon.svg"
+      "description": "Persistent memory across conversations through your remote AutoMem MCP bridge."
     }
   ]
 }

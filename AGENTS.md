@@ -64,7 +64,16 @@ if a generated one is missing.
 a catalog: change `src/plugin-packages/` and run `npm run build`.**
 
 - `metadata.ts` holds the names, copy, links, form fields and enabled tools. `manifests.ts` has
-  one renderer per host. `files.ts` lists the outputs.
+ one renderer per host. `files.ts` lists the outputs.
+- Cursor's official schemas (`schemas/cursor/marketplace.schema.json` and
+ `plugin.schema.json`, copied from
+ https://github.com/cursor/plugins/tree/main/schemas) reject unknown properties. The Cursor
+ marketplace catalog may list only `name`, `source` and `description` on each plugin entry
+ (plus optional `minClientVersions`); `owner` may have only `name` and `email`. Each Cursor
+ `plugin.json` may keep listing fields such as `displayName` and `logo`, but `author` may
+ have only `name` and `email`. Claude Code's `.claude-plugin` manifests keep `author.url`.
+ `tests/host-smoke/cursor-plugin-schema.test.ts` validates the generated Cursor files
+ against the vendored schemas.
 - `plugins/automem/` is the source for the skill, commands, hooks and scripts. The build copies
   them into `plugins/automem-remote/` and deletes anything there that it did not write.
 - Versions come from `package.json`. A new manifest with a `version` needs a `json`
