@@ -43,13 +43,13 @@ jobs:
             package: '@github/copilot'
             version: 1.0.129
             tests: tests/host-smoke/copilot-cli-real-host.test.ts
-          - name: Grok Build
+          - name: Grok Build CLI
             command: grok
             package: '@xai-official/grok'
             version: 1.0.122
             tests: tests/host-smoke/grok-real-host.test.ts
           # The desktop app has the plugin loader, which Grok Bot uses too. The CLI is separate.
-          - name: Cursor
+          - name: Grok Build desktop (Cursor)
             command: cursor-agent
             desktop: https://downloads.cursor.com/production/5c09263f429eb7cf507fe340eafd085d06af34b3/linux/x64/deb/amd64/deb/cursor_3.36.17_amd64.deb
             cli: https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz
@@ -85,7 +85,7 @@ jobs:
 
       # The tests look for the desktop app where a Mac has it. It is unpacked but never started.
       - name: Install Cursor
-        if: matrix.client.name == 'Cursor'
+        if: matrix.client.name == 'Grok Build desktop (Cursor)'
         env:
           DESKTOP_URL: ${{ matrix.release == 'pinned' && matrix.client.desktop || '' }}
           CLI_URL: ${{ matrix.release == 'pinned' && matrix.client.cli || '' }}
