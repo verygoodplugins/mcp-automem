@@ -18,6 +18,15 @@ import {
 export type JsonObject = Record<string, unknown>;
 export type ClaudePluginName = 'automem' | 'automem-remote';
 
+/**
+ * Cursor's plugin and marketplace schemas allow only `name` and `email` on author/owner
+ * (`additionalProperties: false`). Claude Code may keep `author.url`.
+ */
+const CURSOR_AUTHOR = {
+  name: PACKAGE_METADATA.author.name,
+  email: PACKAGE_METADATA.author.email,
+} as const;
+
 /** The fields every plugin manifest starts with, in the order they are printed. */
 function sharedFields(version: string): JsonObject {
   return {
@@ -30,6 +39,11 @@ function sharedFields(version: string): JsonObject {
     license: PACKAGE_METADATA.license,
     keywords: PACKAGE_METADATA.keywords,
   };
+}
+
+/** Same listing fields as `sharedFields`, with Cursor's author shape. */
+function cursorSharedFields(version: string): JsonObject {
+  return { ...sharedFields(version), author: CURSOR_AUTHOR };
 }
 
 /** What sets the remote-only sibling apart from `automem`, in every host's manifest. */
@@ -127,7 +141,7 @@ export function renderCursorManifest(
   const remote = switching ? cursorRemote(sendTokenHeader) : { server: {}, variables: {} };
   const local = switching ? CURSOR_LOCAL_VARIABLES : CURSOR_LOCAL_ONLY_VARIABLES;
   return cursorManifest(
-    { ...sharedFields(version), displayName: PACKAGE_METADATA.displayName },
+    { ...cursorSharedFields(version), displayName: PACKAGE_METADATA.displayName },
     { ...local, ...remote.variables },
     {
       ...remote.server,
@@ -163,7 +177,7 @@ export function renderCursorRemoteManifest(
   options: Partial<CursorRenderOptions> = {}
 ): JsonObject {
   const { shape = CURSOR_PLUGIN_SHAPE, sendTokenHeader = CURSOR_SEND_TOKEN_HEADER } = options;
-  const identity = { ...sharedFields(version), ...REMOTE_IDENTITY };
+  const identity = { ...cursorSharedFields(version), ...REMOTE_IDENTITY };
   if (shape === 'switching') {
     const nothing = { mcpServers: {}, hooks: {}, rules: [], skills: [], commands: [] };
     return { ...identity, logo: 'assets/icon.svg', ...nothing };
@@ -211,18 +225,17 @@ export function renderClaudeMarketplace(version: string): JsonObject {
   };
 }
 
-function cursorCatalogEntry(name: string, displayName: string, description: string): JsonObject {
+/**
+ * Cursor's marketplace schema allows only `name`, `source`, `description` and
+ * `minClientVersions` on each `plugins[]` entry (`additionalProperties: false`). Display
+ * name, author, homepage, repository, license, keywords and logo belong on the plugin's
+ * own `.cursor-plugin/plugin.json`, which Cursor merges with the catalog entry.
+ */
+function cursorCatalogEntry(name: string, description: string): JsonObject {
   return {
     name,
     source: `./plugins/${name}`,
-    displayName,
     description,
-    author: PACKAGE_METADATA.author,
-    homepage: PACKAGE_LINKS.homepage,
-    repository: PACKAGE_LINKS.repository,
-    license: PACKAGE_METADATA.license,
-    keywords: PACKAGE_METADATA.keywords,
-    logo: 'assets/icon.svg',
   };
 }
 
@@ -232,25 +245,15 @@ function cursorCatalogEntry(name: string, displayName: string, description: stri
  */
 export function renderCursorMarketplace(options: Partial<CursorRenderOptions> = {}): JsonObject {
   const { shape = CURSOR_PLUGIN_SHAPE } = options;
-  const plugins = [
-    cursorCatalogEntry(
-      PACKAGE_METADATA.name,
-      PACKAGE_METADATA.displayName,
-      PACKAGE_METADATA.description
-    ),
-  ];
+  const plugins = [cursorCatalogEntry(PACKAGE_METADATA.name, PACKAGE_METADATA.description)];
   if (shape === 'two-plugin') {
     plugins.push(
-      cursorCatalogEntry(
-        PACKAGE_METADATA.remoteName,
-        PACKAGE_METADATA.remoteDisplayName,
-        PACKAGE_METADATA.remoteDescription
-      )
+      cursorCatalogEntry(PACKAGE_METADATA.remoteName, PACKAGE_METADATA.remoteDescription)
     );
   }
   return {
     name: PACKAGE_METADATA.marketplaceName,
-    owner: PACKAGE_METADATA.author,
+    owner: CURSOR_AUTHOR,
     metadata: {
       description: 'AutoMem for Cursor and Grok Bot: persistent memory for AI assistants.',
     },

@@ -22,14 +22,15 @@ describe('Grok Bot plugin contract', () => {
     );
     expect(manifest.name).toBe('automem');
     expect(manifest.displayName).toBe('AutoMem');
-    expect(catalog.plugins[0]).toMatchObject({
+    expect(catalog.plugins[0]).toEqual({
       name: manifest.name,
-      displayName: manifest.displayName,
-      logo: manifest.logo,
+      source: './plugins/automem',
+      description: manifest.description,
     });
-    expect(catalog.plugins[1]).toMatchObject({
+    expect(catalog.plugins[1]).toEqual({
       name: 'automem-remote',
-      displayName: 'AutoMem (remote)',
+      source: './plugins/automem-remote',
+      description: 'Persistent memory across conversations through your remote AutoMem MCP bridge.',
     });
     expect(manifest.description).not.toMatch(/deprecated/i);
     expect(fs.readFileSync(path.join(PLUGIN, manifest.logo), 'utf8')).toBe(
