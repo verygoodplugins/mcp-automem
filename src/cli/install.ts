@@ -452,8 +452,7 @@ export type CursorLocalPluginPlan = {
 };
 
 export const CURSOR_UNINSTALL_COMMAND = `${AUTOMEM_NPX_COMMAND} uninstall cursor`;
-const GROK_BOT_PLUGIN_STEP =
-  'For Grok Bot (mobile), add AutoMem (remote) in Grok Bot under Settings → Plugins, enter your Remote MCP URL, and sign in with OAuth. For a local MCP server on the Bot computer, add AutoMem and enter your REST URL and key. The `grok` command configured here is the Grok Build CLI; Grok Bot does not read its config.';
+const GROK_BOT_STEP = `Grok Bot (desktop and mobile) is set up separately. The \`grok\` command configured here is the Grok Build CLI. Steps for Grok Bot: ${CLIENT_GUIDES.grok}#grok-bot`;
 
 // Re-exported so existing importers (and the CLI surface) keep one entry point,
 // while the definitions themselves stay dependency-free in ./clients.js.
@@ -1872,12 +1871,14 @@ export function buildInstallPlan(params: {
         actions.push(cursorLocalPluginAction(params.cursorLocalPlugin));
       }
       if (client === 'grok' && !connection) {
-        // `grok` is the Grok Build CLI. Grok Bot (mobile) installs the shared plugin
-        // through its own catalog, which no CLI can drive, so it is a guided step.
+        // `grok` is the Grok Build CLI. Grok Bot (desktop and mobile) is set up in its own
+        // apps or through Cursor, which no CLI here can drive, so it is a guided step. The
+        // step names no route and no screen of the app. The guide holds those, because it
+        // can be corrected without a release.
         actions.push({
           kind: 'manual-step',
-          title: 'Grok Bot plugin (optional, mobile)',
-          detail: GROK_BOT_PLUGIN_STEP,
+          title: 'Grok Bot (optional)',
+          detail: GROK_BOT_STEP,
           client,
           paths: [],
         });
