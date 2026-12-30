@@ -51,7 +51,7 @@ import {
   type CodexPaths,
 } from './codex-config.js';
 import { COPILOT_RULES_END, COPILOT_RULES_START } from './copilot.js';
-import { stripHermesRulesFromFile } from './hermes.js';
+import { sameRulesFile, stripHermesRulesFromFile } from './hermes.js';
 import {
   copyConfigBackup,
   inlineTokenNote,
@@ -419,11 +419,13 @@ async function uninstallHermes(options: UninstallOptions): Promise<UninstallResu
     log(`ℹ️  No Hermes config at ${paths.configPath}`, options.quiet);
   }
 
+  // Check before deleting a block-only SOUL.md, which may itself be a symlink.
+  const migrateCodex = !options.rulesPath && !sameRulesFile(paths.soulPath, paths.agentsPath);
   for (const rulesFile of rulesFiles) {
     const result = stripHermesRulesFromFile(rulesFile, {
       dryRun: options.dryRun,
       quiet: options.quiet,
-      legacyCodex: !options.rulesPath && rulesFile === paths.agentsPath,
+      legacyCodex: migrateCodex && rulesFile === paths.agentsPath,
     });
     if (result === 'stripped' || result === 'removed') didChange = true;
     if (result === 'absent' && rulesFiles.length === 1) {

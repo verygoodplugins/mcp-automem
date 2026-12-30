@@ -21,9 +21,9 @@ import {
   removeEnvContentKeys,
   readSavedApi,
   resolveLocalApi,
+  sameFile,
   sameMcpUrl,
   scanMarkedBlock,
-  stripMarkedBlock,
   upsertMarkedBlock,
   withBackupNote,
   withUserSettings,
@@ -112,17 +112,20 @@ const HERMES_RULES_MARKERS: MarkedBlockMarkers = {
   end: HERMES_RULES_END,
 };
 
-function upsertRulesWithMarkers(existing: string | null, block: string, rulesPath: string): string {
-  if (!existing) {
-    return upsertMarkedBlock(null, block, HERMES_RULES_MARKERS, rulesPath);
+// Remove only the marked text and its separator. stripMarkedBlock also collapses blank
+// lines throughout the file, which would change the user's Markdown outside our block.
+function withoutRules(raw: string, markers: MarkedBlockMarkers): string {
+  let remaining = raw;
+  let kept = '';
+  for (;;) {
+    const scan = scanMarkedBlock(remaining, markers);
+    if (!scan.paired) return kept + remaining;
+    const before = remaining.slice(0, scan.startIndex);
+    remaining = remaining.slice(scan.endIndex + markers.end.length).replace(/^\r?\n/, '');
+    // Drop the installer's separator only if it isn't the sole paragraph break.
+    const extra = before.endsWith('\n\n') && (!remaining || remaining.startsWith('\n'));
+    kept += extra ? before.slice(0, -1) : before;
   }
-  // Hermes used to install the Codex rules into this same file. Dropping that block is
-  // a best-effort migration, so a malformed Codex pair is left alone rather than made
-  // fatal — the Hermes block is what this run is responsible for, and refusing the
-  // install over someone else's stray marker helps nobody.
-  const codexScan = scanMarkedBlock(existing, CODEX_RULES_MARKERS);
-  const cleaned = codexScan.paired ? stripMarkedBlock(existing, CODEX_RULES_MARKERS) : existing;
-  return upsertMarkedBlock(cleaned, block, HERMES_RULES_MARKERS, rulesPath);
 }
 
 type EnvFileOptions = Pick<CommonOptions, 'dryRun' | 'quiet'> & {
@@ -150,12 +153,15 @@ export function stripHermesRulesFromFile(
   if (!fs.existsSync(filePath)) return 'absent';
   const raw = fs.readFileSync(filePath, 'utf8');
   const hermesScan = scanMarkedBlock(raw, HERMES_RULES_MARKERS);
-  const codexPaired =
-    Boolean(options.legacyCodex) && scanMarkedBlock(raw, CODEX_RULES_MARKERS).paired;
-  if (hermesScan.absent && !codexPaired) return 'absent';
-  if (!hermesScan.absent && !hermesScan.paired) {
+  const codexScan = options.legacyCodex ? scanMarkedBlock(raw, CODEX_RULES_MARKERS) : undefined;
+  if (hermesScan.absent && (!codexScan || codexScan.absent)) return 'absent';
+  for (const [scan, markers] of [
+    [hermesScan, HERMES_RULES_MARKERS],
+    [codexScan, CODEX_RULES_MARKERS],
+  ] as const) {
+    if (!scan || scan.absent || scan.paired) continue;
     log(
-      `⚠️  Left ${filePath} untouched — ${describeMarkedBlockDefect(hermesScan, HERMES_RULES_MARKERS)}. ` +
+      `⚠️  Left ${filePath} untouched — ${describeMarkedBlockDefect(scan, markers)}. ` +
         'Remove the AutoMem block by hand.',
       options.quiet
     );
@@ -166,25 +172,29 @@ export function stripHermesRulesFromFile(
     return 'dry-run';
   }
 
-  let next = hermesScan.absent ? raw : stripMarkedBlock(raw, HERMES_RULES_MARKERS);
-  if (codexPaired) next = stripMarkedBlock(next, CODEX_RULES_MARKERS);
+  let next = withoutRules(raw, HERMES_RULES_MARKERS);
+  if (codexScan?.paired) next = withoutRules(next, CODEX_RULES_MARKERS);
   const backup = backupPath(filePath);
   fs.copyFileSync(filePath, backup);
-  const trimmed = next.trim();
-  if (!trimmed) {
+  if (!next.trim()) {
     fs.unlinkSync(filePath);
     log(`🗑️  Removed ${filePath} (it held only the AutoMem block)`, options.quiet);
     log(`   Backup: ${backup}`, options.quiet);
     return 'removed';
   }
-  fs.writeFileSync(filePath, `${trimmed}\n`, 'utf8');
+  fs.writeFileSync(filePath, next, 'utf8');
   log(`🗑️  Stripped AutoMem block from ${filePath}`, options.quiet);
   log(`   Backup: ${backup}`, options.quiet);
   return 'stripped';
 }
 
-function samePath(a: string, b: string): boolean {
-  return path.resolve(a) === path.resolve(b);
+export function sameRulesFile(a: string, b: string): boolean {
+  if (sameFile(a, b)) return true;
+  if (!fs.existsSync(a) || !fs.existsSync(b)) return false;
+  // Hard links share an inode even when their real paths differ.
+  const left = fs.statSync(a, { throwIfNoEntry: false });
+  const right = fs.statSync(b, { throwIfNoEntry: false });
+  return !!left && !!right && left.dev === right.dev && left.ino === right.ino;
 }
 
 /**
@@ -445,7 +455,14 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     HERMES_MODE_RULES: renderHermesModeRules(mode),
   });
   const existingContent = fs.existsSync(rulesPath) ? fs.readFileSync(rulesPath, 'utf8') : null;
-  const finalContent = upsertRulesWithMarkers(existingContent, processed, rulesPath);
+  // Only the old default file ever received Codex rules from the Hermes installer.
+  const legacyTarget =
+    sameRulesFile(rulesPath, paths.agentsPath) && !sameRulesFile(rulesPath, paths.soulPath);
+  const base =
+    legacyTarget && existingContent
+      ? withoutRules(existingContent, CODEX_RULES_MARKERS)
+      : existingContent;
+  const finalContent = upsertMarkedBlock(base, processed, HERMES_RULES_MARKERS, rulesPath);
 
   if (mode !== 'provider' && (connection || (remoteThere && !kept))) {
     assertReplaceableMcpServer(paths.configPath, HERMES_MCP_SERVER_NAME, {
@@ -647,12 +664,12 @@ export async function applyHermesSetup(options: HermesSetupOptions): Promise<Hos
     removeOwnedFiles(paths.home, [], { dryRun: cliOptions.dryRun, unreadableRecord: true });
   }
 
-  const createdSoul = samePath(rulesPath, paths.soulPath) && existingContent === null;
+  const createdSoul = sameFile(rulesPath, paths.soulPath) && existingContent === null;
   writeFileWithBackup(rulesPath, finalContent, cliOptions);
 
   // Earlier releases wrote the rules to <HERMES_HOME>/AGENTS.md, which Hermes never
   // loads. Drop that dead block now that the rules live where Hermes reads them.
-  if (!samePath(rulesPath, paths.agentsPath)) {
+  if (!sameRulesFile(rulesPath, paths.agentsPath)) {
     stripHermesRulesFromFile(paths.agentsPath, { ...cliOptions, legacyCodex: true });
   }
 

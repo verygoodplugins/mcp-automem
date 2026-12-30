@@ -432,6 +432,85 @@ describe('hermes setup handler', () => {
     expect(fs.readFileSync(soulPath, 'utf8')).toBe(afterSwitch);
   });
 
+  const codexRules =
+    '<!-- BEGIN AUTOMEM CODEX RULES -->\nactive\n<!-- END AUTOMEM CODEX RULES -->\n';
+
+  it.skipIf(process.platform === 'win32')('ignores a loop at the legacy path', async () => {
+    fs.symlinkSync('AGENTS.md', path.join(tmpDir, 'AGENTS.md'));
+    await applyHermesSetup({ targetDir: tmpDir, quiet: true, endpoint: 'https://api.example' });
+    expect(fs.readFileSync(path.join(tmpDir, 'SOUL.md'), 'utf8')).toContain(
+      'BEGIN AUTOMEM HERMES RULES'
+    );
+  });
+
+  it('migrates Codex rules through a hard link to the legacy file', async () => {
+    const rulesPath = path.join(tmpDir, 'other.md');
+    fs.writeFileSync(rulesPath, codexRules);
+    fs.linkSync(rulesPath, path.join(tmpDir, 'AGENTS.md'));
+    await applyHermesSetup({
+      targetDir: tmpDir,
+      rulesPath,
+      quiet: true,
+      endpoint: 'https://api.example',
+    });
+    expect(fs.readFileSync(rulesPath, 'utf8')).not.toContain('AUTOMEM CODEX RULES');
+  });
+
+  it('preserves a paragraph break across a removed block', async () => {
+    const soul = path.join(tmpDir, 'SOUL.md');
+    fs.writeFileSync(
+      soul,
+      'First.\n\n<!-- BEGIN AUTOMEM HERMES RULES -->\nold\n<!-- END AUTOMEM HERMES RULES -->\nSecond.\n'
+    );
+    await runUninstall({ platform: 'hermes', projectDir: tmpDir, yes: true, quiet: true });
+    expect(fs.readFileSync(soul, 'utf8')).toBe('First.\n\nSecond.\n');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps new rules when SOUL.md points to AGENTS.md',
+    async () => {
+      const soul = path.join(tmpDir, 'SOUL.md');
+      fs.writeFileSync(path.join(tmpDir, 'AGENTS.md'), codexRules);
+      fs.symlinkSync('AGENTS.md', soul);
+      await applyHermesSetup({ targetDir: tmpDir, quiet: true, endpoint: 'https://api.example' });
+      expect(fs.readFileSync(soul, 'utf8')).toContain('BEGIN AUTOMEM HERMES RULES');
+      await runUninstall({ platform: 'hermes', projectDir: tmpDir, yes: true, quiet: true });
+      expect(fs.readFileSync(soul, 'utf8')).toBe(codexRules);
+    }
+  );
+
+  it('does not strip the new rules through a second name for the same file', async () => {
+    const soul = path.join(tmpDir, 'SOUL.md');
+    fs.writeFileSync(soul, '# Persona\n');
+    fs.linkSync(soul, path.join(tmpDir, 'AGENTS.md'));
+    await applyHermesSetup({ targetDir: tmpDir, quiet: true, endpoint: 'https://api.example' });
+    expect(fs.readFileSync(soul, 'utf8')).toContain('BEGIN AUTOMEM HERMES RULES');
+  });
+
+  it.each(['SOUL.md', 'custom.md'])(
+    'keeps Codex rules outside the legacy path in %s',
+    async (file) => {
+      const target = path.join(tmpDir, file);
+      fs.writeFileSync(target, codexRules);
+      await applyHermesSetup({
+        targetDir: tmpDir,
+        rulesPath: file === 'custom.md' ? target : undefined,
+        quiet: true,
+        endpoint: 'https://api.example',
+      });
+      expect(fs.readFileSync(target, 'utf8')).toContain(codexRules);
+    }
+  );
+
+  it('leaves mixed legacy rules untouched if one marker is unpaired', async () => {
+    const legacy = path.join(tmpDir, 'AGENTS.md');
+    const original =
+      '<!-- BEGIN AUTOMEM CODEX RULES -->\n<!-- BEGIN AUTOMEM HERMES RULES -->\nold\n<!-- END AUTOMEM HERMES RULES -->\n';
+    fs.writeFileSync(legacy, original);
+    await applyHermesSetup({ targetDir: tmpDir, quiet: true, endpoint: 'https://api.example' });
+    expect(fs.readFileSync(legacy, 'utf8')).toBe(original);
+  });
+
   it('migrates legacy rules out of <HERMES_HOME>/AGENTS.md', async () => {
     const legacyPath = path.join(tmpDir, 'AGENTS.md');
     fs.writeFileSync(

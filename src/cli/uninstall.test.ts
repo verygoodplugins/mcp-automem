@@ -269,7 +269,7 @@ describe('uninstall hermes', () => {
 
   it('install then uninstall restores the original SOUL.md', async () => {
     const soulPath = path.join(tmpDir, 'SOUL.md');
-    const persona = '# Persona\n\nYou are a terse assistant.\n';
+    const persona = '    Indented persona\n\n\nKeep this line break.  \n';
     fs.writeFileSync(soulPath, persona);
 
     await applyHermesSetup({
