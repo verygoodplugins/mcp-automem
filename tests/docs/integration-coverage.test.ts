@@ -33,10 +33,10 @@ const repoFile = (rel: string): string =>
 const DISPLAY_NAMES: Record<AgentClient, string> = {
   codex: 'Codex',
   'claude-code': 'Claude Code',
-  cursor: 'Cursor',
+  cursor: 'Grok Build desktop app (formerly Cursor)',
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
-  grok: 'Grok Build',
+  grok: 'Grok Build CLI',
 };
 
 /** Extract a markdown section: its heading line through (excluding) the next heading. */
@@ -90,8 +90,8 @@ describe('integration docs coverage', () => {
 
 describe('Cursor install modes docs', () => {
   const installation = repoFile('INSTALLATION.md');
-  // The whole `## Cursor IDE` chapter, including its `###` subsections.
-  const cursorStart = installation.indexOf('\n## Cursor IDE\n');
+  // The whole `## Grok Build desktop app (formerly Cursor)` chapter, including its `###` subsections.
+  const cursorStart = installation.indexOf('\n## Grok Build desktop app (formerly Cursor)\n');
   const cursorEnd = installation.indexOf('\n## ', cursorStart + 1);
   const cursorSection = cursorStart === -1 ? '' : installation.slice(cursorStart, cursorEnd);
 
@@ -193,7 +193,7 @@ describe('guided installer examples', () => {
 
   it('points the Grok Build example at an existing service', () => {
     const guide = repoFile('INSTALLATION.md');
-    const start = guide.indexOf('\n## Grok Build\n');
+    const start = guide.indexOf('\n## Grok Build CLI\n');
     expect(start).toBeGreaterThan(-1);
     const grokBuild = guide.slice(start, guide.indexOf('\n## ', start + 1));
 

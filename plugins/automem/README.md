@@ -1,7 +1,8 @@
 # AutoMem Plugin
 
 Persistent memory via the AutoMem MCP server, packaged once for Claude Code,
-Cursor, Grok Bot, Codex, and Grok Build. In Claude Code this plugin is the recommended install:
+the Grok Build desktop app (formerly Cursor), Grok Bot, Codex, and the Grok Build
+CLI. In Claude Code this plugin is the recommended install:
 install and updates are handled by Claude Code itself, configuration is
 prompted at enable time, and uninstall is atomic.
 
@@ -69,7 +70,13 @@ Then install the plugin as above.
 
 The hooks are pure bash+sed+grep — no Python or jq required.
 
-### Cursor and Grok Bot
+<a id="cursor-and-grok-bot"></a>
+
+### Grok Build desktop app (formerly Cursor) and Grok Bot
+
+Cursor [became the Grok Build desktop app](https://grok.com/news/cursor-is-now-grok-build)
+on 30 November 2026. This README still says "Cursor": the manifest folder, the
+`~/.cursor` folder and the installer option keep that name.
 
 The same directory carries `.cursor-plugin/plugin.json`, which Cursor and Grok
 Bot read before the Claude manifest. This plugin runs the local MCP server.
@@ -82,6 +89,10 @@ Its configuration form has two fields:
 For a remote MCP bridge, install [`automem-remote`](../automem-remote/README.md)
 instead. That plugin's server is HTTP only, so the host can offer remote OAuth.
 Enable only one of the two.
+
+To get either plugin from the marketplace, open **Customize** in Cursor and
+import `https://github.com/verygoodplugins/mcp-automem` in the Import Marketplace
+dialog. [Grok Build desktop app](../../INSTALLATION.md#cursor-ide) has the steps.
 
 If the API URL is not filled and none is exported, memory calls are refused with
 a note that says what to set. Do not rely on a project's `.env` here: the server
@@ -129,13 +140,17 @@ Claude Code. The guided installer configures its local copy automatically. If yo
 copy this directory by hand into `~/.cursor/plugins/local/automem`, configure the
 connection under Cursor → Customize → Automem → Configure.
 
-If you have AutoMem from a Cursor marketplace and the installer's copy (tagged
-**Local**), Cursor starts the marketplace one. Keep one of the two. If you keep the
-marketplace one, fill in its form before you remove the Local copy: a blank form
-uses the connection that is saved in the Local copy. If the marketplace still
-lists only one AutoMem plugin, or its form still has a **Remote MCP URL** field,
-Cursor is showing the catalog it indexed earlier: refresh that marketplace, or
-remove it and add it again.
+If you have the **AutoMem** plugin from a Cursor marketplace and the installer's
+copy (tagged **Local**), Cursor starts the marketplace one. Keep one of the two.
+If you keep the marketplace one, fill in its form before you remove the Local
+copy: a blank form uses the connection that is saved in the Local copy. If the
+marketplace still lists only one AutoMem plugin, or its form still has a
+**Remote MCP URL** field, Cursor is showing the catalog it indexed earlier:
+refresh that marketplace, or remove it and add it again.
+
+**AutoMem (remote)** from the marketplace is a different plugin with its own
+server. Beside the Local copy it replaces nothing. With its URL filled in,
+Cursor 3.36.19's MCP host connected both servers in our test. Keep one of them.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
 that copy, not of the one in `~/.cursor/plugins/local/automem`. The Claude Code
@@ -165,12 +180,16 @@ each with its rule, skill and session-start hook.
 
 For Grok Bot, see [Grok Bot](../../INSTALLATION.md#grok-bot).
 
-### Codex and Grok Build
+<a id="codex-and-grok-build"></a>
+
+### Codex and the Grok Build CLI
 
 `.codex-plugin/plugin.json` and `.grok-plugin/plugin.json` give Codex, the
-ChatGPT desktop app, and Grok Build the listing, the skill, and the slash
-commands, which Codex lists as skills. They add no MCP server and no hooks.
-Connect AutoMem separately with the [installer](../../INSTALLATION.md).
+ChatGPT desktop app, and the Grok Build CLI (the `grok` command) the listing, the
+skill, and the slash commands, which Codex lists as skills. They add no MCP
+server and no hooks. Connect AutoMem separately with the
+[installer](../../INSTALLATION.md). For the desktop app, see
+[Grok Build desktop app](../../INSTALLATION.md#cursor-ide).
 
 ### Slash Commands
 

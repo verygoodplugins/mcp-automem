@@ -37,6 +37,10 @@ function chapter(heading: string): string {
   return end === -1 ? rest : rest.slice(0, end);
 }
 
+/** Cursor was renamed on 2026-11-30. The old anchors stay, because links to them are out there. */
+const DESKTOP_CHAPTER = '## Grok Build desktop app (formerly Cursor)';
+const CLI_CHAPTER = '## Grok Build CLI';
+
 const choose = chapter('## Choose your connection');
 
 describe('Claude', () => {
@@ -131,10 +135,31 @@ describe('Choose your connection', () => {
     expect(grokBot).toContain('`delete_memory` is exposed');
     expect(grokBot).toContain('Header auth on Grok Bot remains unverified');
     expect(grokBot).toContain('AutoMem (remote)');
-    expect(chapter('## Cursor IDE')).toContain('AutoMem (remote)');
-    expect(chapter('#### ChatGPT and Grok')).toContain(
-      'Grok Bot accepts only OAuth or no auth for remote servers'
-    );
+    expect(chapter(DESKTOP_CHAPTER)).toContain('AutoMem (remote)');
+    expect(chapter('#### ChatGPT and Grok')).toContain('Grok Bot has been tested with OAuth only');
+  });
+
+  // The Grok docs list static bearer tokens and custom headers for Grok Bot connectors.
+  // The plugin READMEs are hard-wrapped, so join the lines first.
+  it.each(DOC_FILES)('does not say that Grok Bot refuses a header in %s', (file) => {
+    expect(read(file).replace(/\s+/g, ' ')).not.toContain('only OAuth or no auth');
+  });
+
+  it('says which Grok Build each chapter means, and what was run on Grok Bot', () => {
+    const desktop = chapter(DESKTOP_CHAPTER);
+    expect(desktop).toContain('Cursor is now the Grok Build desktop app');
+    expect(desktop).toContain('`--clients cursor`');
+    expect(desktop).toContain('(#grok-build)');
+    expect(INSTALLATION).toContain(`<a id="cursor-ide"></a>\n\n${DESKTOP_CHAPTER}\n`);
+    expect(INSTALLATION).toContain(`<a id="grok-build"></a>\n\n${CLI_CHAPTER}\n`);
+    expect(desktop).toContain('are two plugins with two servers');
+    const grokBuild = chapter(CLI_CHAPTER);
+    expect(grokBuild).toContain('This chapter is about the `grok` command');
+    expect(grokBuild).toContain('(#cursor-ide)');
+    const grokBot = chapter('## Grok Bot');
+    expect(grokBot).toContain('(#connect-cursor-to-an-mcp-bridge)');
+    expect(grokBot).toContain('Two things were not checked');
+    expect(grokBot).toContain('A filled token was not part of that run');
   });
 
   it('keeps local Docker users on Local and says what each kind of access can do', () => {
@@ -184,8 +209,8 @@ describe('remote notes of the other hosts', () => {
     ['## OpenAI Codex', signInStep('codex')],
     ['## Hermes Agent', signInStep('hermes')],
     ['## GitHub Copilot CLI and VS Code', signInStep('copilot')],
-    ['## Grok Build', '`/mcps`'],
-    ['## Cursor IDE', '**Remote MCP URL (required)**'],
+    [CLI_CHAPTER, '`/mcps`'],
+    [DESKTOP_CHAPTER, '**Remote MCP URL (required)**'],
   ])('%s says how to connect to a bridge', (heading, text) => {
     expect(chapter(heading)).toContain('--mcp-url');
     expect(chapter(heading)).toContain(text);
@@ -232,16 +257,21 @@ describe('tokens and URLs in examples', () => {
     );
   });
 
-  it('has a heading for every link within INSTALLATION.md', () => {
-    const anchors = [...INSTALLATION.matchAll(/^#{1,4} (.+)$/gm)].map(([, text]) =>
+  it('has a heading or an explicit anchor for every link within INSTALLATION.md', () => {
+    const headings = [...INSTALLATION.matchAll(/^#{1,4} (.+)$/gm)].map(([, text]) =>
       text
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_ -]/gu, '')
         .replaceAll(' ', '-')
     );
+    const explicit = [...INSTALLATION.matchAll(/^<a id="([^"]+)"><\/a>$/gm)].map(([, id]) => id);
+    const anchors = [...headings, ...explicit];
     const links = [
       ...INSTALLATION.matchAll(/\]\(#([^)]+)\)/g),
       ...read('README.md').matchAll(/\]\(INSTALLATION\.md#([^)]+)\)/g),
+      ...['plugins/automem/README.md', 'plugins/automem-remote/README.md'].flatMap((file) => [
+        ...read(file).matchAll(/\]\(\.\.\/\.\.\/INSTALLATION\.md#([^)]+)\)/g),
+      ]),
     ].map(([, anchor]) => anchor);
     expect(links.filter((anchor) => !anchors.includes(anchor))).toEqual([]);
   });
