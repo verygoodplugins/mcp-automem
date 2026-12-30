@@ -160,6 +160,17 @@ export const CURSOR_LOCAL_ONLY_VARIABLES = {
 export const CURSOR_REMOTE_ONLY_URL_DESCRIPTION =
   'Your AutoMem MCP bridge URL, ending in /mcp (for example https://your-bridge.railway.app/mcp), not the REST API URL.';
 
+/**
+ * Cursor's Configure form has labelled every remote field Optional. The URL is required
+ * for this plugin, so the title says so even if the host still prints Optional. The token
+ * title has to stand without the tooltip: a filled token on an OAuth bridge produced an
+ * unclear save error and a blank form.
+ */
+export const CURSOR_REMOTE_ONLY_URL_TITLE = 'Remote MCP URL (required)';
+export const CURSOR_REMOTE_ONLY_TOKEN_TITLE = 'API token (leave blank for OAuth)';
+export const CURSOR_REMOTE_ONLY_TOKEN_DESCRIPTION =
+  'Leave empty when your bridge supports OAuth sign-in (the default). Fill it only for header-only bridges: the AUTOMEM_API_TOKEN set on your AutoMem server, sent to the Remote MCP URL in a header. Never put it in the URL.';
+
 export const CURSOR_REMOTE_VARIABLES = {
   AUTOMEM_MCP_URL: {
     type: 'string',

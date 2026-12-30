@@ -5,7 +5,10 @@ import {
   CURSOR_LOCAL_ONLY_VARIABLES,
   CURSOR_LOCAL_VARIABLES,
   CURSOR_PLUGIN_SHAPE,
+  CURSOR_REMOTE_ONLY_TOKEN_DESCRIPTION,
+  CURSOR_REMOTE_ONLY_TOKEN_TITLE,
   CURSOR_REMOTE_ONLY_URL_DESCRIPTION,
+  CURSOR_REMOTE_ONLY_URL_TITLE,
   CURSOR_REMOTE_VARIABLES,
   CURSOR_SEND_TOKEN_HEADER,
   PACKAGE_LINKS,
@@ -114,13 +117,18 @@ function cursorRemote(sendTokenHeader: boolean): { server: JsonObject; variables
 function cursorManifest(
   identity: JsonObject,
   variables: JsonObject,
-  server: JsonObject
+  server: JsonObject,
+  required?: readonly string[]
 ): JsonObject {
   return {
     ...identity,
     logo: 'assets/icon.svg',
     hooks: './cursor/hooks.json',
-    variables: { type: 'object', properties: variables },
+    variables: {
+      type: 'object',
+      properties: variables,
+      ...(required ? { required: [...required] } : {}),
+    },
     mcpServers: { memory: { ...server, enabledTools: PLUGIN_ENABLED_TOOLS } },
   };
 }
@@ -183,16 +191,29 @@ export function renderCursorRemoteManifest(
     return { ...identity, logo: 'assets/icon.svg', ...nothing };
   }
   const remote = cursorRemote(sendTokenHeader);
+  // The vendored Cursor plugin schema allows `required` on `variables`. Claude Code's
+  // `.claude-plugin` form stays optional: a required field left empty drops that server.
   return cursorManifest(
     identity,
     {
       ...remote.variables,
       AUTOMEM_MCP_URL: {
         ...CURSOR_REMOTE_VARIABLES.AUTOMEM_MCP_URL,
+        title: CURSOR_REMOTE_ONLY_URL_TITLE,
         description: CURSOR_REMOTE_ONLY_URL_DESCRIPTION,
       },
+      ...(sendTokenHeader
+        ? {
+            AUTOMEM_MCP_TOKEN: {
+              ...CURSOR_REMOTE_VARIABLES.AUTOMEM_MCP_TOKEN,
+              title: CURSOR_REMOTE_ONLY_TOKEN_TITLE,
+              description: CURSOR_REMOTE_ONLY_TOKEN_DESCRIPTION,
+            },
+          }
+        : {}),
     },
-    remote.server
+    remote.server,
+    ['AUTOMEM_MCP_URL']
   );
 }
 
