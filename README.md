@@ -179,7 +179,7 @@ npx @verygoodplugins/mcp-automem@latest install
 
 By default this installs the AutoMem Cursor plugin into `~/.cursor/plugins/local/automem` (MCP server, session-start recall hook, and always-on rule) and configures it with the connection you chose. `--cursor-mode files` instead writes `~/.cursor/mcp.json` plus project memory rules and a session-start hook. Already have an endpoint? Use `npx @verygoodplugins/mcp-automem@latest cursor --endpoint https://your-automem.example`.
 
-The desktop app can also install AutoMem as a plugin from this repository's marketplace: **AutoMem** for the local MCP server, or **AutoMem (remote)** for an MCP bridge. **AutoMem (remote)** installed there showed up in Grok Bot as well, and needed its own OAuth sign-in there. See [Grok Build desktop app](INSTALLATION.md#cursor-ide) and [Grok Bot](INSTALLATION.md#grok-bot).
+Instead of the installer, the desktop app can install AutoMem as a plugin from this repository's marketplace: **AutoMem** for the local MCP server, or **AutoMem (remote)** for an MCP bridge. Use one way only, or the memory tools can appear twice. **AutoMem (remote)** installed there showed up in Grok Bot as well, and needed its own OAuth sign-in there. See [Grok Build desktop app](INSTALLATION.md#cursor-ide) and [Grok Bot](INSTALLATION.md#grok-bot).
 
 The one-click button configures only the MCP server for a local AutoMem instance. It ships with a blank key, so set `AUTOMEM_API_KEY` to your server's token in Cursor (and change the endpoint for a hosted service), then run the CLI above to add project rules and the hook:
 
