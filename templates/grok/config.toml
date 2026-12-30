@@ -1,4 +1,4 @@
-# AutoMem MCP Server Configuration for Grok Build (xAI)
+# AutoMem MCP Server Configuration for the Grok Build CLI (`grok`)
 #
 # Written by: npx @verygoodplugins/mcp-automem grok
 # Or:         npx @verygoodplugins/mcp-automem install --clients grok

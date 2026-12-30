@@ -1,7 +1,7 @@
 # AutoMem Remote Plugin
 
-Persistent memory in Claude Code, Cursor and Grok Bot through your remote AutoMem
-MCP bridge. Use this plugin when you have a bridge URL ending in `/mcp`. The
+Persistent memory in Claude Code, the Grok Build desktop app (formerly Cursor) and
+Grok Bot through your remote AutoMem MCP bridge. Use this plugin when you have a bridge URL ending in `/mcp`. The
 [`automem`](../automem/README.md) plugin is the local one: it runs a local MCP
 server on your computer and connects to the AutoMem REST API.
 
@@ -56,7 +56,13 @@ plugin, disable it:
 claude plugin disable automem@verygoodplugins-mcp-automem
 ```
 
-## Cursor and Grok Bot
+<a id="cursor-and-grok-bot"></a>
+
+## Grok Build desktop app (formerly Cursor) and Grok Bot
+
+Cursor [became the Grok Build desktop app](https://grok.com/news/cursor-is-now-grok-build)
+on 30 November 2026. The steps below still say "Cursor", because the catalog, the
+folders and the installer option keep that name.
 
 The Cursor catalog lists this plugin beside [`automem`](../automem/README.md),
 and Grok Bot picked it up from Cursor. Install this one for a remote MCP bridge.
@@ -81,7 +87,7 @@ AutoMem plugin in each host. From this plugin enabled in Claude Code, Cursor
 3.36.19 took the rule, the skill, the commands and the session-start hook in
 our test, and started no memory server. That copy has no saved form in Cursor, so its Remote
 MCP URL is blank. To get a server, set up Cursor itself, see
-[Cursor IDE](../../INSTALLATION.md#connect-cursor-to-an-mcp-bridge).
+[Connect Cursor to an MCP bridge](../../INSTALLATION.md#connect-cursor-to-an-mcp-bridge).
 
 If the server shows `Invalid URL`, enter the full `https://` address in **Remote
 MCP URL (required)**. With an empty URL this plugin starts no server: it has no

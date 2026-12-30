@@ -82,7 +82,9 @@ other port choices and server credentials are preserved.
 It then verifies the endpoint: `/health`, then a recall, with your API key when
 you supply one. If either does not answer like AutoMem, the installer stops
 before it writes the project `.env` or any agent files. Next, it offers to configure your agents
-(Codex, Claude Code, Cursor, OpenClaw, Hermes). For Claude Code it installs the
+(Codex, Claude Code, Cursor, OpenClaw, Hermes). Choose **Cursor** for the Grok Build
+desktop app, which is Cursor's new name. **Grok Build** in the installer is the `grok`
+terminal command. For Claude Code it installs the
 **plugin** (bundles the MCP server + hooks); pass
 `--claude-code-mode settings` for the **settings-level** install instead. When the `claude` CLI is on your PATH, the installer
 runs `claude plugin install` for you, then saves the verified endpoint and API key
@@ -130,7 +132,7 @@ the plan.
 
 `--yes` asks no setup questions, in a terminal too. Without `--clients`, it sets up Codex,
 Claude Code, Cursor and OpenClaw, each only if it is installed: the installer looks for the
-tool's folder, such as `~/.codex`, or for `claude` on your PATH. Hermes and Grok Build are
+tool's folder, such as `~/.codex`, or for `claude` on your PATH. Hermes and the Grok Build CLI are
 set up only when you name them. If the server's URL or the hosting provider is missing, the
 run stops and names the flag. Only `--target cloud` still asks in a terminal, because you sign in to the hosting provider
 and agree to its cost there.
@@ -180,7 +182,7 @@ plugin lifecycle, so remove the AutoMem plugin from OpenClaw directly with
 `openclaw plugins uninstall automem` rather than the `uninstall` command above.
 
 Setup and uninstall back up a config file before they change it. When such a backup of
-Codex, Grok Build, Hermes, Cursor or Copilot may still hold a key or token, the `codex`,
+Codex, the Grok Build CLI, Hermes, Cursor or Copilot may still hold a key or token, the `codex`,
 `grok`, `hermes`, `cursor`, `copilot` and `uninstall` commands name it at the end, so that
 you can delete it.
 
@@ -254,14 +256,14 @@ Now that your AutoMem service is running, install and configure the MCP client t
 **Supported Platforms:**
 
 - [Claude Desktop](#claude-desktop) - Desktop AI assistant
-- [Cursor IDE](#cursor-ide) - AI-powered code editor
+- [Grok Build desktop app (formerly Cursor)](#cursor-ide) - AI-powered code editor
 - [Claude Code](#claude-code) - Terminal coding assistant with automation hooks
 - [GitHub Copilot coding agent](#github-copilot-coding-agent-githubcom) - Cloud-based coding agent on GitHub.com
 - [GitHub Copilot CLI and VS Code](#github-copilot-cli-and-vs-code) - Terminal and editor with hooks and memory rules
 - [OpenAI Codex](#openai-codex) - CLI, IDE, and cloud agent
 - [Hermes Agent](#hermes-agent) - Nous Research terminal agent with MCP and native memory provider support
-- [Grok Build](#grok-build) - The `grok` terminal command, with native `~/.grok/config.toml` MCP registration. For the Grok Build desktop app, see [Cursor IDE](#cursor-ide)
-- [Grok Bot](#grok-bot) - Desktop and mobile Bots. The route we ran is the **AutoMem (remote)** plugin installed in Cursor, with OAuth. Mobile was not checked
+- [Grok Build CLI](#grok-build) - The `grok` terminal command, with native `~/.grok/config.toml` MCP registration
+- [Grok Bot](#grok-bot) - Desktop and mobile Bots. The route we ran is the **AutoMem (remote)** plugin installed in the Grok Build desktop app (formerly Cursor), with OAuth. Mobile was not checked
 - [Google Antigravity](#google-antigravity) - Desktop editor with MCP Store and raw config
 - [OpenClaw](#openclaw) - Personal AI assistant with multi-platform messaging (WhatsApp, Telegram, Slack, Discord, etc.)
 
@@ -321,15 +323,15 @@ To change the choice, or to end a sign-in on the server, see [Sign in with OAuth
 | Host | Local | Remote, OAuth | Remote, header | Connect it to a bridge with |
 | --- | --- | --- | --- | --- |
 | [Claude Code](#claude-code) | Yes | Yes | Yes | `install`, or the `automem-remote` plugin |
-| [Cursor](#cursor-ide) | Yes | Yes | Yes | `install`, or the `automem-remote` plugin |
+| [Grok Build desktop app](#cursor-ide) (formerly Cursor) | Yes | Yes | Yes | `install`, or the `automem-remote` plugin |
 | [OpenAI Codex](#openai-codex) | Yes | Yes | Yes | `install` |
-| [Grok Build](#grok-build), the `grok` command | Yes | Yes | Yes | `install` |
+| [Grok Build CLI](#grok-build), the `grok` command | Yes | Yes | Yes | `install` |
 | [Hermes Agent](#hermes-agent) | Yes | Yes | Yes | `install` or `hermes`, not in provider mode |
 | [GitHub Copilot CLI](#github-copilot-cli-and-vs-code) | Yes | Yes | Yes | `copilot` |
 | [OpenClaw](#openclaw) | Yes | No | No | |
 | [Claude connector](#claude-web-desktop-ios-android) (web, Desktop, mobile) | No | Yes | Yes | The connector form |
 | [ChatGPT on the web](#chatgpt-and-grok) | No | Yes | No | The custom MCP server form |
-| [Grok Bot](#grok-bot) | Yes | Yes | Not verified | **AutoMem (remote)**, installed in Cursor |
+| [Grok Bot](#grok-bot) | Yes | Yes | Not verified | **AutoMem (remote)**, installed in the Grok Build desktop app |
 
 For OpenClaw, "No" means that the AutoMem installer and plugin have no remote setup for it. Other hosts have their own remote steps: [grok.com](#chatgpt-and-grok), [ElevenLabs Agents](#elevenlabs-agents), the [GitHub Copilot coding agent](#optional-connect-via-remote-mcp-httpsse-bridge) and [Google Antigravity](#optional-use-the-remote-mcp-sidecar-instead).
 
@@ -503,7 +505,7 @@ If ChatGPT connects without sending you to a sign-in page, stop. The sidecar is 
 Grok:
 
 - On grok.com, open **Connectors**, select **New Connector**, then **Custom**. Enter `https://<your-mcp-domain>/mcp` and sign in on the page that opens.
-- In Grok Bot, the route we ran is the **AutoMem (remote)** plugin installed in Cursor, described below. To add the bridge by hand, the Grok docs describe **Add a custom connector** at the bottom of **Connect apps** in the desktop app: enter a **Name**, pick the type **Remote HTTPS**, enter `https://<your-mcp-domain>/mcp` as the **Server URL** and choose **Add plugin**. We have no record of a run through that form. Header auth on Grok Bot remains unverified: the Grok docs list an HTTP headers field in that form, and it has not been tried with AutoMem. Don't paste a token into chat.
+- In Grok Bot, the route we ran is the **AutoMem (remote)** plugin installed in the Grok Build desktop app (formerly Cursor), described below. To add the bridge by hand, the Grok docs describe **Add a custom connector** at the bottom of **Connect apps** in the Grok Bot desktop app: enter a **Name**, pick the type **Remote HTTPS**, enter `https://<your-mcp-domain>/mcp` as the **Server URL** and choose **Add plugin**. We have no record of a run through that form. Header auth on Grok Bot remains unverified: the Grok docs list an HTTP headers field in that form, and it has not been tried with AutoMem. Don't paste a token into chat.
 
 The route we ran uses the **AutoMem (remote)** plugin, see [Grok Bot](#grok-bot). It connects to your MCP bridge through its **Remote MCP URL (required)** field. The other plugin, **AutoMem**, is made to run the local MCP server on the Bot computer, which needs no bridge. It has not been checked on Grok Bot since AutoMem became two plugins. Installing **AutoMem (remote)** once in Cursor with the bridge `/mcp` URL and a blank token, then OAuth sign-in, synced it automatically to Grok Bot as an HTTP connector. The OAuth session does not carry over: Grok Bot needs its own sign-in on its connect card. After that, `check_database_health` and `recall_memory` worked. The plugin leaves `delete_memory` out of its `enabledTools` list on purpose. Grok Bot does not apply that list: `delete_memory` is exposed there, as in Cursor's desktop app. The bridge's own sign-in has no such setting: **Read and write** includes `delete_memory`, and **Read only** can't store.
 
@@ -661,9 +663,15 @@ _Claude Desktop using AutoMem from Personal Preferences_
 
 ---
 
-## Cursor IDE
+<a id="cursor-ide"></a>
 
-> The Grok docs say that Grok Build runs in two places. One is the Agents Window, a desktop app with an editor. Its install page sends you to cursor.com/download, its plugin pages use `~/.cursor` and `.cursor-plugin`, and cursor.com/docs now redirects to the Grok Build docs. We take that app to be the one this guide calls Cursor. The other is the `grok` command, a different program, see [Grok Build](#grok-build).
+## Grok Build desktop app (formerly Cursor)
+
+> **Cursor is now the Grok Build desktop app.** The [rename was announced](https://grok.com/news/cursor-is-now-grok-build) on 30 November 2026. This chapter is for that app, under either name.
+>
+> This guide still says "Cursor" in the steps below, because the old name is still in use. The AutoMem installer lists the app as **Cursor** (`--clients cursor`), the app keeps its files in `~/.cursor`, and version 3.36.19, which we tested on a Mac, still calls itself Cursor.
+>
+> **Grok Build** in the installer (`--clients grok`) is the `grok` terminal command. It has its own setup, see [Grok Build CLI](#grok-build).
 
 ### 1. Guided Install (Recommended)
 
@@ -1536,7 +1544,7 @@ Then check the Hermes logs for AutoMem prefetch diagnostics. The debug path repo
 
 ## Grok Bot
 
-> **Remote OAuth on Grok Bot was verified on 2026-12-30.** Importing the marketplace in Cursor's Import Marketplace dialog works with the full repository URL `https://github.com/verygoodplugins/mcp-automem`; entering `verygoodplugins/mcp-automem` gave `[invalid_argument] Error`. Installing **AutoMem (remote)** once in Cursor with the bridge `/mcp` URL and a blank token, then OAuth sign-in, works; the plugin synced automatically to Grok Bot as an HTTP connector. The OAuth session does not carry over: Grok Bot needs its own sign-in on its connect card. After that, `check_database_health` and `recall_memory` worked. Grok Bot does not apply `enabledTools`: `delete_memory` is exposed there, as in Cursor desktop. Header auth on Grok Bot remains unverified: only OAuth has been tested there.
+> **Remote OAuth on Grok Bot was verified on 2026-12-30**, through the [Grok Build desktop app](#cursor-ide) (formerly Cursor). Importing the marketplace in that app's Import Marketplace dialog works with the full repository URL `https://github.com/verygoodplugins/mcp-automem`; entering `verygoodplugins/mcp-automem` gave `[invalid_argument] Error`. Installing **AutoMem (remote)** once in Cursor with the bridge `/mcp` URL and a blank token, then OAuth sign-in, works; the plugin synced automatically to Grok Bot as an HTTP connector. The OAuth session does not carry over: Grok Bot needs its own sign-in on its connect card. After that, `check_database_health` and `recall_memory` worked. Grok Bot does not apply `enabledTools`: `delete_memory` is exposed there, as in Cursor desktop. Header auth on Grok Bot remains unverified: only OAuth has been tested there.
 
 Grok Bot is separate from the `grok` command. The Grok docs say that its desktop and mobile apps share account-level connections and one cloud Bot computer, and that a command-based MCP server runs on that computer, not on your phone or your Mac. Mobile was not checked. `localhost` on the Bot computer is not your machine: use an HTTPS AutoMem URL reachable from the cloud, such as your Railway deployment.
 
@@ -1544,7 +1552,7 @@ Grok Bot uses plugins in Cursor's format. **AutoMem** ships `plugins/automem/.cu
 
 ### Install and configure
 
-This route was run on 2026-12-30. It needs an MCP bridge with [OAuth turned on](#sign-in-with-oauth). If you know Cursor as the Grok Build desktop app, see the note under [Cursor IDE](#cursor-ide).
+This route was run on 2026-12-30. It needs an MCP bridge with [OAuth turned on](#sign-in-with-oauth). "Cursor" in these steps is the [Grok Build desktop app](#cursor-ide).
 
 1. In Cursor, import this repository's marketplace and install **AutoMem (remote)**. The steps are under [Connect Cursor to an MCP bridge](#connect-cursor-to-an-mcp-bridge), in **With the remote plugin's form**. Do not also run the installer for Cursor: its copy is a second plugin with a second server. Enter the bridge `/mcp` address in **Remote MCP URL (required)** and leave **API token (leave blank for OAuth)** empty. A filled token was not part of that run. Sign in to `memory` in Cursor.
 2. Open Grok Bot. We expect that it must be signed in to the same account as Cursor. The run did not record that. The connection showed up there by itself, as an HTTP connector. Grok Bot still needs its own OAuth sign-in on its connect card: the sign-in from Cursor does not carry over.
@@ -1570,9 +1578,11 @@ The updated manifest must first be published and picked up by the marketplace or
 
 Host reference, links checked 2026-12-30: [Grok Bot](https://docs.grok.com/grok-bot/overview), its [MCP support](https://docs.grok.com/grok-bot/mcp), [Use the computer and apps](https://docs.grok.com/grok-bot/computer-and-apps) and [Grok Bot for mobile](https://docs.grok.com/grok-bot/mobile), the [plugin manifest reference](https://docs.grok.com/build/agents-window/reference/plugins), and [hooks](https://docs.grok.com/build/agents-window/hooks). Recheck these when the host changes; the mobile configuration screen still requires verification in a signed-in account.
 
-## Grok Build
+<a id="grok-build"></a>
 
-The Grok docs say that Grok Build runs in two places: a desktop app with an editor, and the `grok` command in a terminal, which they call the Grok Build TUI. This chapter is about the `grok` command. We take the desktop app to be the one this guide calls Cursor: install AutoMem there as a plugin, see [Cursor IDE](#cursor-ide).
+## Grok Build CLI
+
+This chapter is about the `grok` command in a terminal, which the Grok docs call the Grok Build TUI. For the desktop app, which was called Cursor before, see [Grok Build desktop app](#cursor-ide).
 
 The repository also has a plugin package for the `grok` command. It brings the skill and the slash commands and no memory server, see the [plugin README](plugins/automem/README.md#codex-and-grok-build).
 
@@ -2138,7 +2148,8 @@ Check the health of the AutoMem service
 Remove AutoMem configuration:
 
 ```bash
-# Remove project rules/hooks and the verified global AutoMem MCP registration
+# Grok Build desktop app (formerly Cursor):
+# remove project rules/hooks and the verified global AutoMem MCP registration
 npx @verygoodplugins/mcp-automem@latest uninstall cursor
 
 # Uninstall Claude Code setup
@@ -2147,7 +2158,7 @@ npx @verygoodplugins/mcp-automem@latest uninstall claude-code
 # Uninstall Hermes setup
 npx @verygoodplugins/mcp-automem@latest uninstall hermes
 
-# Uninstall Grok Build setup
+# Uninstall Grok Build CLI setup
 npx @verygoodplugins/mcp-automem@latest uninstall grok
 
 # Also clean Claude Desktop config
@@ -2162,7 +2173,7 @@ npx @verygoodplugins/mcp-automem@latest uninstall cursor --dry-run
 
 Cursor uninstall also removes the local plugin at `~/.cursor/plugins/local/automem`, but only when it is a real directory whose `.cursor-plugin/plugin.json` is named `automem`; a symlinked or foreign plugin folder is left alone. A malformed `hooks.json` or `mcp.json` stops the file-mode teardown but does not block removing the plugin. It removes `.cursor/rules/automem.mdc` and the session-start hook also when you changed them. A copy of the rule and the script stays beside each one (`.removed.<time>`), one of `hooks.json` as `.bak`, and the command prints their names unless you pass `--quiet`. It preserves unrelated rules, hooks, and MCP servers. Its global MCP registration is shared across projects: removing it also disconnects AutoMem in other Cursor projects until setup is run again. `--clean-all` additionally checks supported legacy locations such as Claude Desktop; unrelated registrations remain untouched.
 
-For Claude Code, Codex, Copilot, Grok Build, Hermes and Cursor, uninstall removes the MCP bridge connection that the installer recorded. Another entry for the same bridge under a different name stays, also if you renamed the installer's entry yourself. The command names it, and says when it may still hold a working token. While such an entry is there, setting up a local server stops, because every memory tool would appear twice. Only Claude Code in settings mode, where you add the local server yourself, goes on. It lists that entry as a manual step. `claude mcp add` files a server under one project unless you give it another scope. Uninstall names such a server for the same bridge too. A move away from that bridge goes on and lists it as a manual step, with the command that removes it.
+For Claude Code, Codex, Copilot, the Grok Build CLI, Hermes and Cursor, uninstall removes the MCP bridge connection that the installer recorded. Another entry for the same bridge under a different name stays, also if you renamed the installer's entry yourself. The command names it, and says when it may still hold a working token. While such an entry is there, setting up a local server stops, because every memory tool would appear twice. Only Claude Code in settings mode, where you add the local server yourself, goes on. It lists that entry as a manual step. `claude mcp add` files a server under one project unless you give it another scope. Uninstall names such a server for the same bridge too. A move away from that bridge goes on and lists it as a manual step, with the command that removes it.
 
 `uninstall claude-code` leaves the local Claude Code plugin in place, along with the endpoint and API key saved for it. To remove the plugin and its saved values, run `claude plugin uninstall automem@verygoodplugins-mcp-automem`. It does remove the remote plugin (`automem-remote`) and the bridge server that the installer added, with the token saved for them. If `claude` cannot do that, the command names what is left and exits with an error.
 
@@ -2244,7 +2255,7 @@ warning and leave the file alone rather than failing the install.
 - Check config file syntax (valid JSON)
 - Verify file path is correct for your OS
 
-#### Cursor: Rules not applying
+#### Grok Build desktop app (Cursor): Rules not applying
 
 - Reload Cursor window
 - Check `.cursor/rules/` files have correct YAML frontmatter
