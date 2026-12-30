@@ -2169,7 +2169,7 @@ it(
     expect(run.output).not.toMatch(/fake-secret|fake-rest-key/);
     const text = run.output.replace(/[│\s]+/g, ' ');
     expect(text).toMatch(
-      /OpenClaw: Failed to install the OpenClaw plugin \(exit 3\)\. Then run this with .*: npx \S+ openclaw/
+      /OpenClaw: Failed to install the OpenClaw plugin \(exit 3\)\. OpenClaw may want you to approve the plugin, .* Then run this with .*: npx \S+ openclaw/
     );
 
     openclaw('exit 0');

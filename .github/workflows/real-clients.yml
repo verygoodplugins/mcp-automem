@@ -1,7 +1,7 @@
 name: Real Clients
 
-# Runs the host tests against the real Claude Code, Codex, Copilot CLI, Grok Build, Cursor and
-# Hermes. Everywhere else these tests skip when the client is absent, and `npm test` installs none.
+# Runs the host tests against the real Claude Code, Codex, Copilot CLI, Grok Build, Cursor,
+# Hermes and OpenClaw. Everywhere else these tests skip when the client is absent, and `npm test` installs none.
 #
 # Each client has two jobs, and a failure of either fails the workflow. A failure with the pinned
 # version points at the change. A failure with only the newest release points at the client. When
@@ -63,6 +63,11 @@ jobs:
             command: hermes
             version: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # v1.1.2
             tests: tests/host-smoke/hermes-real-host.test.ts
+          - name: OpenClaw
+            command: openclaw
+            package: openclaw
+            version: 2026.12.24
+            tests: tests/host-smoke/openclaw-real-host.test.ts
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -75,6 +80,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # OpenClaw installs the plugin package that the build puts in dist/.
+      - name: Build
+        if: matrix.client.name == 'OpenClaw'
+        run: npm run build
 
       - name: Install the client from npm
         if: matrix.client.package

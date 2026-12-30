@@ -24,11 +24,15 @@ beforeEach(() => {
   const spies = (['log', 'warn', 'error'] as const).map((method) =>
     vi.spyOn(console, method).mockImplementation(() => {})
   );
+  // A preview in plugin mode also asks the server whether it holds memories. A real request to
+  // these made-up hosts fails and is tried again for 3.5 seconds, plus the DNS lookups.
+  vi.stubGlobal('fetch', async () => Response.json({ status: 'healthy', results: [] }));
   printed = () => spies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   fs.rmSync(home, { recursive: true, force: true });
 });
 

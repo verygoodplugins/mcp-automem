@@ -52,6 +52,8 @@ export interface OpenClawSetupOptions {
   pluginSource?: string;
   timeoutMs?: number;
   replaceMemory?: boolean;
+  /** The user has approved what the plugin may do, so OpenClaw does not ask. */
+  acceptCapabilities?: boolean;
 }
 
 type JsonPrimitive = string | number | boolean | null;
@@ -1000,9 +1002,12 @@ function printablePluginSource(source: string): string {
 }
 
 function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptions) {
+  // OpenClaw asks the user to approve what a plugin may do, and refuses without a terminal.
+  // An older one does not know the flag, so it is passed only when the user gave it.
+  const flags = ['--force', ...(options.acceptCapabilities ? ['--accept-capabilities'] : [])];
   if (options.dryRun) {
     log(
-      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} --force`,
+      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} ${flags.join(' ')}`,
       options.quiet
     );
     return;
@@ -1011,7 +1016,7 @@ function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptio
   const timeout = options.timeoutMs ?? 120_000;
   try {
     withHostCommandOptions((host) =>
-      execFileSync('openclaw', ['plugins', 'install', pluginSource, '--force'], {
+      execFileSync('openclaw', ['plugins', 'install', pluginSource, ...flags], {
         ...host,
         stdio: options.quiet ? 'ignore' : 'inherit',
         timeout,
@@ -1033,7 +1038,10 @@ function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptio
     }
     // Not what Node says: that repeats the command, and a plugin source can hold a token.
     throw new InstallError(
-      `Failed to install the OpenClaw plugin (${err.status === undefined ? err.code : `exit ${err.status}`}).`
+      `Failed to install the OpenClaw plugin (${err.status === undefined ? err.code : `exit ${err.status}`}).` +
+        (options.acceptCapabilities
+          ? ''
+          : ' OpenClaw may want you to approve the plugin, which needs a terminal or --accept-capabilities.')
     );
   }
 }
@@ -1462,6 +1470,9 @@ export function parseArgs(args: string[]): OpenClawSetupOptions {
         break;
       case '--replace-memory':
         options.replaceMemory = true;
+        break;
+      case '--accept-capabilities':
+        options.acceptCapabilities = true;
         break;
       case '--dry-run':
         options.dryRun = true;

@@ -188,7 +188,7 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
     configPath: '~/.openclaw/openclaw.json',
     installCommand: ['mcp-automem', 'openclaw'],
     expectedToolNames: [...OPENCLAW_AUTOMEM_TOOLS].sort(),
-    realHostSmoke: 'config-and-mcp-contract',
+    realHostSmoke: 'required-when-installed',
   },
   {
     host: 'chatgpt-web',

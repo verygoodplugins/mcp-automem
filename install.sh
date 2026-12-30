@@ -218,8 +218,17 @@ run_openclaw_install() {
     args+=(--replace-memory)
   fi
 
+  if [[ "${AUTOMEM_OPENCLAW_ACCEPT_CAPABILITIES:-0}" == "1" ]]; then
+    args+=(--accept-capabilities)
+  fi
+
   echo "Installing AutoMem into OpenClaw..."
-  "${runner[@]}" "${args[@]}"
+  # OpenClaw asks the user to approve the plugin. With `curl | bash`, stdin is this script.
+  if open_tty; then
+    "${runner[@]}" "${args[@]}" <&"$tty_fd"
+  else
+    "${runner[@]}" "${args[@]}"
+  fi
 }
 
 if ! command -v node >/dev/null 2>&1; then

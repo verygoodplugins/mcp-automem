@@ -122,6 +122,7 @@ Options:
   --api-key <key>             Your server's AUTOMEM_API_TOKEN (local or hosted)
   --plugin-source <spec>      npm spec or local path for plugin installs
   --name <name>               Project name used to seed default bare store tags
+  --accept-capabilities       Approve what the plugin may do in OpenClaw, for a run without a terminal
   --replace-memory            Disable `memory-core`, disable the `session-memory` hook, and use AutoMem as the only memory system
   --dry-run                   Preview changes without writing files
   --quiet                     Suppress non-error output
@@ -130,6 +131,7 @@ Options:
 ### In `plugin` mode
 
 - Installs a lean native plugin package staged inside `@verygoodplugins/mcp-automem`
+- Newer versions of OpenClaw list what the plugin may do (its six tools, and reading the conversation for auto-recall) and ask you to approve it. Without a terminal they refuse the install: add `--accept-capabilities`, or set `AUTOMEM_OPENCLAW_ACCEPT_CAPABILITIES=1` for `install.sh`
 - Configures `plugins.entries.automem`
 - Enables the `/plugins` chat command for easier verification and troubleshooting
 - Adds `automem` to `plugins.allow` only when the user already has a non-empty plugin allowlist
@@ -239,6 +241,10 @@ Expected browser-chat behavior on the next OpenClaw session:
 2. Restart the OpenClaw gateway
 3. Check `~/.openclaw/openclaw.json` for `plugins.entries.automem`
 4. Make sure `plugins.slots.memory` still points to `memory-core` if you want AutoMem as a complementary layer
+
+### The tools work, but nothing is recalled automatically
+
+Run `openclaw plugins inspect automem --runtime`. If it says that the hook `before_prompt_build` is blocked, your OpenClaw (for example 2026.11.35) does not ask for this access when it installs the plugin. To let the plugin read the conversation, set `plugins.entries.automem.hooks.allowConversationAccess` to `true` in `~/.openclaw/openclaw.json`, and restart the gateway.
 
 ### MCP mode tools are missing
 

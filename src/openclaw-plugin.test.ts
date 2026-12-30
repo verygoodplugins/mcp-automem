@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import openClawPlugin, {
   isLikelyStartupTurn,
@@ -120,9 +121,11 @@ describe('openclaw AutoMem plugin', () => {
       expect(del?.parameters?.required).toBeUndefined();
     });
 
-    it('keeps the surface at six tools (no new tool registrations)', () => {
-      const tools = captureRegisteredTools();
-      expect(tools.map((t) => t.name).sort()).toEqual([
+    it('keeps the surface at six tools, which the manifest declares', () => {
+      const names = captureRegisteredTools()
+        .map((tool) => tool.name)
+        .sort();
+      expect(names).toEqual([
         'automem_associate_memories',
         'automem_check_health',
         'automem_delete_memory',
@@ -130,6 +133,9 @@ describe('openclaw AutoMem plugin', () => {
         'automem_store_memory',
         'automem_update_memory',
       ]);
+      // OpenClaw drops a tool that the manifest does not name.
+      const manifest = JSON.parse(readFileSync('openclaw.plugin.json', 'utf8'));
+      expect([...manifest.contracts.tools].sort()).toEqual(names);
     });
 
     it.each([
