@@ -148,7 +148,7 @@ export function marketplaceCopyStep(params: {
       : 'In Cursor, open Customize. If AutoMem is listed without the Local tag too, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
   // The same on the MCP bridge and on the AutoMem API: the two servers never replace each other.
   const ownId = files
-    ? `In Cursor, open Customize and remove ${remote} if it is listed there. With that marketplace copy too, every memory tool appears twice.`
+    ? `In Cursor, open Customize and remove ${remote} if it is listed there. With that marketplace copy too, every memory tool can appear twice.`
     : `In Cursor, open Customize. If ${remote} is listed too, keep only one AutoMem plugin: with two, every memory tool can appear twice. If you keep ${remote}, check its form and its sign-in before you remove the others.`;
   return [
     ...(downloads.includes(CURSOR_PLUGIN_NAME) ? [sameId] : []),

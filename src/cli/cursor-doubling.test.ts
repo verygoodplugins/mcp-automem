@@ -176,7 +176,7 @@ describe('AutoMem plugins that Cursor downloaded from a marketplace', () => {
   const besidePlugin =
     'In Cursor, open Customize. If AutoMem (remote) is listed too, keep only one AutoMem plugin: with two, every memory tool can appear twice. If you keep AutoMem (remote), check its form and its sign-in before you remove the others.';
   const ownId = [
-    'In Cursor, open Customize and remove AutoMem (remote) if it is listed there. With that marketplace copy too, every memory tool appears twice.',
+    'In Cursor, open Customize and remove AutoMem (remote) if it is listed there. With that marketplace copy too, every memory tool can appear twice.',
     besidePlugin,
     besidePlugin,
   ];
