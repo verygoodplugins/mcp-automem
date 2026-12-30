@@ -233,6 +233,40 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor loader: the switching 
     expect(memory.url).toBe('https://saved.example/mcp');
     expect(memory).not.toHaveProperty('command');
   });
+
+  // Cursor also loads plugins that are enabled in Claude Code. The folder is the one on disk,
+  // as Claude Code caches it. What the host starts from it is a case further down.
+  it.skipIf(!twoPlugins)(
+    'takes the rule, skill, commands and hook of the shipped automem-remote enabled in Claude Code',
+    async () => {
+      vi.stubEnv('AUTOMEM_MCP_URL', 'https://bridge.example/mcp');
+      installCursorPlugin({
+        homeDir: home,
+        quiet: true,
+        connection: { endpoint: 'http://127.0.0.1:9' },
+      });
+      const installPath = enableClaudePlugin(home, path.join(ROOT, 'plugins/automem-remote'));
+      const { plugins, failures } = await loadCursorPlugins(home);
+      expect(failures).toEqual([]);
+      const names = (items: { name: string }[]) => items.map((item) => item.name).sort();
+      const hookEvents = (plugin: { hooks: { config: { hooks: object } } }) =>
+        Object.keys(plugin.hooks.config.hooks);
+
+      const remote = plugins.find((p: { installPath: string }) => p.installPath === installPath);
+      expect(names(remote.rules)).toEqual(['automem']);
+      expect(names(remote.skills)).toEqual(['memory-management']);
+      expect(names(remote.commands)).toEqual(['memory-health', 'memory-recall', 'memory-store']);
+      expect(hookEvents(remote)).toEqual(['sessionStart']);
+      // No form for a plugin from Claude Code, so its URL stays blank, export or not.
+      expect(remote.variablesSchema).toBeUndefined();
+      expect(remote.mcpConfig.mcpServers.memory.url).toBe('');
+
+      // The installer's copy beside it brings the same rule and hook a second time.
+      const local = plugins.find((p: { installPath: string }) => p.installPath === pluginDir);
+      expect(names(local.rules)).toEqual(['automem']);
+      expect(hookEvents(local)).toEqual(['sessionStart']);
+    }
+  );
 });
 
 describe.skipIf(!hasCursorPluginHost)('installed Cursor MCP host: the switching entry', () => {
