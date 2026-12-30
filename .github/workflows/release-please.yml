@@ -48,6 +48,9 @@ permissions:
 
 jobs:
   release-please:
+    # Forks inherit this workflow. Skipping this job there also skips every job below,
+    # since they all need it.
+    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-latest
     outputs:
       # Whichever attempt ran: the retry's outputs are empty unless it executed.
