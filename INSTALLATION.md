@@ -38,7 +38,7 @@ a fresh Docker install leaves its socket usable only by root until your user joi
 (`sudo usermod -aG docker "$USER"`); sign out and back in, then re-run it.
 
 It then looks for AI tools on your machine and asks one question per tool it finds
-("I see you're using Cursor. Want me to install the Cursor plugin?"). It ends with the
+("I see you're using Claude Code. Want me to install the Claude Code plugin?"). It ends with the
 steps that are left to do in each tool, and offers the welcome conversation, where your assistant interviews you
 briefly and starts building your memory graph.
 
@@ -82,9 +82,10 @@ other port choices and server credentials are preserved.
 It then verifies the endpoint: `/health`, then a recall, with your API key when
 you supply one. If either does not answer like AutoMem, the installer stops
 before it writes the project `.env` or any agent files. Next, it offers to configure your agents
-(Codex, Claude Code, Cursor, OpenClaw, Hermes). Choose **Cursor** for the Grok Build
-desktop app, which is Cursor's new name. **Grok Build** in the installer is the `grok`
-terminal command. For Claude Code it installs the
+(Codex, Claude Code, Cursor, OpenClaw, Hermes). The installer lists Cursor
+under its new name, **Grok Build desktop app (formerly Cursor)**. **Grok Build CLI** is
+the `grok` terminal command. Older versions list them as **Cursor** and
+**Grok Build**. For Claude Code it installs the
 **plugin** (bundles the MCP server + hooks); pass
 `--claude-code-mode settings` for the **settings-level** install instead. When the `claude` CLI is on your PATH, the installer
 runs `claude plugin install` for you, then saves the verified endpoint and API key
@@ -669,13 +670,13 @@ _Claude Desktop using AutoMem from Personal Preferences_
 
 > **Cursor is now the Grok Build desktop app.** The [rename was announced](https://grok.com/news/cursor-is-now-grok-build) on 30 November 2026. This chapter is for that app, under either name.
 >
-> This guide still says "Cursor" in the steps below, because the old name is still in use. The AutoMem installer lists the app as **Cursor** (`--clients cursor`), the app keeps its files in `~/.cursor`, and version 3.36.19, which we tested on a Mac, still calls itself Cursor.
+> This guide still says "Cursor" in the steps below, because the old name is still in use. The installer's option is `--clients cursor`, the app keeps its files in `~/.cursor`, and version 3.36.19, which we tested on a Mac, still calls itself Cursor.
 >
-> **Grok Build** in the installer (`--clients grok`) is the `grok` terminal command. It has its own setup, see [Grok Build CLI](#grok-build).
+> **Grok Build CLI** in the installer (`--clients grok`) is the `grok` terminal command. It has its own setup, see [Grok Build CLI](#grok-build).
 
 ### 1. Guided Install (Recommended)
 
-From your project directory, run the installer and select Cursor:
+From your project directory, run the installer and select **Grok Build desktop app (formerly Cursor)**:
 
 ```bash
 npx @verygoodplugins/mcp-automem@latest install

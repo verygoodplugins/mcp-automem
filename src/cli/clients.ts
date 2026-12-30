@@ -20,14 +20,17 @@ export const AGENT_CLIENTS = [
 
 export type AgentClient = (typeof AGENT_CLIENTS)[number];
 
-/** The names users know the clients by. */
+/**
+ * The names users know the clients by. Cursor became the Grok Build desktop app on
+ * 2026-11-30. "Grok Build" alone would fit that app as well as the `grok` command.
+ */
 export const CLIENT_LABELS: Record<AgentClient, string> = {
   codex: 'Codex',
   'claude-code': 'Claude Code',
-  cursor: 'Cursor',
+  cursor: 'Grok Build desktop app (formerly Cursor)',
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
-  grok: 'Grok Build',
+  grok: 'Grok Build CLI',
 };
 
 const guide = (page: string) => `https://automem.ai/docs/platforms/${page}/`;

@@ -40,7 +40,7 @@ import {
 import { assertApiKnown, findKeptRemote, hostFolderFlag, sameHostCommand } from './kept-remote.js';
 import { readOwnedEntry, removeOwnedFiles, writeRemoteEntry } from './ownership.js';
 import { refuseConnectionFlags, signInStep } from './connection-input.js';
-import { CLIENT_GUIDES } from './clients.js';
+import { CLIENT_GUIDES, CLIENT_LABELS } from './clients.js';
 import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
 import { InstallError } from './install-error.js';
 
@@ -253,14 +253,14 @@ export async function applyGrokSetup(cliOptions: GrokSetupOptions): Promise<Host
 
   log(
     renderFinish({
-      title: 'Grok Build is set up. To finish:',
+      title: `${CLIENT_LABELS.grok} is set up. To finish:`,
       steps: [
         ...(!kept && remote?.auth === 'oauth'
-          ? [{ text: `Sign in from Grok Build: ${signInStep('grok')}` }]
+          ? [{ text: `Sign in from ${CLIENT_LABELS.grok}: ${signInStep('grok')}` }]
           : []),
         FIRST_RECALL_STEP,
       ],
-      guides: [{ label: 'Grok Build', url: CLIENT_GUIDES.grok }],
+      guides: [{ label: CLIENT_LABELS.grok, url: CLIENT_GUIDES.grok }],
     }),
     cliOptions.quiet
   );

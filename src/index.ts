@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { config } from 'dotenv';
-import { HOST_SETUP_COMMANDS } from './cli/clients.js';
+import { CLIENT_LABELS, HOST_SETUP_COMMANDS } from './cli/clients.js';
 import { findRemovedSetupFlag, removedSetupFlagMessage, runConfig } from './cli/setup.js';
 import { runInstallCommand } from './cli/install.js';
 import { runClaudeCodeSetup } from './cli/claude-code.js';
@@ -163,11 +163,11 @@ COMMANDS:
   config             Show configuration snippets
   claude-code        Set up AutoMem for Claude Code
   copilot            Set up AutoMem for GitHub Copilot
-  cursor             Set up AutoMem for Cursor
+  cursor             Set up AutoMem for the Grok Build desktop app (formerly Cursor)
   codex              Set up AutoMem for Codex
   openclaw           Set up AutoMem for OpenClaw
   hermes             Set up AutoMem for Hermes Agent
-  grok               Set up AutoMem for Grok Build
+  grok               Set up AutoMem for the Grok Build CLI
   migrate            Migrate existing projects to AutoMem
   uninstall          Remove AutoMem configuration
   queue              Manage memory queue
@@ -399,7 +399,7 @@ if (command === 'copilot') {
 }
 
 if (command === 'cursor') {
-  await runHostSetup(runCursorSetup, 'Cursor');
+  await runHostSetup(runCursorSetup, CLIENT_LABELS.cursor);
 }
 
 if (command === 'codex') {

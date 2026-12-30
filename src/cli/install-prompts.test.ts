@@ -245,11 +245,11 @@ describe('interactive install against a server that needs a key', () => {
 
       expect(asked()).toEqual([]);
       expect(output).toContain(`Install ${CLIENT_LABELS.codex}`);
-      expect(output).toContain(`Install the ${CLIENT_LABELS.cursor} plugin`);
+      expect(output).toContain('Install the Cursor plugin');
       expect(output).not.toContain(CLIENT_LABELS.openclaw);
       expect(output).not.toContain(CLIENT_LABELS.hermes);
       expect(output).not.toContain(`Install ${CLIENT_LABELS.grok}`);
-      expect(output).toContain('Also found: Grok Build.');
+      expect(output).toContain(`Also found: ${CLIENT_LABELS.grok}.`);
     });
 
     it('says so when it finds no tool', async () => {

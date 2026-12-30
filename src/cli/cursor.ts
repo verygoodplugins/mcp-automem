@@ -21,7 +21,7 @@ import { renderCursorProjectFiles } from './cursor-project-files.js';
 import { CURSOR_PLUGIN_NAME, cursorLocalPluginDir, readCursorPluginName } from './cursor-plugin.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
-import { CLIENT_GUIDES } from './clients.js';
+import { CLIENT_GUIDES, CLIENT_LABELS } from './clients.js';
 import { renderFinish } from './ui/finish.js';
 import { InstallError } from './install-error.js';
 
@@ -102,7 +102,7 @@ export async function applyCursorSetup(options: CursorSetupOptions): Promise<Hos
         { text: 'Open a new Agent chat, and approve the memory server if Cursor asks.' },
         { text: 'Ask: "What do you remember about me?"' },
       ],
-      guides: [{ label: 'Cursor', url: CLIENT_GUIDES.cursor }],
+      guides: [{ label: CLIENT_LABELS.cursor, url: CLIENT_GUIDES.cursor }],
     }),
     options.quiet
   );
