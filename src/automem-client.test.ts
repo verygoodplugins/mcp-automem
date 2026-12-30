@@ -1,6 +1,7 @@
 import { format } from 'node:util';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AutoMemClient, isUuidAcceptedByApi } from './automem-client.js';
+import type { StoreMemoryArgs } from './types.js';
 
 const mockFetch = vi.fn();
 
@@ -73,6 +74,104 @@ describe('AutoMemClient', () => {
           },
         })
       );
+    });
+
+    describe('inline associations', () => {
+      const link = { target_id: OLD_MEMORY_ID, type: 'LEADS_TO', direction: 'in' } as const;
+      const request = {
+        content: 'Fixed the parser',
+        associations: [link, { target_id: MEMORY_ID, type: 'PART_OF', strength: 0 } as const],
+        idempotency_key: MISSING_MEMORY_ID,
+      };
+      const associations = [
+        {
+          index: 0,
+          memory1_id: OLD_MEMORY_ID,
+          memory2_id: NEW_MEMORY_ID,
+          relation_type: 'LEADS_TO',
+          strength: 0.5,
+        },
+        {
+          index: 1,
+          memory1_id: NEW_MEMORY_ID,
+          memory2_id: MEMORY_ID,
+          relation_type: 'PART_OF',
+          strength: 0,
+        },
+      ];
+
+      it('makes a single store request and returns both directions in order', async () => {
+        mockFetch.mockResolvedValueOnce(
+          Response.json({ memory_id: NEW_MEMORY_ID, associations, replayed: true })
+        );
+        await expect(client.storeMemory(request)).resolves.toMatchObject({
+          memory_id: NEW_MEMORY_ID,
+          associations,
+          replayed: true,
+        });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        const [url, options] = mockFetch.mock.calls[0];
+        expect(url).toBe('http://localhost:8001/memory');
+        expect(options.method).toBe('POST');
+        expect(JSON.parse(options.body)).toMatchObject(request);
+      });
+
+      it.each([
+        { associations: [] },
+        { associations: Array(11).fill(link) },
+        { associations: [null] },
+        { associations: [link, link] },
+        { associations: [{ ...link, target_id: 'by-tag' }] },
+        { associations: [{ ...link, type: 'DISCOVERED' }] },
+        { associations: [{ ...link, type: 'INVALIDATED_BY' }] },
+        { associations: [{ ...link, type: 'EVOLVED_INTO' }] },
+        { associations: [{ ...link, direction: 'backwards' }] },
+        { associations: [{ ...link, strength: NaN }] },
+        { associations: [{ ...link, strength: 2 }] },
+        { associations: [{ ...link, reason: 'unsupported' }] },
+        { ...request, idempotency_key: 'bad' },
+        { idempotency_key: MEMORY_ID },
+        { ...request, supersedes_memory_id: MEMORY_ID },
+        { ...request, supersede_relation: 'INVALIDATED_BY' },
+        { ...request, supersede_reason: 'old' },
+        { content: undefined, memories: [request] },
+        { content: undefined, associations: [link], memories: [{ content: 'test' }] },
+        { content: undefined, memories: [{ content: 'test', idempotency_key: MEMORY_ID }] },
+      ])('rejects invalid input %j before writing', async (args) => {
+        await expect(
+          client.storeMemory({ content: 'Fix', ...args } as StoreMemoryArgs)
+        ).rejects.toThrow('store_memory:');
+        expect(mockFetch).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { memory_id: NEW_MEMORY_ID },
+        { memory_id: NEW_MEMORY_ID, associations: associations.slice(0, 1) },
+        {
+          memory_id: NEW_MEMORY_ID,
+          associations: [{ ...associations[0], memory1_id: NEW_MEMORY_ID }, associations[1]],
+        },
+      ])('preserves the memory ID if the service did not confirm the links', async (response) => {
+        mockFetch.mockResolvedValueOnce(Response.json(response));
+        await expect(client.storeMemory(request)).rejects.toThrow(NEW_MEMORY_ID);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not retry a server error on an unkeyed store', async () => {
+        mockFetch.mockResolvedValueOnce(
+          Response.json({ message: 'Temporary error' }, { status: 503 })
+        );
+        await expect(
+          client.storeMemory({ content: request.content, associations: request.associations })
+        ).rejects.toThrow('Temporary error');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it('never retries automatically after an ambiguous failure, even with a key', async () => {
+        mockFetch.mockRejectedValueOnce(new Error('Connection lost'));
+        await expect(client.storeMemory(request)).rejects.toThrow('Connection lost');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('should include metadata when provided', async () => {

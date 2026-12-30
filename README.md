@@ -243,8 +243,10 @@ Claude Code, the Grok Build desktop app (formerly Cursor), the Grok Build CLI, O
 ### Core Memory Operations
 
 - **`store_memory`** — Save memories with content, tags, importance, metadata. Two modes:
-  - **Single (default)**: top-level `content` plus optional fields, including `embedding`, `t_valid`, `t_invalid`, custom `id`.
+  - **Single (default)**: top-level `content` plus optional fields, including `embedding`, `t_valid`, `t_invalid`, and `associations`.
   - **Batch**: `memories: [...]` (≤500 items) for bulk ingestion. Per-item `id`/`embedding`/`t_valid`/`t_invalid` are not supported in batch mode.
+  - **Store with links** — On a server that supports inline associations, pass 1–10 explicit links to known memory UUIDs in a single store. For example, `store_memory({content: "Fixed parser overflow", associations: [{target_id: "8f3a2c1e-5b7d-4e9a-a1c3-2d4f6b8e0a91", type: "LEADS_TO", direction: "in"}]})` links the old bug to the new fix. Default direction is `out` (new → existing) and default strength is 0.5. Use `supersedes_memory_id` separately for corrections.
+    - Send an optional UUID `idempotency_key` and reuse it with the identical request if the response is lost. Verify important stores by recall. Older servers may save the memory alone. If links are unconfirmed, check the returned ID and use `associate_memories` for missing links to avoid storing a duplicate.
 - **`recall_memory`** — Three modes selected by which params you pass:
   - **ID fetch**: `memory_id` → fetches one memory by ID; updates `last_accessed`.
   - **Tag enumeration**: `tags` + `exhaustive: true` → paginated exact-match listing for cleanup/audit workflows where ranked recall undercounts. Pair with `limit` (≤200) and `offset`; returns `has_more`, plus `next_offset` for the next page while more remain.

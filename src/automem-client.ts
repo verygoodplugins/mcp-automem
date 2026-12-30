@@ -1,5 +1,7 @@
 import type {
   AutoMemConfig,
+  InlineAssociation,
+  ConfirmedAssociation,
   BatchMemoryInput,
   MemoryRecord,
   RecallResult,
@@ -16,6 +18,7 @@ import type {
   DeleteMemoryResult,
   SupersedeRelationType,
 } from './types.js';
+import { INLINE_RELATION_TYPES } from './types.js';
 import { MCP_SIDECAR_FIX, hasMcpSidecarPath } from './env.js';
 import {
   bearerAuthorization,
@@ -27,7 +30,14 @@ import {
   type AutoMemEndpointClassification,
 } from './endpoint-classifier.js';
 
-const BATCH_DISALLOWED_FIELDS = ['id', 'embedding', 't_valid', 't_invalid'] as const;
+const INLINE_FIELDS = ['associations', 'idempotency_key'] as const;
+const BATCH_DISALLOWED_FIELDS = [
+  'id',
+  'embedding',
+  't_valid',
+  't_invalid',
+  ...INLINE_FIELDS,
+] as const;
 const BATCH_TOP_LEVEL_SINGLE_FIELDS = [
   'content',
   'type',
@@ -44,6 +54,7 @@ const BATCH_TOP_LEVEL_SINGLE_FIELDS = [
   'supersedes_memory_id',
   'supersede_relation',
   'supersede_reason',
+  ...INLINE_FIELDS,
 ] as const;
 const BATCH_MAX_ITEMS = 500;
 const ASSOCIATION_BATCH_TOP_LEVEL_SINGLE_FIELDS = [
@@ -198,6 +209,92 @@ function wrapMemoryAsRecallResult(raw: any): RecallResult['results'][number] {
     score_components: {},
     relations: [],
     memory: memory as any,
+  };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function validateInlineStore(args: StoreMemoryArgs): InlineAssociation[] | undefined {
+  const { associations, idempotency_key: key } = args;
+  if (
+    key !== undefined &&
+    (typeof key !== 'string' || !UUID.test(key) || associations === undefined)
+  ) {
+    throw new Error('store_memory: idempotency_key requires a UUID and associations');
+  }
+  if (associations === undefined) return;
+  if (
+    args.memories !== undefined ||
+    args.supersedes_memory_id !== undefined ||
+    args.supersede_relation !== undefined ||
+    args.supersede_reason !== undefined
+  ) {
+    throw new Error('store_memory: associations cannot be combined with batch or supersede fields');
+  }
+  if (!Array.isArray(associations) || associations.length < 1 || associations.length > 10) {
+    throw new Error('store_memory: associations must contain 1 to 10 links');
+  }
+
+  const seen = new Set<string>();
+  return associations.map((item, index) => {
+    const label = `store_memory: associations[${index}]`;
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      Array.isArray(item) ||
+      Object.keys(item).some((k) => !['target_id', 'type', 'direction', 'strength'].includes(k))
+    ) {
+      throw new Error(`${label} accepts only target_id, type, direction, and strength`);
+    }
+    const { target_id, type, direction = 'out', strength = 0.5 } = item;
+    if (typeof target_id !== 'string' || !UUID.test(target_id))
+      throw new Error(`${label}.target_id must be a UUID`);
+    if (!INLINE_RELATION_TYPES.includes(type))
+      throw new Error(`${label}.type must be one of ${INLINE_RELATION_TYPES.join(', ')}`);
+    if (direction !== 'out' && direction !== 'in')
+      throw new Error(`${label}.direction must be out or in`);
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1)
+      throw new Error(`${label}.strength must be between 0 and 1`);
+    const identity = [target_id.toLowerCase(), type, direction].join('/');
+    if (seen.has(identity)) throw new Error(`${label} duplicates an earlier link`);
+    seen.add(identity);
+    return { ...item, target_id: target_id.toLowerCase() };
+  });
+}
+
+function confirmedInlineStore(
+  memoryId: string,
+  links: InlineAssociation[],
+  response: { associations?: ConfirmedAssociation[]; replayed?: boolean } | null
+): StoreMemoryResult {
+  const rows = response?.associations;
+  // Older servers can accept the memory and silently ignore the new fields.
+  if (
+    !memoryId ||
+    !Array.isArray(rows) ||
+    rows.length !== links.length ||
+    !links.every(({ target_id, type, direction, strength = 0.5 }, index) => {
+      const row = rows[index];
+      return (
+        row?.index === index &&
+        row.relation_type === type &&
+        row.strength === strength &&
+        row.memory1_id === (direction === 'in' ? target_id : memoryId) &&
+        row.memory2_id === (direction === 'in' ? memoryId : target_id)
+      );
+    })
+  ) {
+    throw new Error(
+      `store_memory: ${memoryId ? 'memory ' + memoryId : 'a memory'} may already exist. The server did not confirm the requested associations. Verify before retrying. Use associate_memories for missing links.`
+    );
+  }
+  return {
+    memory_id: memoryId,
+    associations: rows,
+    replayed: response?.replayed === true,
+    message: response?.replayed
+      ? 'Returned the original store result'
+      : 'Memory and associations stored successfully',
   };
 }
 
@@ -600,6 +697,7 @@ export class AutoMemClient {
       throw new Error('store_memory: `content` is required (or pass `memories` for batch mode)');
     }
 
+    const associations = validateInlineStore(args);
     const supersedesMemoryId =
       typeof args.supersedes_memory_id === 'string' ? args.supersedes_memory_id.trim() : '';
     const supersedeRelation = args.supersede_relation || 'INVALIDATED_BY';
@@ -623,6 +721,18 @@ export class AutoMemClient {
       ...(args.updated_at && { updated_at: args.updated_at }),
       ...(args.last_accessed && { last_accessed: args.last_accessed }),
     };
+
+    if (associations) {
+      // An older server may ignore even the retry key. Never replay a POST automatically.
+      const response = await this.makeRequest(
+        'POST',
+        'memory',
+        { ...body, associations, idempotency_key: args.idempotency_key },
+        0,
+        { maxRetries: 0 }
+      );
+      return confirmedInlineStore(response?.memory_id, associations, response);
+    }
 
     let supersededMemory: any | undefined;
     if (supersedesMemoryId) {

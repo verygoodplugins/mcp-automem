@@ -66,6 +66,61 @@ describe('mcp-surface', () => {
   });
 });
 
+describe('store_memory with associations', () => {
+  it('advertises inline links and confirms endpoints to both text and structured clients', async () => {
+    const target_id = '11111111-1111-4111-8111-111111111111';
+    const memory_id = '22222222-2222-4222-8222-222222222222';
+    const associations = [
+      {
+        index: 0,
+        memory1_id: target_id,
+        memory2_id: memory_id,
+        relation_type: 'LEADS_TO',
+        strength: 0.5,
+      },
+    ];
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ memory_id, associations }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ memory_id }, { status: 201 }));
+    vi.stubGlobal('fetch', fetch);
+    const server = createAutoMemMcpServer({
+      client: new AutoMemClient({ endpoint: 'http://127.0.0.1:8001' }),
+      name: 'test-transport',
+      version: '9.9.9',
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const store = (await client.listTools()).tools.find((t) => t.name === 'store_memory')!;
+      expect(store.inputSchema.properties).toHaveProperty('associations.maxItems', 10);
+      expect(store.inputSchema.properties).toHaveProperty('idempotency_key');
+      expect(store.outputSchema?.properties).toHaveProperty('associations');
+      const request = {
+        name: 'store_memory',
+        arguments: {
+          content: 'Fix',
+          associations: [{ target_id, type: 'LEADS_TO', direction: 'in' }],
+        },
+      };
+      const result = await client.callTool(request);
+      expect(result.structuredContent).toMatchObject({ memory_id, associations, replayed: false });
+      expect(result.content).toMatchObject([
+        { text: expect.stringContaining(`${target_id} → LEADS_TO → ${memory_id}`) },
+      ]);
+      const unconfirmed = await client.callTool(request);
+      expect(unconfirmed.isError).toBe(true);
+      expect(unconfirmed.content).toMatchObject([{ text: expect.stringContaining(memory_id) }]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      await client.close();
+    }
+  });
+});
+
 describe('tool errors', () => {
   it('returns a rejected recall as an isError result, not a JSON-RPC error', async () => {
     // `exhaustive: true` without tags rejects inside the client before any request.

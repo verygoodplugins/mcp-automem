@@ -207,6 +207,25 @@ export interface BatchMemoryInput {
   confidence?: number;
 }
 
+export const INLINE_RELATION_TYPES = AUTHORABLE_RELATION_TYPES.filter(
+  (type) => type !== 'INVALIDATED_BY' && type !== 'EVOLVED_INTO'
+);
+
+export interface InlineAssociation {
+  target_id: string;
+  type: (typeof INLINE_RELATION_TYPES)[number];
+  direction?: 'out' | 'in';
+  strength?: number;
+}
+
+export interface ConfirmedAssociation {
+  index: number;
+  memory1_id: string;
+  memory2_id: string;
+  relation_type: InlineAssociation['type'];
+  strength: number;
+}
+
 export interface StoreMemoryArgs {
   content?: string;
   type?: MemoryType;
@@ -220,6 +239,8 @@ export interface StoreMemoryArgs {
   t_invalid?: string;
   updated_at?: string;
   last_accessed?: string;
+  associations?: InlineAssociation[];
+  idempotency_key?: string;
   supersedes_memory_id?: string;
   supersede_relation?: SupersedeRelationType;
   supersede_reason?: string;
@@ -230,6 +251,8 @@ export interface StoreMemoryArgs {
 export interface StoreMemoryResult {
   // Single-store mode populates these:
   memory_id?: string;
+  associations?: ConfirmedAssociation[];
+  replayed?: boolean;
   // Supersede mode populates these:
   superseded_memory_id?: string;
   association_created?: boolean;
