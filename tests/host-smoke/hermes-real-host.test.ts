@@ -911,8 +911,8 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
 
     const before = await inspectHermesOfflineTurn(tmpDir);
     expect(before.duplicateToolNames).toMatchObject({
-      mcp__automem__recall_memory: 2,
-      mcp__automem__store_memory: 2,
+      mcp_automem_recall_memory: 2,
+      mcp_automem_store_memory: 2,
     });
 
     await runUninstall({
