@@ -102,12 +102,18 @@ describe('AutoMemClient', () => {
 
       it('makes a single store request and returns both directions in order', async () => {
         mockFetch.mockResolvedValueOnce(
-          Response.json({ memory_id: NEW_MEMORY_ID, associations, replayed: true })
+          Response.json({
+            memory_id: NEW_MEMORY_ID,
+            associations,
+            replayed: true,
+            qdrant: 'missing',
+          })
         );
         await expect(client.storeMemory(request)).resolves.toMatchObject({
           memory_id: NEW_MEMORY_ID,
           associations,
           replayed: true,
+          message: expect.stringContaining('missing'),
         });
         expect(mockFetch).toHaveBeenCalledTimes(1);
         const [url, options] = mockFetch.mock.calls[0];
@@ -146,6 +152,8 @@ describe('AutoMemClient', () => {
 
       it.each([
         { memory_id: NEW_MEMORY_ID },
+        { id: NEW_MEMORY_ID },
+        { response: { memory_id: NEW_MEMORY_ID } },
         { memory_id: NEW_MEMORY_ID, associations: associations.slice(0, 1) },
         {
           memory_id: NEW_MEMORY_ID,
@@ -169,7 +177,9 @@ describe('AutoMemClient', () => {
 
       it('never retries automatically after an ambiguous failure, even with a key', async () => {
         mockFetch.mockRejectedValueOnce(new Error('Connection lost'));
-        await expect(client.storeMemory(request)).rejects.toThrow('Connection lost');
+        await expect(client.storeMemory(request)).rejects.toThrow(
+          /Connection lost.*verify before retrying/
+        );
         expect(mockFetch).toHaveBeenCalledTimes(1);
       });
     });

@@ -265,7 +265,7 @@ function validateInlineStore(args: StoreMemoryArgs): InlineAssociation[] | undef
 function confirmedInlineStore(
   memoryId: string,
   links: InlineAssociation[],
-  response: { associations?: ConfirmedAssociation[]; replayed?: boolean } | null
+  response: { associations?: ConfirmedAssociation[]; replayed?: boolean; qdrant?: string } | null
 ): StoreMemoryResult {
   const rows = response?.associations;
   // Older servers can accept the memory and silently ignore the new fields.
@@ -293,7 +293,7 @@ function confirmedInlineStore(
     associations: rows,
     replayed: response?.replayed === true,
     message: response?.replayed
-      ? 'Returned the original store result'
+      ? `Links confirmed. Vector index status is ${response.qdrant ?? 'unknown'}.`
       : 'Memory and associations stored successfully',
   };
 }
@@ -722,18 +722,6 @@ export class AutoMemClient {
       ...(args.last_accessed && { last_accessed: args.last_accessed }),
     };
 
-    if (associations) {
-      // An older server may ignore even the retry key. Never replay a POST automatically.
-      const response = await this.makeRequest(
-        'POST',
-        'memory',
-        { ...body, associations, idempotency_key: args.idempotency_key },
-        0,
-        { maxRetries: 0 }
-      );
-      return confirmedInlineStore(response?.memory_id, associations, response);
-    }
-
     let supersededMemory: any | undefined;
     if (supersedesMemoryId) {
       const oldMemory = await this.fetchMemoryById(supersedesMemoryId);
@@ -743,8 +731,28 @@ export class AutoMemClient {
       supersededMemory = oldMemory;
     }
 
-    const response = await this.makeRequest('POST', 'memory', body);
-    const memoryId = response.memory_id ?? response.id ?? response.response?.memory_id;
+    // An older server may ignore even the retry key. Never replay a linked POST automatically.
+    const response = associations
+      ? await this.makeRequest(
+          'POST',
+          'memory',
+          { ...body, associations, idempotency_key: args.idempotency_key },
+          0,
+          { maxRetries: 0 }
+        ).catch((error: unknown) => {
+          const status = (error as { status?: number } | null)?.status;
+          if (status && status >= 400 && status < 500) throw error;
+          throw Object.assign(
+            new Error(
+              `${errorMessage(error)}. If the request was sent, it may have succeeded. Recall a distinctive phrase to verify before retrying.`,
+              { cause: error }
+            ),
+            { status }
+          );
+        })
+      : await this.makeRequest('POST', 'memory', body);
+    const memoryId = response?.memory_id ?? response?.id ?? response?.response?.memory_id;
+    if (associations) return confirmedInlineStore(memoryId, associations, response);
 
     if (!supersedesMemoryId) {
       return {
