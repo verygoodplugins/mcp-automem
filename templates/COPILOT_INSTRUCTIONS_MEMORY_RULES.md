@@ -1,6 +1,6 @@
 # AutoMem Memory Rules for Copilot
 
-<!-- automem-template-version: 0.20.0 --> <!-- x-release-please-version -->
+<!-- automem-template-version: 0.21.0 --> <!-- x-release-please-version -->
 
 ## Where to add these rules
 

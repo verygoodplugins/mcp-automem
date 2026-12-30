@@ -1,6 +1,6 @@
 {
   "name": "automem-remote",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Persistent memory across conversations through your remote AutoMem MCP bridge.",
   "author": {
     "name": "Very Good Plugins",
