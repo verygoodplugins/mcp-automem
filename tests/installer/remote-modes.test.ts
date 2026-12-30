@@ -1756,6 +1756,83 @@ it(
 );
 
 it(
+  'says that a marketplace copy of AutoMem (remote) runs beside what it sets up',
+  async () => {
+    const bridgeFlags = ['--mcp-url', await startBridge(), '--clients', 'cursor'];
+    const said = (output: string) => output.replace(/[│\s]+/g, ' ');
+    /** The plan, and what the run ends with. A preview has only the plan. */
+    const parts = (output: string) => {
+      const text = said(output);
+      const end = text.indexOf('AutoMem is installed');
+      return end < 0 ? [text] : [text.slice(0, end), text.slice(end)];
+    };
+    const remote =
+      'In Cursor, open Customize. If AutoMem (remote) is listed too, keep only one AutoMem plugin: with two, every memory tool can appear twice. If you keep AutoMem (remote), check its form and its sign-in before you remove the others.';
+    const sameId = 'remove AutoMem if it is listed without the Local tag';
+
+    // Nothing is said of it while Cursor has no copy from a marketplace.
+    const clean = await install(bridgeFlags);
+    expect(clean.code).toBe(0);
+    expect(parts(clean.output)).toHaveLength(2);
+    expect(clean.output).not.toContain('AutoMem (remote)');
+    expect(said(clean.output)).not.toContain('every memory tool');
+
+    // As Cursor leaves the bridge plugin of its catalog. Its server has another id than the
+    // installed plugin, so Cursor runs both.
+    const cache = at('.cursor', 'plugins', 'cache');
+    const cached = path.join(cache, 'marketplace-1', 'automem-remote', 'c'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem-remote'), cached, { recursive: true });
+    const before = snapshot(cache);
+
+    const preview = await install([...bridgeFlags, '--dry-run']);
+    expect(preview.code).toBe(0);
+    expect(parts(preview.output)).toEqual([expect.stringContaining(remote)]);
+    const run = await install(bridgeFlags);
+    expect(run.code).toBe(0);
+    expect(run.output).not.toContain('with follow-ups');
+    const [plan, done] = parts(run.output);
+    expect(plan).toContain(remote);
+    expect(done).toContain(remote);
+    expect(done.indexOf(remote)).toBeLessThan(done.indexOf('Sign in from Cursor'));
+    // That is the advice for a copy with the id of the installed plugin.
+    expect(said(run.output)).not.toContain(sameId);
+
+    // The same beside a plugin on the AutoMem API.
+    const api = ['--endpoint', await startApi(), '--clients', 'cursor'];
+    const local = await install(api, { AUTOMEM_API_KEY: REST_KEY });
+    expect(local.code).toBe(0);
+    expect(parts(local.output)).toEqual([
+      expect.stringContaining(remote),
+      expect.stringContaining(remote),
+    ]);
+    expect(said(local.output)).not.toContain('fill in its form');
+
+    // Files mode installs no plugin, so there is no copy of this run to remove instead.
+    const inFiles = 'remove AutoMem (remote) if it is listed there';
+    const files = await install([...bridgeFlags, '--cursor-mode', 'files']);
+    expect(files.code).toBe(0);
+    expect(parts(files.output)).toEqual([
+      expect.stringContaining(inFiles),
+      expect.stringContaining(inFiles),
+    ]);
+    expect(said(files.output)).not.toContain('remove AutoMem if it is listed there');
+    expect(snapshot(cache)).toEqual(before);
+
+    // With both plugins of the catalog there, each has its own step.
+    const other = path.join(cache, 'marketplace-1', 'automem', 'd'.repeat(40));
+    fs.cpSync(path.join(REPO_ROOT, 'plugins/automem'), other, { recursive: true });
+    const both = parts((await install([...bridgeFlags, '--cursor-mode', 'plugin'])).output);
+    expect(both).toHaveLength(2);
+    for (const part of both) {
+      expect(part).toContain(sameId);
+      expect(part).toContain(remote);
+      expect(part.indexOf(sameId)).toBeLessThan(part.indexOf(remote));
+    }
+  },
+  TIMEOUT
+);
+
+it(
   "the commands that set up Cursor say that it loads Claude Code's plugin too",
   async () => {
     withFakeClaude();

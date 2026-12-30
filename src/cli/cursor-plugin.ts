@@ -10,9 +10,13 @@ import { findDoubledCursorServers, readCursorDocument } from './cursor-config.js
 import { findChangedCursorFiles } from './cursor-project-files.js';
 import { type OwnedEntry, readOwnedEntry } from './ownership.js';
 import { InstallError } from './install-error.js';
+import { PACKAGE_METADATA } from '../plugin-packages/metadata.js';
 
 /** The `name` in plugins/automem/.cursor-plugin/plugin.json, and the local folder name. */
 export const CURSOR_PLUGIN_NAME = 'automem';
+
+/** The `name` of the bridge plugin that Cursor's catalog lists beside it. */
+export const CURSOR_REMOTE_PLUGIN_NAME = PACKAGE_METADATA.remoteName;
 
 /** Marker the file-mode project rule carries (templates/cursor/automem.mdc.template). */
 const CURSOR_RULE_MARKER = 'automem-mdc-version';
@@ -79,12 +83,15 @@ export function readCursorPluginConnection(homeDir: string): 'local' | 'bridge' 
 }
 
 /**
- * Whether Cursor has downloaded AutoMem from a marketplace at some time. Only a hint: the
- * folder stays when the plugin is removed, and Cursor keeps what is on in its own account.
- * When it is on, both plugins name their server `plugin-automem-memory`, and Cursor (seen in
- * 3.36.4) runs the first it loads, which is never the local plugin.
+ * The AutoMem plugins that Cursor has downloaded from a marketplace at some time, by name.
+ * Only a hint: the folder stays when the plugin is removed, and Cursor keeps what is on in
+ * its own account. The two differ in what they do beside the local plugin when they are on:
+ * - `automem` names its server `plugin-automem-memory`, as the local plugin does. Cursor
+ *   (seen in 3.36.4) runs the first it loads, which is never the local plugin.
+ * - `automem-remote` names its server `plugin-automem-remote-memory`. Neither takes the
+ *   place of the other, so Cursor (seen in 3.36.19) runs both.
  */
-export function hasCursorMarketplaceDownload(homeDir: string): boolean {
+export function cursorMarketplaceDownloads(homeDir: string): string[] {
   const list = (dir: string): string[] => {
     try {
       return fs.readdirSync(dir).map((name) => path.join(dir, name));
@@ -92,9 +99,12 @@ export function hasCursorMarketplaceDownload(homeDir: string): boolean {
       return [];
     }
   };
-  return list(path.join(homeDir, '.cursor', 'plugins', 'cache'))
-    .flatMap((marketplace) => list(path.join(marketplace, CURSOR_PLUGIN_NAME)))
-    .some((copy) => readCursorPluginName(copy) === CURSOR_PLUGIN_NAME);
+  const marketplaces = list(path.join(homeDir, '.cursor', 'plugins', 'cache'));
+  return [CURSOR_PLUGIN_NAME, CURSOR_REMOTE_PLUGIN_NAME].filter((plugin) =>
+    marketplaces
+      .flatMap((marketplace) => list(path.join(marketplace, plugin)))
+      .some((copy) => readCursorPluginName(copy) === plugin)
+  );
 }
 
 export interface CursorPluginInstallOptions {

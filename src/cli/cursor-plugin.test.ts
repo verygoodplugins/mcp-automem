@@ -6,8 +6,10 @@ import { isOwnerOnly, liveFilesContaining } from '../../tests/helpers/file-scan.
 import { applyCursorSetup } from './cursor.js';
 import {
   CURSOR_PLUGIN_NAME,
+  CURSOR_REMOTE_PLUGIN_NAME,
   bundledCursorPluginRoot,
   cursorLocalPluginDir,
+  cursorMarketplaceDownloads,
   cursorPluginConnectionPath,
   detectCursorFileInstall,
   installCursorPlugin,
@@ -319,6 +321,27 @@ describe('Cursor local plugin install', () => {
     const link = path.join(root, 'link');
     fs.symlinkSync(dir, link, 'dir');
     expect(readCursorPluginName(link)).toBeUndefined();
+  });
+
+  it('tells which AutoMem plugins Cursor downloaded from a marketplace', () => {
+    const cached = (plugin: string) =>
+      path.join(home, '.cursor', 'plugins', 'cache', 'marketplace-1', plugin, 'a'.repeat(40));
+    const manifest = (plugin: string) => path.join(cached(plugin), '.cursor-plugin', 'plugin.json');
+    const packaged = (plugin: string) => path.join(bundledCursorPluginRoot(), '..', plugin);
+    const [local, remote] = [CURSOR_PLUGIN_NAME, CURSOR_REMOTE_PLUGIN_NAME];
+    expect(cursorMarketplaceDownloads(home)).toEqual([]);
+
+    // As Cursor leaves the bridge plugin of its catalog, whose folder is not `automem`.
+    fs.cpSync(packaged(remote), cached(remote), { recursive: true });
+    expect(cursorMarketplaceDownloads(home)).toEqual([remote]);
+    fs.cpSync(packaged(local), cached(local), { recursive: true });
+    expect(cursorMarketplaceDownloads(home)).toEqual([local, remote]);
+
+    // A folder of that name that holds another plugin, or none, is not counted.
+    fs.writeFileSync(manifest(remote), JSON.stringify({ name: 'mine' }));
+    expect(cursorMarketplaceDownloads(home)).toEqual([local]);
+    fs.rmSync(manifest(local));
+    expect(cursorMarketplaceDownloads(home)).toEqual([]);
   });
 });
 

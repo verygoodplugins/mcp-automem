@@ -119,8 +119,10 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   show it. Do not write in docs that the plugin hides the tool.
 - Cursor builds the configuration form from the `variables` it stored when it indexed the
   marketplace, not from the plugin files it downloads. A new field shows up only after the user
-  refreshes or re-adds the marketplace. A marketplace copy and the installer's local copy give
-  their server the same id, and Cursor runs the marketplace one (`marketplaceCopyStep`).
+  refreshes or re-adds the marketplace. A marketplace copy of `automem` and the installer's
+  local copy give their server the same id, and Cursor runs the marketplace one. A marketplace
+  copy of `automem-remote` has an id of its own, and Cursor runs it beside the installer's copy
+  once its Remote MCP URL is filled in. `marketplaceCopyStep` returns a step for each.
 - `plugins/automem-remote/` is the remote plugin. Claude Code and the Cursor/Grok Bot catalog
   both list it. The Codex and Grok Build catalogs leave it out. Cursor also loads plugins enabled
   in Claude Code, so the folder always has a Cursor manifest. Do not delete it: Cursor would then
