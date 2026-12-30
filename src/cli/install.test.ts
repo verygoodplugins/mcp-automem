@@ -1293,8 +1293,11 @@ describe('guided install helpers', () => {
     const grokActions = plan.actions.filter((action) => action.client === 'grok');
 
     expect(grokActions.map((action) => action.kind)).toEqual(['install-agent', 'manual-step']);
-    expect(grokActions[1].title).toContain('Grok Bot');
-    expect(grokActions[1].detail).toContain('Settings → Plugins');
+    expect(grokActions[1].title).toBe('Grok Bot (optional)');
+    expect(grokActions[1].detail).toContain('https://automem.ai/docs/platforms/grok/#grok-bot');
+    // No screen path and no route: both went stale in a released package before.
+    expect(grokActions[1].detail).not.toMatch(/Settings|plugin/i);
+    expect(grokActions[1].detail).toContain('desktop and mobile');
     expect(grokActions[1].detail).toContain('Grok Build CLI');
     expect(renderInstallPlan(plan)).toContain('1 AI tool');
   });
