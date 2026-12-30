@@ -121,7 +121,7 @@ Machine-generated evidence is written to
 | Scenario | What it pins |
 |---|---|
 | `codex-existing-headless` | Headless Codex install registers MCP and writes its protected connection file. |
-| `grok-existing-headless` | Grok Build install — opt-in via `--clients` (grok is absent from `DEFAULT_AGENT_CLIENTS`); asserts the `config.toml` MCP registration, the marked rules block, and that the global rules stay project-agnostic. |
+| `grok-existing-headless` | Grok Build CLI install — opt-in via `--clients` (grok is absent from `DEFAULT_AGENT_CLIENTS`); asserts the `config.toml` MCP registration, the marked rules block, and that the global rules stay project-agnostic. |
 | `claude-existing-headless` | Sibling client (Claude Code) — proves the symmetric writer exists. |
 | `claude-plugin-fallback` | Claude Code defaults to the plugin install (recommended) — with no `claude` on PATH the plan shows the `/plugin` commands, not settings-file writes. |
 | `claude-plugin-fallback-existing-claude-dir` | No `claude` on PATH but an existing `~/.claude`: the only `~/.claude` write is the tool pre-approval in `settings.json`. |

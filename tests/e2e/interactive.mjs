@@ -130,7 +130,7 @@ const SCENARIOS = [
     steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(2), ...NO_BRIDGE],
     expect: [
       /Install review/,
-      /Cursor integration/,
+      /Grok Build desktop app \(formerly Cursor\) integration/,
       /\.cursor\/rules\/automem\.mdc/,
       /Dry run only/,
     ],
@@ -199,7 +199,7 @@ const SCENARIOS = [
     steps: [...EXISTING, ...API_URL, ...BLANK_KEY_PROMPT, ...tool(5), ...NO_BRIDGE],
     expect: [
       /Install review/,
-      /Grok Build integration/,
+      /Grok Build CLI integration/,
       /\.grok\/config\.toml/,
       /\.grok\/AGENTS\.md/,
       // A dry run lists those paths but must say, right under them, that it
