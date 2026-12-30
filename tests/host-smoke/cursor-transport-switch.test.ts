@@ -14,7 +14,11 @@ import {
   renderCursorManifest,
   renderCursorRemoteManifest,
 } from '../../src/plugin-packages/manifests.js';
-import type { CursorPluginShape } from '../../src/plugin-packages/metadata.js';
+import {
+  CURSOR_PLUGIN_SHAPE,
+  CURSOR_SEND_TOKEN_HEADER,
+  type CursorPluginShape,
+} from '../../src/plugin-packages/metadata.js';
 import {
   enableClaudePlugin,
   hasCursorPluginHost,
@@ -29,6 +33,8 @@ import { startFakeAutoMemApi, StdioMcpClient } from '../helpers/host-smoke.js';
  * one falls back to `command` is Cursor's own undocumented rule, so these cases run the
  * installed app's loader and MCP host, under a temporary home, to catch a change to it.
  * So is the rule that a lower-case placeholder skips an exported upper-case variable.
+ * The cases named for the shipped automem-remote plugin load that folder as it is on disk:
+ * it is HTTP only, with no `command`.
  */
 const ROOT = path.resolve(__dirname, '../..');
 const HOST_TIMEOUT = 40_000;
@@ -51,6 +57,19 @@ function enableRemoteInClaude(shape: CursorPluginShape = 'switching'): string {
     JSON.stringify(renderCursorRemoteManifest('1.0.0', { shape }))
   );
   return installPath;
+}
+
+/**
+ * Make the shipped automem-remote folder the only Cursor copy. Nothing is rendered: the
+ * manifest is the one the build committed, so these cases guard that file.
+ */
+function shipRemoteAlone(): void {
+  fs.rmSync(pluginDir, { recursive: true });
+  fs.cpSync(
+    path.join(ROOT, 'plugins/automem-remote'),
+    path.join(path.dirname(pluginDir), 'automem-remote'),
+    { recursive: true }
+  );
 }
 
 beforeEach(() => {
@@ -194,6 +213,60 @@ describe.skipIf(!hasCursorPluginLoader)('installed Cursor loader: the switching 
       'CLAUDE_PLUGIN_OPTION_API_URL',
     ]);
   });
+
+  // In the 'switching' shape this folder's Cursor manifest has no server.
+  const twoPlugins = CURSOR_PLUGIN_SHAPE === 'two-plugin';
+
+  it.skipIf(!twoPlugins)('loads the shipped automem-remote manifest as it is on disk', async () => {
+    shipRemoteAlone();
+    const { plugins, failures } = await loadCursorPlugins(home, {
+      'automem-remote': { AUTOMEM_MCP_URL: 'https://saved.example/mcp' },
+    });
+    expect(failures).toEqual([]);
+    expect(plugins).toHaveLength(1);
+    const [plugin] = plugins;
+    expect(plugin).toMatchObject({
+      displayName: 'AutoMem (remote)',
+      variablesSchema: { required: ['AUTOMEM_MCP_URL'] },
+    });
+    const { memory } = plugin.mcpConfig.mcpServers;
+    expect(memory.url).toBe('https://saved.example/mcp');
+    expect(memory).not.toHaveProperty('command');
+  });
+
+  // Cursor also loads plugins that are enabled in Claude Code. The folder is the one on disk,
+  // as Claude Code caches it. What the host starts from it is a case further down.
+  it.skipIf(!twoPlugins)(
+    'takes the rule, skill, commands and hook of the shipped automem-remote enabled in Claude Code',
+    async () => {
+      vi.stubEnv('AUTOMEM_MCP_URL', 'https://bridge.example/mcp');
+      installCursorPlugin({
+        homeDir: home,
+        quiet: true,
+        connection: { endpoint: 'http://127.0.0.1:9' },
+      });
+      const installPath = enableClaudePlugin(home, path.join(ROOT, 'plugins/automem-remote'));
+      const { plugins, failures } = await loadCursorPlugins(home);
+      expect(failures).toEqual([]);
+      const names = (items: { name: string }[]) => items.map((item) => item.name).sort();
+      const hookEvents = (plugin: { hooks: { config: { hooks: object } } }) =>
+        Object.keys(plugin.hooks.config.hooks);
+
+      const remote = plugins.find((p: { installPath: string }) => p.installPath === installPath);
+      expect(names(remote.rules)).toEqual(['automem']);
+      expect(names(remote.skills)).toEqual(['memory-management']);
+      expect(names(remote.commands)).toEqual(['memory-health', 'memory-recall', 'memory-store']);
+      expect(hookEvents(remote)).toEqual(['sessionStart']);
+      // No form for a plugin from Claude Code, so its URL stays blank, export or not.
+      expect(remote.variablesSchema).toBeUndefined();
+      expect(remote.mcpConfig.mcpServers.memory.url).toBe('');
+
+      // The installer's copy beside it brings the same rule and hook a second time.
+      const local = plugins.find((p: { installPath: string }) => p.installPath === pluginDir);
+      expect(names(local.rules)).toEqual(['automem']);
+      expect(hookEvents(local)).toEqual(['sessionStart']);
+    }
+  );
 });
 
 describe.skipIf(!hasCursorPluginHost)('installed Cursor MCP host: the switching entry', () => {
@@ -393,6 +466,73 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     },
     HOST_TIMEOUT
   );
+
+  // The shape that ships: HTTP only, so there is no command to fall back to. In the
+  // 'switching' shape this folder's Cursor manifest has no server, so the cases are skipped.
+  describe.skipIf(CURSOR_PLUGIN_SHAPE !== 'two-plugin')('the shipped automem-remote plugin', () => {
+    beforeEach(shipRemoteAlone);
+    const start = (form: Record<string, string>) =>
+      runCursorPluginHost({ home, path: stubPath, saved: { 'automem-remote': form } });
+
+    it(
+      'a saved URL: one HTTP server',
+      async () => {
+        const { servers } = await start({ AUTOMEM_MCP_URL: mcpUrl });
+        expect(servers).toEqual([
+          expect.objectContaining({
+            identifier: 'plugin-automem-remote-memory',
+            status: 'connected',
+            tools: ['recall_memory'],
+          }),
+        ]);
+        expect(fs.existsSync(npxMarker)).toBe(false);
+        expect(requests.length).toBeGreaterThan(0);
+      },
+      HOST_TIMEOUT
+    );
+
+    it(
+      CURSOR_SEND_TOKEN_HEADER
+        ? 'a saved token goes out as X-API-Key'
+        : 'a saved token is not sent: the header is switched off',
+      async () => {
+        await start({ AUTOMEM_MCP_URL: mcpUrl, AUTOMEM_MCP_TOKEN: 'fake-bridge-token' });
+        expect(requests.length).toBeGreaterThan(0);
+        expect(new Set(requests.map((r) => r.headers['x-api-key']))).toEqual(
+          new Set([CURSOR_SEND_TOKEN_HEADER ? 'fake-bridge-token' : undefined])
+        );
+      },
+      HOST_TIMEOUT
+    );
+
+    it(
+      'a blank URL: no server at all',
+      async () => {
+        const { servers } = await start({});
+        expect(servers).toEqual([]);
+        expect(fs.existsSync(npxMarker)).toBe(false);
+        expect(requests).toEqual([]);
+      },
+      HOST_TIMEOUT
+    );
+
+    it(
+      "beside the installer's bridge copy: two servers with different ids",
+      async () => {
+        installCursorPlugin({
+          homeDir: home,
+          quiet: true,
+          connection: { transport: 'remote', auth: 'header', mcpUrl, token: 'fake-bridge-token' },
+        });
+        const { servers } = await start({ AUTOMEM_MCP_URL: mcpUrl });
+        expect(servers.map((server) => [server.identifier, server.status]).sort()).toEqual([
+          ['plugin-automem-memory', 'connected'],
+          ['plugin-automem-remote-memory', 'connected'],
+        ]);
+      },
+      HOST_TIMEOUT
+    );
+  });
 
   /** The AUTOMEM_* settings Cursor gave the server it started. */
   const startedWith = (): Record<string, string> =>
