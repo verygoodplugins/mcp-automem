@@ -84,6 +84,17 @@ describe('automem-remote plugin', () => {
     expect(fs.existsSync(path.join(ROOT, 'plugins/automem-remote/.mcp.json'))).toBe(false);
   });
 
+  // Grok Build loads this plugin when it is enabled in Claude Code. Without a Grok manifest it
+  // reads the Claude one, whose server URL is form text that Grok cannot fill in.
+  it('has a Grok manifest that names an empty server list and no hooks', () => {
+    const grok = readJson('plugins/automem-remote/.grok-plugin/plugin.json');
+    expect(grok).toMatchObject({ name: 'automem-remote', hooks: [] });
+    // The manifest names this file by path, so it has to be in the same folder.
+    expect(readJson(path.posix.join('plugins/automem-remote', grok.mcpServers))).toEqual({
+      mcpServers: {},
+    });
+  });
+
   it('tracks stores from either plugin', () => {
     const [{ matcher }] = readJson('plugins/automem-remote/hooks/hooks.json').hooks.PostToolUse;
     for (const name of ['automem', 'automem-remote']) {

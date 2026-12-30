@@ -351,12 +351,32 @@ export function renderGrokManifest(version: string): JsonObject {
   };
 }
 
-/** The file `renderGrokManifest` names in place of the Claude `.mcp.json`. */
+/**
+ * The `automem-remote` folder's Grok Build manifest. Grok Build also loads plugins enabled in
+ * Claude Code, whatever its own catalog lists, and it cannot fill in Claude's form. Without
+ * this manifest it reads the Claude one. That gives it Claude's hooks and a `memory` server
+ * whose URL is the literal text `${user_config.mcp_url}`. So this one takes the form of
+ * `renderGrokManifest`: the skill and commands, no server and no hooks. Tested with Grok
+ * 1.0.77, and pinned by tests/host-smoke/grok-real-host.test.ts.
+ */
+export function renderGrokRemoteManifest(version: string): JsonObject {
+  return {
+    ...renderGrokManifest(version),
+    name: PACKAGE_METADATA.remoteName,
+    description: PACKAGE_METADATA.remoteDescription,
+  };
+}
+
+/** The file both Grok manifests name in place of the Claude servers. */
 export function renderGrokServers(): JsonObject {
   return { mcpServers: {} };
 }
 
-/** Grok Build reads this catalog before the Claude one, so it never offers `automem-remote`. */
+/**
+ * Grok Build reads this catalog before the Claude one, so it never offers `automem-remote`.
+ * It still loads that plugin when it is enabled in Claude Code, which is why
+ * `renderGrokRemoteManifest` exists.
+ */
 export function renderGrokMarketplace(): JsonObject {
   return {
     name: PACKAGE_METADATA.marketplaceName,
