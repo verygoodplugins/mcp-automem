@@ -1016,9 +1016,11 @@ function knowsAcceptCapabilities(timeoutMs: number): boolean {
 function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptions) {
   if (options.dryRun) {
     log(
-      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} --force ${ACCEPT_CAPABILITIES}`,
+      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} --force`,
       options.quiet
     );
+    // A preview never starts OpenClaw, so it cannot tell.
+    log(`[DRY RUN] Would add ${ACCEPT_CAPABILITIES} if this OpenClaw knows it`, options.quiet);
     return;
   }
 
@@ -1062,8 +1064,10 @@ function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptio
  * grants this with the approval of the plugin, and an older one only with this setting. OpenClaw is
  * asked first, because one that does not know the setting could refuse the whole config. It gives
  * the same answer when the user has set `false`, which stays.
+ *
+ * @returns what the user has to know when automatic recall is, or may be, still blocked
  */
-function allowConversationAccess(options: OpenClawSetupOptions): void {
+function allowConversationAccess(options: OpenClawSetupOptions): string | undefined {
   const { plugins } = readOpenClawConfig();
   const entries = isRecord(plugins) && isRecord(plugins.entries) ? plugins.entries : {};
   const entry = entries[OPENCLAW_PLUGIN_ID];
@@ -1073,18 +1077,22 @@ function allowConversationAccess(options: OpenClawSetupOptions): void {
   const setting = `plugins.entries.${OPENCLAW_PLUGIN_ID}.hooks.allowConversationAccess`;
   const timeoutMs = Math.min(options.timeoutMs ?? 20_000, 20_000);
   const inspect = ['plugins', 'inspect', OPENCLAW_PLUGIN_ID, '--runtime', '--json'];
-  const { stdout } = defaultPluginCommand('openclaw', inspect, { timeoutMs });
+  const { code: inspected, stdout } = defaultPluginCommand('openclaw', inspect, { timeoutMs });
+  if (inspected !== 0) {
+    return (
+      'Could not check whether OpenClaw allows automatic recall. If nothing is recalled, run ' +
+      `"openclaw plugins inspect ${OPENCLAW_PLUGIN_ID} --runtime" to see whether it blocks the hook.`
+    );
+  }
   if (!stdout.includes(`${setting}=true`)) return;
 
   const { code } = defaultPluginCommand('openclaw', ['config', 'set', setting, 'true'], {
     timeoutMs,
   });
-  log(
-    code === 0
-      ? 'Allowed the plugin to read the conversation, which automatic recall needs.'
-      : `Automatic recall is blocked. To allow it, run  openclaw config set ${setting} true`,
-    options.quiet
-  );
+  if (code !== 0) {
+    return `OpenClaw blocks automatic recall. To allow it, run "openclaw config set ${setting} true" and restart the gateway.`;
+  }
+  log('Allowed the plugin to read the conversation, which automatic recall needs.', options.quiet);
 }
 
 export function disableBuiltInMemorySlot(config: JsonObject) {
@@ -1157,7 +1165,7 @@ async function applyPluginMode(params: {
   endpoint: string;
   apiKey?: string;
   defaultTags: string[];
-}) {
+}): Promise<string | undefined> {
   installOpenClawPlugin(resolvePluginSource(params.options.pluginSource), params.options);
   // OpenClaw writes its record of the install to the same file.
   const config = params.options.dryRun ? params.config : readOpenClawConfig();
@@ -1239,7 +1247,7 @@ async function applyPluginMode(params: {
 
   updateOpenClawConfig(config, params.configPath, params.options);
   // Only now, because the plugin adds its hook once it has the address of the server.
-  if (!params.options.dryRun) allowConversationAccess(params.options);
+  return params.options.dryRun ? undefined : allowConversationAccess(params.options);
 }
 
 function applySkillMode(params: {
@@ -1348,7 +1356,8 @@ export function resolveApiKey(options: OpenClawSetupOptions, endpoint: string): 
   return resolveInheritedApiKey({ endpoint, explicitKey: options.apiKey });
 }
 
-export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Promise<void> {
+/** @returns what this run found that the user has to know of, also when it is quiet */
+export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Promise<string[]> {
   assertEndpointFlag(cliOptions.endpoint);
   const projectName = cliOptions.projectName ?? detectProjectName();
   const endpoint = resolveEndpoint(cliOptions);
@@ -1394,8 +1403,9 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
     log('Memory mode: replace built-in OpenClaw memory with AutoMem', cliOptions.quiet);
   }
 
+  const notes: string[] = [];
   if (cliOptions.mode === 'plugin') {
-    await applyPluginMode({
+    const note = await applyPluginMode({
       config,
       configPath,
       workspaceDir,
@@ -1404,6 +1414,7 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
       apiKey,
       defaultTags,
     });
+    if (note) notes.push(note);
   } else if (cliOptions.mode === 'mcp') {
     applyMcpMode({
       config,
@@ -1435,7 +1446,7 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
 
   if (cliOptions.dryRun) {
     log('\nDry run: no files were changed.', cliOptions.quiet);
-    return;
+    return notes;
   }
   log(
     renderFinish({
@@ -1444,10 +1455,12 @@ export async function applyOpenClawSetup(cliOptions: OpenClawSetupOptions): Prom
         ...(cliOptions.mode === 'plugin' ? [{ text: 'Restart the OpenClaw gateway.' }] : []),
         FIRST_RECALL_STEP,
       ],
+      notes,
       guides: [{ label: 'OpenClaw', url: CLIENT_GUIDES.openclaw }],
     }),
     cliOptions.quiet
   );
+  return notes;
 }
 
 export function parseArgs(args: string[]): OpenClawSetupOptions {

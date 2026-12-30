@@ -887,6 +887,7 @@ describe('cleanOldAgentsBlock', () => {
 describe.skipIf(process.platform === 'win32')('the approval of the plugin in OpenClaw', () => {
   const SETTING = 'plugins.entries.automem.hooks.allowConversationAccess';
   let home: string;
+  let notes: string[];
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-openclaw-approve-'));
     fs.mkdirSync(path.join(home, '.openclaw'));
@@ -902,12 +903,16 @@ describe.skipIf(process.platform === 'win32')('the approval of the plugin in Ope
   });
 
   /** The commands that change something in an OpenClaw with these answers. */
-  async function changes(answers: { help?: string; inspect?: string }, hooks?: object) {
+  async function changes(
+    answers: { help?: string; inspect?: string; failing?: string },
+    hooks?: object
+  ) {
     const calls = path.join(home, 'calls');
     fs.writeFileSync(
       path.join(home, 'openclaw'),
       `#!/bin/sh
 case "$*" in
+  ${answers.failing ?? 'nothing'}*) exit 1 ;;
   *--help) echo '${answers.help ?? ''}' ;;
   *inspect*) echo '${answers.inspect ?? ''}' ;;
   *) echo "$*" >> '${calls}' ;;
@@ -917,7 +922,7 @@ esac
     );
     const config = { plugins: { entries: { automem: { hooks } } } };
     fs.writeFileSync(path.join(home, '.openclaw', 'openclaw.json'), JSON.stringify(config));
-    await applyOpenClawSetup({
+    notes = await applyOpenClawSetup({
       ...{ mode: 'plugin', scope: 'shared', pluginSource: '/plugin', quiet: true },
       endpoint: 'https://api.example',
     });
@@ -940,10 +945,20 @@ esac
       'plugins install /plugin --force',
       `config set ${SETTING} true`,
     ]);
+    expect(notes).toEqual([]);
     // The user has refused it.
     fs.rmSync(path.join(home, 'calls'));
     expect(await changes({ inspect }, { allowConversationAccess: false })).toEqual([
       'plugins install /plugin --force',
     ]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each([
+    ['the check', 'plugins\\ inspect', 'openclaw plugins inspect automem --runtime'],
+    ['the setting', 'config\\ set', `openclaw config set ${SETTING} true`],
+  ])('tells the user, also when quiet, that %s failed', async (_name, failing, command) => {
+    await changes({ inspect: `must set ${SETTING}=true`, failing });
+    expect(notes).toEqual([expect.stringContaining(command)]);
   });
 });

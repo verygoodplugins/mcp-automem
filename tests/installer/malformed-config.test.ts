@@ -200,6 +200,7 @@ it.each([
 ])('the openclaw preview shows the plugin source %s without a token', async (source, shown) => {
   const args = ['--endpoint', 'https://api.example', '--dry-run', '--plugin-source', source];
   await runOpenClawSetup(['--scope', 'shared', ...args]);
-  expect(printed()).toContain(`Would run: openclaw plugins install ${shown} --force`);
+  expect(printed()).toContain(`Would run: openclaw plugins install ${shown} --force\n`);
+  expect(printed()).toContain('Would add --accept-capabilities if this OpenClaw knows it');
   expect(printed()).not.toContain('fake-');
 });
