@@ -744,7 +744,7 @@ export class AutoMemClient {
           if (status && status >= 400 && status < 500) throw error;
           throw Object.assign(
             new Error(
-              `${errorMessage(error)}. If the request was sent, it may have succeeded. Recall a distinctive phrase to verify before retrying.`,
+              `${errorMessage(error)}. If the request was sent, it may have succeeded. Check by ID or exhaustive tag recall when possible. A ranked miss does not prove failure. Only replay an identical request with its original key on a server known to support inline idempotency.`,
               { cause: error }
             ),
             { status }

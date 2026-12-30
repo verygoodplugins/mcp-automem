@@ -178,7 +178,7 @@ describe('AutoMemClient', () => {
       it('never retries automatically after an ambiguous failure, even with a key', async () => {
         mockFetch.mockRejectedValueOnce(new Error('Connection lost'));
         await expect(client.storeMemory(request)).rejects.toThrow(
-          /Connection lost.*verify before retrying/
+          /Connection lost.*ranked miss does not prove failure.*original key/
         );
         expect(mockFetch).toHaveBeenCalledTimes(1);
       });
