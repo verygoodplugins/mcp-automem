@@ -81,7 +81,11 @@ describe('Grok Bot plugin contract', () => {
       'AUTOMEM_MCP_URL',
       'AUTOMEM_MCP_TOKEN',
     ]);
-    expect(remote.variables).not.toHaveProperty('required');
+    expect(remote.variables.required).toEqual(['AUTOMEM_MCP_URL']);
+    expect(remote.variables.properties.AUTOMEM_MCP_URL.title).toBe('Remote MCP URL (required)');
+    expect(remote.variables.properties.AUTOMEM_MCP_TOKEN.title).toBe(
+      'API token (leave blank for OAuth)'
+    );
   });
 
   it('the declared fields reach the stdio server and authenticate every operation', async () => {

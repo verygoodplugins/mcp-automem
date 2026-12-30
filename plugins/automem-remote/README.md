@@ -59,16 +59,29 @@ claude plugin disable automem@verygoodplugins-mcp-automem
 ## Cursor and Grok Bot
 
 Cursor and Grok Bot list this plugin beside [`automem`](../automem/README.md).
-Install this one for a remote MCP bridge. Its form asks for **Remote MCP URL**
-and an optional **Remote MCP token**. Leave the token empty to sign in with
-OAuth. The server is HTTP only: there is no local `npx` fallback.
+Install this one for a remote MCP bridge. Its form asks for **Remote MCP URL
+(required)** and **API token (leave blank for OAuth)**. Leave the token empty
+when your bridge supports OAuth sign-in (the default); fill it only for
+header-only bridges. The server is HTTP only: there is no local `npx` fallback.
+
+Import the marketplace in Cursor's Import Marketplace dialog with the full
+repository URL `https://github.com/verygoodplugins/mcp-automem`. Entering
+`verygoodplugins/mcp-automem` gave `[invalid_argument] Error`. Installing
+**AutoMem (remote)** once in Cursor with the bridge `/mcp` URL and a blank
+token, then OAuth sign-in, works. The plugin synced automatically to Grok Bot
+as an HTTP connector. The OAuth session does not carry over: Grok Bot needs
+its own sign-in on its connect card. After that, `check_database_health` and
+`recall_memory` worked. Grok Bot does not apply `enabledTools`:
+`delete_memory` is exposed there, as in Cursor desktop. Header auth on Grok
+Bot remains unverified; Grok Bot accepts only OAuth or no auth for remote
+servers.
 
 Cursor also loads the plugins you enabled in Claude Code. Enable only one
 AutoMem plugin in each host.
 
 If the server shows `Invalid URL`, enter the full `https://` address in **Remote
-MCP URL**, or clear the field completely. A field with only spaces counts as
-filled.
+MCP URL (required)**, or clear the field completely. A field with only spaces
+counts as filled.
 
 The bridge fields come from the form. Exporting `AUTOMEM_MCP_URL` or
 `AUTOMEM_MCP_TOKEN` does nothing on macOS, where we tested it, or on Linux, which

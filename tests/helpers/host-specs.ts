@@ -168,7 +168,7 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
     kind: 'package',
     client: null,
     // What the Cursor/Grok Bot catalog offers: local `automem`, remote `automem-remote`.
-    // The remote modes are not yet verified in Grok Bot.
+    // Remote OAuth was verified on 2026-12-30; header auth on Grok Bot is not.
     modes: ALL_MODES,
     configPath: 'plugins/automem/.cursor-plugin/plugin.json',
     // This surface is installed through a catalog UI, not the Grok Build CLI.

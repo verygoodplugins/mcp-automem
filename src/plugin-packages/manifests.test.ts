@@ -205,6 +205,13 @@ describe('Cursor manifest', () => {
       'AUTOMEM_MCP_URL',
       'AUTOMEM_MCP_TOKEN',
     ]);
+    expect(twoPluginRemote.variables.required).toEqual(['AUTOMEM_MCP_URL']);
+    expect(twoPluginRemote.variables.properties.AUTOMEM_MCP_URL.title).toBe(
+      'Remote MCP URL (required)'
+    );
+    expect(twoPluginRemote.variables.properties.AUTOMEM_MCP_TOKEN.title).toBe(
+      'API token (leave blank for OAuth)'
+    );
   });
 
   // Cursor loads plugins enabled in Claude Code too, whatever its own catalog lists.
@@ -319,7 +326,6 @@ describe('form and listing copy', () => {
   it.each([
     ['Claude automem-remote', text(remote, 'mcp_token')],
     ['Cursor switching', text(switching.variables.properties, 'AUTOMEM_MCP_TOKEN')],
-    ['Cursor two-plugin', text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_TOKEN')],
   ])('%s: the token goes in a header, never in the URL', (_name, description) => {
     expect(description).toMatch(/^Leave empty to sign in with OAuth/);
     expect(description).toMatch(/, sent (to the Remote MCP URL )?in a header\./);
@@ -327,6 +333,16 @@ describe('form and listing copy', () => {
       .replace('sent to the Remote MCP URL in a header.', '')
       .replace('Never put it in the URL.', '');
     expect(rest).not.toContain('URL');
+  });
+
+  it('Cursor two-plugin: the token field is self-explanatory without the tooltip', () => {
+    const description = text(twoPluginRemote.variables.properties, 'AUTOMEM_MCP_TOKEN');
+    expect(description).toMatch(
+      /^Leave empty when your bridge supports OAuth sign-in \(the default\)\./
+    );
+    expect(description).toContain('Fill it only for header-only bridges');
+    expect(description).toMatch(/, sent to the Remote MCP URL in a header\./);
+    expect(description).toContain('Never put it in the URL.');
   });
 
   it.each([

@@ -121,13 +121,20 @@ describe('Choose your connection', () => {
     );
   });
 
-  it('does not claim remote support for Grok Bot', () => {
-    expect(row('grok-bot')).toEqual(['Yes', 'Not verified', 'Not verified']);
-    expect(chapter('## Grok Bot')).toContain(
-      'Remote connections on Grok Bot are not verified by us.'
-    );
-    expect(chapter('## Grok Bot')).toContain('AutoMem (remote)');
+  it('records verified remote OAuth on Grok Bot and leaves header auth unverified', () => {
+    expect(row('grok-bot')).toEqual(['Yes', 'Yes', 'Not verified']);
+    const grokBot = chapter('## Grok Bot');
+    expect(grokBot).toContain('Remote OAuth on Grok Bot was verified on 2026-12-30');
+    expect(grokBot).toContain('https://github.com/verygoodplugins/mcp-automem');
+    expect(grokBot).toContain('[invalid_argument] Error');
+    expect(grokBot).toContain('does not apply `enabledTools`');
+    expect(grokBot).toContain('`delete_memory` is exposed');
+    expect(grokBot).toContain('Header auth on Grok Bot remains unverified');
+    expect(grokBot).toContain('AutoMem (remote)');
     expect(chapter('## Cursor IDE')).toContain('AutoMem (remote)');
+    expect(chapter('#### ChatGPT and Grok')).toContain(
+      'Grok Bot accepts only OAuth or no auth for remote servers'
+    );
   });
 
   it('keeps local Docker users on Local and says what each kind of access can do', () => {
@@ -178,7 +185,7 @@ describe('remote notes of the other hosts', () => {
     ['## Hermes Agent', signInStep('hermes')],
     ['## GitHub Copilot CLI and VS Code', signInStep('copilot')],
     ['## Grok Build', '`/mcps`'],
-    ['## Cursor IDE', '**Remote MCP URL**'],
+    ['## Cursor IDE', '**Remote MCP URL (required)**'],
   ])('%s says how to connect to a bridge', (heading, text) => {
     expect(chapter(heading)).toContain('--mcp-url');
     expect(chapter(heading)).toContain(text);

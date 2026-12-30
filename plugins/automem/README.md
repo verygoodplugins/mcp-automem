@@ -88,7 +88,12 @@ a note that says what to set. Do not rely on a project's `.env` here: the server
 reads `.env` only from the folder it starts in, and the Cursor desktop app starts
 it in your home folder.
 
-The remote plugin's **Remote MCP** fields have not been tested on Grok Bot.
+On 2026-12-30, installing **AutoMem (remote)** once in Cursor with the bridge
+`/mcp` URL and a blank token, then OAuth sign-in, synced the plugin to Grok Bot
+as an HTTP connector. Grok Bot still needed its own sign-in on its connect
+card. After that, `check_database_health` and `recall_memory` worked. Grok Bot
+does not apply `enabledTools`: `delete_memory` is exposed there, as in Cursor
+desktop. Header auth on Grok Bot remains unverified.
 
 `AUTOMEM_API_URL` and `AUTOMEM_API_KEY` exported in your environment override
 those two fields. Export both together:
@@ -116,7 +121,8 @@ The Cursor manifest also adds an always-on rule (`rules/automem.mdc`) and a
 Cursor-native `sessionStart` hook (`cursor/hooks.json` and
 `cursor/session-start.mjs`) that derives the project slug from the workspace
 folder. Its `enabledTools` list leaves out `delete_memory`, but Cursor 3.36.4
-enables all six tools: switch that one off in Cursor if you do not want it.
+enables all six tools, and Grok Bot does not apply the list either:
+`delete_memory` is exposed there. Switch that tool off if you do not want it.
 Claude Code ignores those files; Cursor ignores `hooks/hooks.json` because the
 manifest declares its own hooks. Cursor also loads the plugins you enabled in
 Claude Code. The guided installer configures its local copy automatically. If you
