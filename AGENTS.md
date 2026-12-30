@@ -61,7 +61,7 @@ if a generated one is missing.
 Naming: Cursor [became the Grok Build desktop app](https://grok.com/news/cursor-is-now-grok-build)
 on 30 November 2026. In this file and in the code, "Cursor" (`cursor`) means that desktop app,
 and "Grok Build" (`grok`) means the `grok` terminal command. Docs for users say "Grok Build
-desktop app (formerly Cursor)" and "Grok Build CLI", never "Grok Build" alone for one of them.
+desktop app (formerly Cursor)" and "Grok Build CLI", as the installer does (`CLIENT_LABELS`), never "Grok Build" alone for one of them.
 
 `src/plugin-packages/` generates every host's manifest and marketplace catalog, the links in
 `manifest.json`, the packaged icons, and all of `plugins/automem-remote/` except its README.

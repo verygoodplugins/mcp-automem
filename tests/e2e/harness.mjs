@@ -404,7 +404,7 @@ const SCENARIOS = [
   {
     name: 'grok-existing-headless',
     description:
-      'Headless existing-target install for Grok Build. Grok is deliberately absent from DEFAULT_AGENT_CLIENTS, so it is opt-in via --clients.',
+      'Headless existing-target install for the Grok Build CLI. Grok is deliberately absent from DEFAULT_AGENT_CLIENTS, so it is opt-in via --clients.',
     mock: { mode: 'healthy', expectToken: TOKEN },
     steps: (ctx) => [
       {

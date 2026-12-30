@@ -171,7 +171,7 @@ On Windows, the hook payload assumes a POSIX shell environment such as Git Bash,
 
 **For the Grok Build desktop app (formerly Cursor):**
 
-Cursor [became the Grok Build desktop app](https://grok.com/news/cursor-is-now-grok-build) on 30 November 2026. The installer still lists it as **Cursor**. **Grok Build** in the installer is the `grok` terminal command. Run the guided installer from your project and select Cursor:
+Cursor [became the Grok Build desktop app](https://grok.com/news/cursor-is-now-grok-build) on 30 November 2026. **Grok Build CLI** is the `grok` terminal command. Run the guided installer from your project and select **Grok Build desktop app (formerly Cursor)**:
 
 ```bash
 npx @verygoodplugins/mcp-automem@latest install

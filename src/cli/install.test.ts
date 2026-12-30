@@ -1224,7 +1224,9 @@ describe('guided install helpers', () => {
       });
       const cursorActions = plan.actions.filter((action) => action.client === 'cursor');
 
-      expect(cursorActions[0].title).toBe('Install Cursor integration');
+      expect(cursorActions[0].title).toBe(
+        'Install Grok Build desktop app (formerly Cursor) integration'
+      );
       const warning = cursorActions.find((action) => action.kind === 'manual-step');
       expect(warning?.title).toMatch(/twice/i);
       expect(warning?.detail).toContain('Customize');

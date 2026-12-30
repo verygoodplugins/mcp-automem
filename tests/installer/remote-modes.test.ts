@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { CLIENT_LABELS } from '../../src/cli/clients.js';
 import { isOwnerOnly, liveFilesContaining, snapshot } from '../helpers/file-scan.js';
 import {
   startFakeBridge,
@@ -1597,7 +1598,7 @@ it.each<[string, string, object, string]>([
     expect(said).toContain('Cursor was not changed, because AutoMem would load twice');
     expect(said).toContain(advice);
     expect(said).toContain(`--mcp-url ${mcpUrl} --clients cursor`);
-    expect(said).not.toContain('Sign in from Cursor');
+    expect(said).not.toContain(`Sign in from ${CLIENT_LABELS.cursor}`);
     expect(read(file)).toBe(text);
     expect(fs.existsSync(cursorPlugin())).toBe(false);
     expect(read('.grok', 'config.toml')).toContain(mcpUrl);
@@ -1625,8 +1626,8 @@ it(
     expect(plugin.code).toBe(1);
     expect(said(plugin.output)).toContain("Cursor loads Claude Code's copy");
     expect(said(plugin.output)).toContain(disable);
-    expect(plugin.output).not.toContain('Cursor set up for the MCP bridge');
-    expect(plugin.output).not.toContain('Sign in from Cursor');
+    expect(plugin.output).not.toContain(`${CLIENT_LABELS.cursor} set up for the MCP bridge`);
+    expect(plugin.output).not.toContain(`Sign in from ${CLIENT_LABELS.cursor}`);
 
     // Cursor would run a marketplace copy as well, so that goes before the sign-in too.
     const cached = at('.cursor', 'plugins', 'cache', 'marketplace-1', 'automem', 'b'.repeat(40));
@@ -1642,8 +1643,8 @@ it(
     const files = await install([...bridgeFlags, 'cursor', '--cursor-mode', 'files']);
     expect(files.code).toBe(1);
     expect(said(files.output)).toContain("Cursor also loads Claude Code's copy");
-    expect(files.output).toContain('Sign in from Cursor');
-    expect(files.output).not.toContain('Cursor set up for the MCP bridge');
+    expect(files.output).toContain(`Sign in from ${CLIENT_LABELS.cursor}`);
+    expect(files.output).not.toContain(`${CLIENT_LABELS.cursor} set up for the MCP bridge`);
 
     // Beside a local Cursor plugin that copy works with the connection saved there, if it
     // is new enough to look for it.
@@ -1705,7 +1706,9 @@ it(
       project
     );
     expect(both).toMatchObject({ code: 0 });
-    expect(both.output).toContain('Cursor set up for the MCP bridge, sign-in comes next');
+    expect(both.output).toContain(
+      `${CLIENT_LABELS.cursor} set up for the MCP bridge, sign-in comes next`
+    );
   },
   TIMEOUT
 );
@@ -1736,7 +1739,9 @@ it(
     const text = said(run.output);
     const done = text.slice(text.indexOf('AutoMem is installed'));
     expect(done).toContain(warning);
-    expect(done.indexOf(warning)).toBeLessThan(done.indexOf('Sign in from Cursor'));
+    expect(done.indexOf(warning)).toBeLessThan(
+      done.indexOf(`Sign in from ${CLIENT_LABELS.cursor}`)
+    );
     expect(done).toContain('https://automem.ai/docs/platforms/cursor/');
     expect(snapshot(at('.cursor', 'plugins', 'cache'))).toEqual(before);
 
@@ -1793,7 +1798,7 @@ it(
     const [plan, done] = parts(run.output);
     expect(plan).toContain(remote);
     expect(done).toContain(remote);
-    expect(done.indexOf(remote)).toBeLessThan(done.indexOf('Sign in from Cursor'));
+    expect(done.indexOf(remote)).toBeLessThan(done.indexOf(`Sign in from ${CLIENT_LABELS.cursor}`));
     // That is the advice for a copy with the id of the installed plugin.
     expect(said(run.output)).not.toContain(sameId);
 
@@ -1901,7 +1906,7 @@ it.each(['bridge', 'local'])(
     expect(said).toContain('Codex: Could not update mcp_servers.memory in');
     expect(said).toContain('Failed to parse Grok config at');
     expect(said).toContain('Hermes: Failed to parse Hermes config at');
-    expect(said).toContain('Cursor: Cannot read valid JSON from');
+    expect(said).toContain(`${CLIENT_LABELS.cursor}: Cannot read valid JSON from`);
     if (kind === 'local') expect(said).toContain('Claude Code: Cannot parse existing settings');
     expect(said).toContain('Then re-run npx');
     expect(run.output).not.toContain(secret);
