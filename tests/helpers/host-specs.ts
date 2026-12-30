@@ -56,8 +56,9 @@ const RAW_AUTOMEM_TOOLS = [
 ];
 const HERMES_AUTOMEM_TOOLS = RAW_AUTOMEM_TOOLS.filter((name) => name !== 'delete_memory');
 /**
- * The Cursor/Grok Bot plugin manifest hides `delete_memory` via `enabledTools`: a Bot that
- * reads mail and web pages is prompt-injectable, and delete-by-tag has no dry-run.
+ * The Cursor/Grok Bot plugin manifest asks to leave out `delete_memory` via `enabledTools`:
+ * a Bot that reads mail and web pages is prompt-injectable, and delete-by-tag has no dry-run.
+ * It is a request: Cursor's desktop app and Grok Bot list the tool all the same.
  */
 const PLUGIN_ENABLED_TOOLS = RAW_AUTOMEM_TOOLS.filter((name) => name !== 'delete_memory');
 /**
@@ -117,7 +118,7 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
     configPath: '~/.cursor/plugins/local/automem/.cursor-plugin/plugin.json',
     credentialPath: '~/.cursor/plugins/local/automem/cursor/connection.json',
     installCommand: ['mcp-automem', 'install', '--clients', 'cursor', '--cursor-mode', 'plugin'],
-    // Same manifest as Grok Bot: server-local names, delete_memory hidden by enabledTools.
+    // Same manifest as Grok Bot: server-local names, delete_memory left out of enabledTools.
     expectedToolNames: [...PLUGIN_ENABLED_TOOLS].sort(),
     realHostSmoke: 'required-when-installed',
   },
@@ -171,8 +172,10 @@ export const HOST_SMOKE_SPECS: HostSmokeSpec[] = [
     // Remote OAuth was verified on 2026-12-30; header auth on Grok Bot is not.
     modes: ALL_MODES,
     configPath: 'plugins/automem/.cursor-plugin/plugin.json',
-    // This surface is installed through a catalog UI, not the Grok Build CLI.
-    installCommand: ['Grok Bot', 'Connect apps', 'AutoMem'],
+    // This surface is installed through a catalog UI, not the `grok` command. The one
+    // route run so far (2026-12-30) installs the remote plugin in Cursor, while `configPath`
+    // above is the local plugin's manifest. Adding a plugin inside Grok Bot is not checked.
+    installCommand: ['Cursor', 'Customize', 'AutoMem (remote)'],
     // Server-local names; Grok Bot owns the provider-facing connector aliases.
     expectedToolNames: [...PLUGIN_ENABLED_TOOLS].sort(),
     realHostSmoke: 'config-and-mcp-contract',

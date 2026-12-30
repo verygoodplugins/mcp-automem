@@ -83,6 +83,10 @@ For a remote MCP bridge, install [`automem-remote`](../automem-remote/README.md)
 instead. That plugin's server is HTTP only, so the host can offer remote OAuth.
 Enable only one of the two.
 
+To get either plugin from the marketplace, open **Customize** in Cursor and
+import `https://github.com/verygoodplugins/mcp-automem` in the Import Marketplace
+dialog. [Cursor IDE](../../INSTALLATION.md#cursor-ide) has the steps.
+
 If the API URL is not filled and none is exported, memory calls are refused with
 a note that says what to set. Do not rely on a project's `.env` here: the server
 reads `.env` only from the folder it starts in, and the Cursor desktop app starts
@@ -129,13 +133,17 @@ Claude Code. The guided installer configures its local copy automatically. If yo
 copy this directory by hand into `~/.cursor/plugins/local/automem`, configure the
 connection under Cursor → Customize → Automem → Configure.
 
-If you have AutoMem from a Cursor marketplace and the installer's copy (tagged
-**Local**), Cursor starts the marketplace one. Keep one of the two. If you keep the
-marketplace one, fill in its form before you remove the Local copy: a blank form
-uses the connection that is saved in the Local copy. If the marketplace still
-lists only one AutoMem plugin, or its form still has a **Remote MCP URL** field,
-Cursor is showing the catalog it indexed earlier: refresh that marketplace, or
-remove it and add it again.
+If you have the **AutoMem** plugin from a Cursor marketplace and the installer's
+copy (tagged **Local**), Cursor starts the marketplace one. Keep one of the two.
+If you keep the marketplace one, fill in its form before you remove the Local
+copy: a blank form uses the connection that is saved in the Local copy. If the
+marketplace still lists only one AutoMem plugin, or its form still has a
+**Remote MCP URL** field, Cursor is showing the catalog it indexed earlier:
+refresh that marketplace, or remove it and add it again.
+
+**AutoMem (remote)** from the marketplace is a different plugin with its own
+server. Beside the Local copy it replaces nothing. With its URL filled in,
+Cursor 3.36.19's MCP host connected both servers in our test. Keep one of them.
 
 If `automem` is also enabled in Claude Code, Cursor starts the memory server of
 that copy, not of the one in `~/.cursor/plugins/local/automem`. The Claude Code
@@ -168,9 +176,11 @@ For Grok Bot, see [Grok Bot](../../INSTALLATION.md#grok-bot).
 ### Codex and Grok Build
 
 `.codex-plugin/plugin.json` and `.grok-plugin/plugin.json` give Codex, the
-ChatGPT desktop app, and Grok Build the listing, the skill, and the slash
-commands, which Codex lists as skills. They add no MCP server and no hooks.
-Connect AutoMem separately with the [installer](../../INSTALLATION.md).
+ChatGPT desktop app, and the `grok` command of Grok Build the listing, the
+skill, and the slash commands, which Codex lists as skills. They add no MCP
+server and no hooks. Connect AutoMem separately with the
+[installer](../../INSTALLATION.md). For the Grok Build desktop app, see
+[Cursor IDE](../../INSTALLATION.md#cursor-ide).
 
 ### Slash Commands
 
