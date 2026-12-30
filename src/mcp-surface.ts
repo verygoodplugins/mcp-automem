@@ -19,7 +19,12 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { AutoMemClient } from './automem-client.js';
 import { buildRecallMemoryResponse } from './recall-memory.js';
-import { AUTHORABLE_RELATION_TYPES, MEMORY_TYPES, RELATION_TYPE_METADATA } from './types.js';
+import {
+  AUTHORABLE_RELATION_TYPES,
+  INLINE_RELATION_TYPES,
+  MEMORY_TYPES,
+  RELATION_TYPE_METADATA,
+} from './types.js';
 import type {
   StoreMemoryArgs,
   RecallMemoryArgs,
@@ -85,31 +90,10 @@ export const tools: Tool[] = [
   {
     name: 'store_memory',
     title: 'Store Memory',
-    description: `Store memory in one of two modes — single-memory (set top-level \`content\`) or batch (set \`memories: [...]\` for up to 500).
-
-**Mode 1 — Single (default):** pass top-level \`content\` plus any optional fields (tags, importance, metadata, type, confidence, embedding, t_valid, t_invalid, etc.).
-
-**Mode 1b — Supersede/correct:** pass top-level \`content\` plus \`supersedes_memory_id\`. The server stores the replacement, marks the old memory invalid with \`t_invalid=now\`, merges supersede metadata, and associates old → new with \`INVALIDATED_BY\` (default) or \`EVOLVED_INTO\`.
-
-**Mode 2 — Batch:** pass \`memories: [{ content, tags?, importance?, metadata?, timestamp?, type?, confidence? }, ...]\` to store up to 500 memories in one request. Faster for bulk ingestion (imports, benchmark seeding). Batch mode does NOT accept \`embedding\`, \`t_valid\`, or \`t_invalid\` per-item — use single mode for those.
-
-**Content size guidelines (per item):**
-- Target: 150-300 characters (one meaningful paragraph)
-- Maximum: 500 characters (auto-summarized if exceeded)
-- Hard limit: 2000 characters (rejected)
-- Format: "Brief title. Context and details. Impact/outcome."
-
-**When to use:**
-- After making a decision: store the reasoning and outcome
-- When discovering a pattern: store the pattern and where it applies
-- After fixing a bug: store the root cause and solution
-- When learning user preferences: store what they prefer and why
-- For bulk ingestion (imports, seeding): use batch mode
-
-**Examples:**
-- store_memory({ content: "Chose PostgreSQL over MongoDB for user service. Need ACID for transactions.", tags: ["architecture", "database"], importance: 0.9 })
-- store_memory({ content: "User prefers early returns over nested conditionals.", tags: ["code-style"], importance: 0.7 })
-- store_memory({ content: "User now prefers SQLite for small local tools.", supersedes_memory_id: "8f3a2c1e-5b7d-4e9a-a1c3-2d4f6b8e0a91", supersede_reason: "Correction from user" })`,
+    description: `Store a decision, preference, pattern or fix with its context and outcome. Aim for 150–300 characters. Over 500 may be summarized, over 2000 rejected. Verify important stores by recall.
+Use content for one memory or memories for bulk imports.
+For explicit relationships to known IDs, include associations. If an earlier bug led to this fix, use type LEADS_TO and direction in with the bug's ID.
+For corrections, use supersedes_memory_id instead. This expires the old memory, adds replacement metadata and links old → new.`,
     annotations: {
       title: 'Store Memory',
       readOnlyHint: false,
@@ -123,14 +107,13 @@ export const tools: Tool[] = [
       properties: {
         content: {
           type: 'string',
-          description:
-            'Single mode (XOR with `memories`). Include context, reasoning, and outcome.',
+          description: 'Single mode only.',
         },
         memories: {
           type: 'array',
           maxItems: 500,
           description:
-            'Batch mode (XOR with `content`). Other top-level fields apply to single mode only; items take no `embedding`, `t_valid` or `t_invalid`.',
+            'Batch only. Omit other top-level fields and per-item embedding, t_valid and t_invalid.',
           items: {
             type: 'object',
             required: ['content'],
@@ -189,19 +172,43 @@ export const tools: Tool[] = [
         },
         updated_at: { type: 'string', description: 'ISO 8601' },
         last_accessed: { type: 'string', description: 'ISO 8601' },
+        associations: {
+          type: 'array',
+          description: 'Single mode only, without supersede fields. Requires server support.',
+          minItems: 1,
+          maxItems: 10,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['target_id', 'type'],
+            properties: {
+              target_id: { type: 'string', description: 'Existing memory UUID' },
+              type: { type: 'string', enum: [...INLINE_RELATION_TYPES] },
+              direction: {
+                type: 'string',
+                enum: ['out', 'in'],
+                description: 'out (default) links new → existing. in links existing → new.',
+              },
+              strength: { type: 'number', minimum: 0, maximum: 1, default: 0.5 },
+            },
+          },
+        },
+        idempotency_key: {
+          type: 'string',
+          description: 'UUID for stores with associations. Reuse for identical retries only.',
+        },
         supersedes_memory_id: {
           type: 'string',
-          description: 'Supersede mode: ID of the memory this one replaces or corrects.',
+          description: 'ID of the memory to replace.',
         },
         supersede_relation: {
           type: 'string',
           enum: ['INVALIDATED_BY', 'EVOLVED_INTO'],
-          default: 'INVALIDATED_BY',
-          description: 'Supersede mode: relation from old to new.',
+          description: 'Old → new. Defaults to INVALIDATED_BY.',
         },
         supersede_reason: {
           type: 'string',
-          description: "Supersede mode: reason stored on the old memory's metadata.",
+          description: 'Reason saved on the old memory.',
         },
       },
     },
@@ -216,6 +223,25 @@ export const tools: Tool[] = [
           type: 'array',
           items: { type: 'string' },
           description: 'Batch mode.',
+        },
+        associations: {
+          type: 'array',
+          description: 'Confirmed links in order, memory1_id → memory2_id.',
+          items: {
+            type: 'object',
+            required: ['index', 'memory1_id', 'memory2_id', 'relation_type', 'strength'],
+            properties: {
+              index: { type: 'integer' },
+              memory1_id: { type: 'string' },
+              memory2_id: { type: 'string' },
+              relation_type: { type: 'string' },
+              strength: { type: 'number' },
+            },
+          },
+        },
+        replayed: {
+          type: 'boolean',
+          description: 'Original result returned.',
         },
         superseded_memory_id: {
           type: 'string',
@@ -964,7 +990,13 @@ export function createAutoMemMcpServer({
           }
 
           // Single-store mode response
-          let responseText = `Memory stored successfully!\n\nMemory ID: ${result.memory_id}`;
+          let responseText = result.replayed
+            ? 'Original store result.'
+            : 'Memory stored successfully!';
+          responseText += `\n\nMemory ID: ${result.memory_id}`;
+          for (const link of result.associations ?? []) {
+            responseText += `\n${link.memory1_id} → ${link.relation_type} → ${link.memory2_id} (strength ${link.strength})`;
+          }
           if (result.superseded_memory_id) {
             responseText += `\nSuperseded memory ID: ${result.superseded_memory_id}`;
           }
@@ -988,6 +1020,10 @@ export function createAutoMemMcpServer({
           const output = {
             memory_id: result.memory_id,
             message: result.message,
+            ...(result.associations && {
+              associations: result.associations,
+              replayed: result.replayed,
+            }),
             ...(result.superseded_memory_id && {
               superseded_memory_id: result.superseded_memory_id,
             }),
