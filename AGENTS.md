@@ -138,7 +138,7 @@ build and update the docs that describe the form:
   Cursor catalog then lists only that plugin. Cursor's desktop loader was tested to let a
   filled `url` win; Grok Bot was not.
   With the two-plugin shape, an `automem-remote` enabled in Claude Code gives Cursor its
-  rule, skill and hook as well, beside those of any Cursor copy. A blank Remote MCP URL
+  rule, skill, commands and hook as well, beside those of any Cursor copy. A blank Remote MCP URL
   starts no second server. An exported `AUTOMEM_MCP_URL` does not fill that form on macOS.
   On Windows an export is expected to fill it, which would add a second memory server.
 - `CURSOR_SEND_TOKEN_HEADER = false` if the token header blocks OAuth sign-in.

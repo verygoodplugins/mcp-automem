@@ -261,7 +261,7 @@ Now that your AutoMem service is running, install and configure the MCP client t
 - [OpenAI Codex](#openai-codex) - CLI, IDE, and cloud agent
 - [Hermes Agent](#hermes-agent) - Nous Research terminal agent with MCP and native memory provider support
 - [Grok Build](#grok-build) - The `grok` terminal command, with native `~/.grok/config.toml` MCP registration. For the Grok Build desktop app, see [Cursor IDE](#cursor-ide)
-- [Grok Bot](#grok-bot) - Desktop and mobile Bots. Verified with the **AutoMem (remote)** plugin installed in Cursor, and OAuth
+- [Grok Bot](#grok-bot) - Desktop and mobile Bots. The route we ran is the **AutoMem (remote)** plugin installed in Cursor, with OAuth. Mobile was not checked
 - [Google Antigravity](#google-antigravity) - Desktop editor with MCP Store and raw config
 - [OpenClaw](#openclaw) - Personal AI assistant with multi-platform messaging (WhatsApp, Telegram, Slack, Discord, etc.)
 
@@ -705,7 +705,7 @@ Use one of the two ways, not both. The installer's copy and **AutoMem (remote)**
 
 For OAuth, open **Customize**, then AutoMem (remote) (the installer's copy is listed as **Automem** with the **Local** tag), and sign in to `memory`. Then [check it with a recall](#connect-with-the-installer). With `--cursor-mode files` the entry goes into `~/.cursor/mcp.json` instead, and you sign in from Cursor's settings, under **Tools & MCPs**. `uninstall cursor` removes the bridge connection that the installer wrote.
 
-Cursor also loads plugins that are enabled in Claude Code. From an `automem-remote` enabled there, Cursor 3.36.19 took the rule, the skill, the commands and the session-start hook, and started no memory server. That copy has no saved form in Cursor, so its Remote MCP URL is blank. The rule tells the agent to say once per session that the memory tools are missing. To get a server, set up Cursor in one of the two ways above. The installer's way is the one we tested beside it. With the installer's copy beside it, Cursor loaded the rule and the hook from both plugins.
+Cursor also loads plugins that are enabled in Claude Code. From an `automem-remote` enabled there, Cursor 3.36.19 took the rule, the skill, the commands and the session-start hook in our test, and started no memory server. That copy has no saved form in Cursor, so its Remote MCP URL is blank. The rule tells the agent to say once per session that the memory tools are missing. To get a server, set up Cursor in one of the two ways above. The installer's way is the one we tested beside it. With the installer's copy beside it, Cursor loaded the rule and the hook from both plugins.
 
 ### 2. Existing Service and One-Click Setup
 

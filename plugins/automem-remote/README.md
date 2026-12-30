@@ -78,8 +78,8 @@ Bot remains unverified: only OAuth has been tested there.
 
 Cursor also loads the plugins you enabled in Claude Code. Enable only one
 AutoMem plugin in each host. From this plugin enabled in Claude Code, Cursor
-3.36.19 took the rule, the skill, the commands and the session-start hook, and
-started no memory server. That copy has no saved form in Cursor, so its Remote
+3.36.19 took the rule, the skill, the commands and the session-start hook in
+our test, and started no memory server. That copy has no saved form in Cursor, so its Remote
 MCP URL is blank. To get a server, set up Cursor itself, see
 [Cursor IDE](../../INSTALLATION.md#connect-cursor-to-an-mcp-bridge).
 

@@ -63,7 +63,7 @@ AutoMem MCP connects your AI to persistent memory powered by **[AutoMem](https:/
 | **OpenClaw**       | ✅ Full | 30 seconds |
 | **Hermes Agent**   | ✅ Full | 30 seconds |
 | **Grok Build**     | ✅ Full | 30 seconds |
-| **Grok Bot**       | ✅ Remote MCP (OAuth) | Needs an MCP bridge |
+| **Grok Bot**       | ✅ Remote MCP (OAuth) | Through Cursor, with an MCP bridge |
 | **Google Antigravity** | ✅ Full | 30 seconds |
 | **Any MCP client** | ✅ Full | 30 seconds |
 
@@ -197,7 +197,7 @@ An optional sidecar service (deployable to Railway or any Docker host) puts Auto
 
 👉 **[Remote MCP setup](INSTALLATION.md#remote-mcp-via-http-sidecar)** for deployment, header auth, OAuth sign-in, and per-client steps.
 
-Claude Code, Cursor, Grok Bot, OpenAI Codex, Grok Build, Hermes Agent and GitHub Copilot CLI can use the bridge too, instead of the local MCP server. **[Choose your connection](INSTALLATION.md#choose-your-connection)** compares the options and has the commands.
+Claude Code, Cursor, OpenAI Codex, Grok Build, Hermes Agent and GitHub Copilot CLI can use the bridge too, instead of the local MCP server. **[Choose your connection](INSTALLATION.md#choose-your-connection)** compares the options and has the commands.
 
 ## Architecture
 
