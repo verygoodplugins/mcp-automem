@@ -3,10 +3,15 @@ import path from 'node:path';
 import { CLAUDE_CODE_PLUGIN_REF, claudePluginEnabled } from './claude-plugin.js';
 import { signInStep } from './connection-input.js';
 import type { RemoteConnection } from './connection.js';
-import { hasCursorMarketplaceDownload } from './cursor-plugin.js';
+import {
+  CURSOR_PLUGIN_NAME,
+  CURSOR_REMOTE_PLUGIN_NAME,
+  cursorMarketplaceDownloads,
+} from './cursor-plugin.js';
 import { sameFile } from './host-toolkit.js';
 import { AUTOMEM_NPX_COMMAND } from './templates.js';
 import type { CursorFileInstallPlan, CursorLocalPluginPlan } from './install.js';
+import { PACKAGE_METADATA } from '../plugin-packages/metadata.js';
 
 // Cursor loads AutoMem from ~/.cursor/mcp.json and from a local plugin alike. Two local
 // servers are an old, known state that the installer warns about. When one of the two is
@@ -118,21 +123,37 @@ export function claudeCopyStep(params: {
 }
 
 /**
- * What to do about an AutoMem plugin from a Cursor marketplace, which the installer can
- * neither see for sure nor remove. The guide has the way to keep that copy instead.
+ * What to do about the AutoMem plugins from a Cursor marketplace, which the installer can
+ * neither see for sure nor remove. One step for each plugin that Cursor has downloaded:
+ * - `automem` has the server id of the plugin that the installer copies, and Cursor runs it
+ *   instead of that one. Beside a files setup it is a second server.
+ * - `automem-remote` has a server id of its own. Once its Remote MCP URL is filled in, Cursor
+ *   runs it beside whatever this run sets up, a plugin on either connection or the files, so
+ *   every memory tool appears twice.
+ * Each step is conditional, because the download stays when the plugin is removed. The guide
+ * has the way to keep a marketplace copy instead.
  */
 export function marketplaceCopyStep(params: {
   homeDir: string;
   cursorMode: 'plugin' | 'files';
   connection?: RemoteConnection;
-}): string | undefined {
-  if (!hasCursorMarketplaceDownload(params.homeDir)) return undefined;
-  if (params.cursorMode === 'files') {
-    return 'In Cursor, open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.';
-  }
-  return params.connection
-    ? 'In Cursor, open Customize and remove AutoMem if it is listed without the Local tag. Cursor would run that marketplace copy instead of this one.'
-    : 'In Cursor, open Customize. If AutoMem is listed without the Local tag too, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
+}): string[] {
+  const downloads = cursorMarketplaceDownloads(params.homeDir);
+  const files = params.cursorMode === 'files';
+  const remote = PACKAGE_METADATA.remoteDisplayName;
+  const sameId = files
+    ? 'In Cursor, open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.'
+    : params.connection
+      ? 'In Cursor, open Customize and remove AutoMem if it is listed without the Local tag. Cursor would run that marketplace copy instead of this one.'
+      : 'In Cursor, open Customize. If AutoMem is listed without the Local tag too, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.';
+  // The same on the MCP bridge and on the AutoMem API: the two servers never replace each other.
+  const ownId = files
+    ? `In Cursor, open Customize and remove ${remote} if it is listed there. With that marketplace copy too, every memory tool appears twice.`
+    : `In Cursor, open Customize. If ${remote} is listed too, keep only one AutoMem plugin: with two, every memory tool can appear twice. If you keep ${remote}, check its form and its sign-in before you remove the others.`;
+  return [
+    ...(downloads.includes(CURSOR_PLUGIN_NAME) ? [sameId] : []),
+    ...(downloads.includes(CURSOR_REMOTE_PLUGIN_NAME) ? [ownId] : []),
+  ];
 }
 
 export interface CursorDoubling {

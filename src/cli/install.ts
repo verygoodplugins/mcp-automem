@@ -1940,7 +1940,7 @@ export function buildInstallPlan(params: {
           cursorMode: options.cursorMode,
           connection: connections?.remote.get('cursor'),
         })
-      : undefined;
+      : [];
 
   return {
     target: options.target,
@@ -1958,7 +1958,7 @@ export function buildInstallPlan(params: {
     notes: [
       ...(connections?.notes ?? []),
       ...(claudeCopy ? [claudeCopy.hint] : []),
-      ...(marketplaceCopy ? [marketplaceCopy] : []),
+      ...marketplaceCopy,
     ],
     actions,
   };
@@ -5127,8 +5127,8 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             cursorMode: resolved.cursorMode,
             connection: remote.get('cursor'),
           })
-        : undefined;
-    if (marketplaceCopy) finishSteps.push({ text: marketplaceCopy });
+        : [];
+    finishSteps.push(...marketplaceCopy.map((text) => ({ text })));
     for (const failure of agentFailures) {
       finishSteps.push({
         text: failure.hint ?? manualFixHint(failure.client, { ...resolved, endpoint }),

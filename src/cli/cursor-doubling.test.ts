@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claudeCopyStep, decideCursorDoubling } from './cursor-doubling.js';
+import type { RemoteConnection } from './connection.js';
+import { claudeCopyStep, decideCursorDoubling, marketplaceCopyStep } from './cursor-doubling.js';
+import { CURSOR_PLUGIN_NAME, CURSOR_REMOTE_PLUGIN_NAME } from './cursor-plugin.js';
 
 const commands = { installCommand: 'install again', uninstallCommand: 'uninstall cursor' };
 const files = { paths: ['/h/.cursor/mcp.json'], remove: false, own: true };
@@ -137,5 +139,65 @@ describe("Claude Code's copy of the plugin", () => {
     expect(hint).toContain(`claude plugin update ${REF} --scope user`);
     expect(hint).toContain(`claude plugin disable ${REF} --scope user`);
     expect(step('files')!.hint).toContain('claude plugin update');
+  });
+});
+
+describe('AutoMem plugins that Cursor downloaded from a marketplace', () => {
+  let homeDir: string;
+  beforeEach(() => {
+    homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-marketplace-copy-'));
+  });
+  afterEach(() => {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  /** As Cursor leaves it. The folder stays when the plugin is removed. */
+  const download = (name: string) => {
+    const cache = path.join(homeDir, '.cursor', 'plugins', 'cache', 'marketplace-1');
+    const manifest = path.join(cache, name, 'a'.repeat(40), '.cursor-plugin', 'plugin.json');
+    fs.mkdirSync(path.dirname(manifest), { recursive: true });
+    fs.writeFileSync(manifest, JSON.stringify({ name }));
+  };
+  const connection: RemoteConnection = {
+    transport: 'remote',
+    auth: 'oauth',
+    mcpUrl: 'https://b.example/mcp',
+  };
+  /** Files mode, a plugin on the MCP bridge, and a plugin on the AutoMem API. */
+  const steps = () => [
+    marketplaceCopyStep({ homeDir, cursorMode: 'files' }),
+    marketplaceCopyStep({ homeDir, cursorMode: 'plugin', connection }),
+    marketplaceCopyStep({ homeDir, cursorMode: 'plugin' }),
+  ];
+  const sameId = [
+    'In Cursor, open Customize and remove AutoMem if it is listed there. With that marketplace copy too, every memory tool appears twice.',
+    'In Cursor, open Customize and remove AutoMem if it is listed without the Local tag. Cursor would run that marketplace copy instead of this one.',
+    'In Cursor, open Customize. If AutoMem is listed without the Local tag too, Cursor runs that marketplace copy, with the connection in its own form. Keep one of the two. If you keep the marketplace one, fill in its form before you remove the Local copy.',
+  ];
+  const besidePlugin =
+    'In Cursor, open Customize. If AutoMem (remote) is listed too, keep only one AutoMem plugin: with two, every memory tool can appear twice. If you keep AutoMem (remote), check its form and its sign-in before you remove the others.';
+  const ownId = [
+    'In Cursor, open Customize and remove AutoMem (remote) if it is listed there. With that marketplace copy too, every memory tool appears twice.',
+    besidePlugin,
+    besidePlugin,
+  ];
+
+  it('are not mentioned when there is none', () => {
+    expect(steps()).toEqual([[], [], []]);
+  });
+
+  it('take the place of the installed plugin when they have its server id', () => {
+    download(CURSOR_PLUGIN_NAME);
+    expect(steps()).toEqual(sameId.map((step) => [step]));
+  });
+
+  it('run beside whatever is set up when they are the remote plugin', () => {
+    download(CURSOR_REMOTE_PLUGIN_NAME);
+    expect(steps()).toEqual(ownId.map((step) => [step]));
+  });
+
+  it('get a step each when Cursor has both', () => {
+    download(CURSOR_REMOTE_PLUGIN_NAME);
+    download(CURSOR_PLUGIN_NAME);
+    expect(steps()).toEqual(sameId.map((step, mode) => [step, ownId[mode]]));
   });
 });
