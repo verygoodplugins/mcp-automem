@@ -109,7 +109,11 @@ describe.skipIf(process.platform === 'win32')('how the installer starts the CLI 
     const all = hostCalls();
     const local = path.join(project, 'dir', 'plugin');
     expect(all.map((call) => call.args)).toEqual(
-      [local, local, local, '@fake/plugin'].map((source) => `plugins install ${source} --force`)
+      // First a look at whether this OpenClaw knows the flag that approves a plugin.
+      [local, local, local, '@fake/plugin'].flatMap((source) => [
+        'plugins install --help',
+        `plugins install ${source} --force`,
+      ])
     );
     for (const call of all) {
       expectIsolated(call);

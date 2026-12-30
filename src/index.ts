@@ -291,7 +291,6 @@ OPENCLAW SETUP:
     --api-key <key>             Your server's AUTOMEM_API_TOKEN (local or hosted)
     --plugin-source <spec>      npm spec or path for plugin installs
     --name <name>               Project name used to seed default memory tags
-    --accept-capabilities       Approve what the plugin may do in OpenClaw, for a run without a terminal
     --replace-memory            Disable OpenClaw's built-in memory layer and use AutoMem as the only memory system
     --dry-run                   Show what would be changed
     --quiet                     Suppress output

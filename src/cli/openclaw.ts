@@ -23,7 +23,7 @@ import {
 } from './host-toolkit.js';
 import { InstallError, jsonFileProblem } from './install-error.js';
 import { shellWord } from './kept-remote.js';
-import { withHostCommandOptions } from './plugin-command.js';
+import { defaultPluginCommand, withHostCommandOptions } from './plugin-command.js';
 import { AUTOMEM_NPX_PACKAGE, DEFAULT_AUTOMEM_API_URL } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
 import { CLIENT_GUIDES } from './clients.js';
@@ -52,8 +52,6 @@ export interface OpenClawSetupOptions {
   pluginSource?: string;
   timeoutMs?: number;
   replaceMemory?: boolean;
-  /** The user has approved what the plugin may do, so OpenClaw does not ask. */
-  acceptCapabilities?: boolean;
 }
 
 type JsonPrimitive = string | number | boolean | null;
@@ -1001,19 +999,35 @@ function printablePluginSource(source: string): string {
   return path.isAbsolute(source) || npmSpec.test(source) ? shellWord(source) : PLUGIN_SOURCE_WORD;
 }
 
+const ACCEPT_CAPABILITIES = '--accept-capabilities';
+
+/**
+ * Whether this OpenClaw wants the user to approve what a plugin may do. It cannot ask in the
+ * guided installer or a script, and refuses the install there. Running this setup counts as the
+ * approval, so the flag is always passed. An older OpenClaw refuses a flag that it does not know.
+ */
+function knowsAcceptCapabilities(timeoutMs: number): boolean {
+  const { stdout } = defaultPluginCommand('openclaw', ['plugins', 'install', '--help'], {
+    timeoutMs: Math.min(timeoutMs, 20_000),
+  });
+  return stdout.includes(ACCEPT_CAPABILITIES);
+}
+
 function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptions) {
-  // OpenClaw asks the user to approve what a plugin may do, and refuses without a terminal.
-  // An older one does not know the flag, so it is passed only when the user gave it.
-  const flags = ['--force', ...(options.acceptCapabilities ? ['--accept-capabilities'] : [])];
   if (options.dryRun) {
     log(
-      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} ${flags.join(' ')}`,
+      `[DRY RUN] Would run: openclaw plugins install ${printablePluginSource(pluginSource)} --force ${ACCEPT_CAPABILITIES}`,
       options.quiet
     );
     return;
   }
 
   const timeout = options.timeoutMs ?? 120_000;
+  const flags = ['--force'];
+  if (knowsAcceptCapabilities(timeout)) {
+    flags.push(ACCEPT_CAPABILITIES);
+    log('Approving in OpenClaw what the plugin declares, such as its tools.', options.quiet);
+  }
   try {
     withHostCommandOptions((host) =>
       execFileSync('openclaw', ['plugins', 'install', pluginSource, ...flags], {
@@ -1038,10 +1052,7 @@ function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptio
     }
     // Not what Node says: that repeats the command, and a plugin source can hold a token.
     throw new InstallError(
-      `Failed to install the OpenClaw plugin (${err.status === undefined ? err.code : `exit ${err.status}`}).` +
-        (options.acceptCapabilities
-          ? ''
-          : ' OpenClaw may want you to approve the plugin, which needs a terminal or --accept-capabilities.')
+      `Failed to install the OpenClaw plugin (${err.status === undefined ? err.code : `exit ${err.status}`}).`
     );
   }
 }
@@ -1470,9 +1481,6 @@ export function parseArgs(args: string[]): OpenClawSetupOptions {
         break;
       case '--replace-memory':
         options.replaceMemory = true;
-        break;
-      case '--accept-capabilities':
-        options.acceptCapabilities = true;
         break;
       case '--dry-run':
         options.dryRun = true;

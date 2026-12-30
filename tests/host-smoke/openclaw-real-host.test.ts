@@ -113,29 +113,21 @@ describe.skipIf(!hasOpenClaw)('installed OpenClaw', () => {
     return stdout;
   }
 
-  function install(...flags: string[]) {
+  /** Without a terminal, where OpenClaw cannot ask the user to approve the plugin. */
+  async function install(...setup: string[]) {
     const { command, args } = localMcpServerCommand(REPO_ROOT);
     const server = ['--endpoint', api.url, '--api-key', KEY];
-    const setup = ['openclaw', '--scope', 'shared', '--name', 'acme-api', ...server, ...flags];
-    return run(command, [...args, ...setup]);
+    const { status, output } = await run(command, [...args, ...setup, ...server]);
+    expect(status, output).toBe(0);
+    expect(output).not.toContain(KEY);
   }
 
   const configPath = () => path.join(home, '.openclaw', 'openclaw.json');
   const readConfig = () => JSON.parse(fs.readFileSync(configPath(), 'utf8'));
   const extension = () => path.join(home, '.openclaw', 'extensions', 'automem');
 
-  it('installs nothing without a terminal until the user approves the plugin', async () => {
-    const { status, output } = await install();
-    expect(status, output).toBe(1);
-    expect(output).toContain('needs a terminal or --accept-capabilities');
-    expect(output).not.toContain(KEY);
-    expect(fs.existsSync(extension())).toBe(false);
-  }, 60_000);
-
   it('gives the agent the AutoMem tools, the policy and a recall, and runs every tool', async () => {
-    const installed = await install('--accept-capabilities');
-    expect(installed.status, installed.output).toBe(0);
-    expect(installed.output).not.toContain(KEY);
+    await install('openclaw', '--scope', 'shared', '--name', 'acme-api');
 
     const memory_id = fakeMemoryId(1);
     const stored = { content: 'openclaw host smoke memory', tags: ['openclaw-smoke'] };
@@ -210,9 +202,8 @@ describe.skipIf(!hasOpenClaw)('installed OpenClaw', () => {
     }
   }, 120_000);
 
-  it('loads the plugin without an error and removes it with its key', async () => {
-    const installed = await install('--accept-capabilities');
-    expect(installed.status, installed.output).toBe(0);
+  it('loads the plugin of the guided installer, and removes it with its key', async () => {
+    await install('install', '--yes', '--target', 'existing', '--clients', 'openclaw');
     const inspect = ['plugins', 'inspect', 'automem', '--runtime', '--json'];
     const { plugin, diagnostics } = JSON.parse(await openclaw(...inspect));
     expect(plugin.status).toBe('loaded');

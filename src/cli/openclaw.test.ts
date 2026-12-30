@@ -1,6 +1,7 @@
 import { installedServerPackage } from '../server-package.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  applyOpenClawSetup,
   allowAutoMemTools,
   allowPluginWhenAllowlistExists,
   buildDefaultTags,
@@ -879,5 +880,39 @@ describe('cleanOldAgentsBlock', () => {
 
     expect(cleanOldAgentsBlock(tmpDir, { ...setupOptions, dryRun: true })).toBe(true);
     expect(fs.readFileSync(agentsPath, 'utf8')).toBe(original);
+  });
+});
+
+// A shell script stands in for OpenClaw.
+describe.skipIf(process.platform === 'win32')('the approval of the plugin in OpenClaw', () => {
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-openclaw-approve-'));
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    vi.stubEnv('PATH', `${home}${path.delimiter}${process.env.PATH}`);
+    vi.stubGlobal('fetch', async () => Response.json({ status: 'healthy', results: [] }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['is given', '--accept-capabilities  Accept', '--force --accept-capabilities'],
+    ['is left out for an older OpenClaw, which refuses the flag', '--force  Confirm', '--force'],
+  ])('%s', async (_case, help, flags) => {
+    const calls = path.join(home, 'calls');
+    fs.writeFileSync(
+      path.join(home, 'openclaw'),
+      `#!/bin/sh\n[ "$3" = --help ] && echo "${help}" || echo "$*" >> '${calls}'\n`,
+      { mode: 0o755 }
+    );
+    await applyOpenClawSetup({
+      ...{ mode: 'plugin', scope: 'shared', pluginSource: '/plugin', quiet: true },
+      endpoint: 'https://api.example',
+    });
+    expect(fs.readFileSync(calls, 'utf8')).toBe(`plugins install /plugin ${flags}\n`);
   });
 });

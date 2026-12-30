@@ -122,7 +122,6 @@ Options:
   --api-key <key>             Your server's AUTOMEM_API_TOKEN (local or hosted)
   --plugin-source <spec>      npm spec or local path for plugin installs
   --name <name>               Project name used to seed default bare store tags
-  --accept-capabilities       Approve what the plugin may do in OpenClaw, for a run without a terminal
   --replace-memory            Disable `memory-core`, disable the `session-memory` hook, and use AutoMem as the only memory system
   --dry-run                   Preview changes without writing files
   --quiet                     Suppress non-error output
@@ -131,7 +130,7 @@ Options:
 ### In `plugin` mode
 
 - Installs a lean native plugin package staged inside `@verygoodplugins/mcp-automem`
-- Newer versions of OpenClaw list what the plugin may do (its six tools, and reading the conversation for auto-recall) and ask you to approve it. Without a terminal they refuse the install: add `--accept-capabilities`, or set `AUTOMEM_OPENCLAW_ACCEPT_CAPABILITIES=1` for `install.sh`
+- Approves for you what the plugin may do in OpenClaw: its six memory tools, which include delete, and reading the conversation for auto-recall. Newer versions of OpenClaw otherwise ask for this
 - Configures `plugins.entries.automem`
 - Enables the `/plugins` chat command for easier verification and troubleshooting
 - Adds `automem` to `plugins.allow` only when the user already has a non-empty plugin allowlist
