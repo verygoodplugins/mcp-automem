@@ -10,7 +10,7 @@ import { runUninstall } from '../../src/cli/uninstall.js';
 import { startFakeBridge, type FakeBridge } from '../helpers/fake-bridge.js';
 import {
   duplicateCounts,
-  hermesPythonPath,
+  hermesRuntime,
   hostCliEnv,
   localMcpServerCommand,
   startFakeAutoMemApi,
@@ -18,7 +18,7 @@ import {
 } from '../helpers/host-smoke.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
-const HERMES_PYTHON = hermesPythonPath();
+const HERMES = hermesRuntime();
 const execFileAsync = promisify(execFile);
 const EXPECTED_MCP_TOOLS = [
   'mcp__automem__associate_memories',
@@ -35,32 +35,51 @@ const EXPECTED_PROVIDER_TOOLS = [
   'automem_update_memory',
 ].sort();
 
+/** The name that Hermes gives a tool in a request with an Anthropic OAuth sign-in. */
+const anthropicOAuthName = (name: string): string =>
+  name.startsWith('mcp_') ? name : `mcp__${name}`;
+
 /** An empty folder for each test, and the home and current directory of every Hermes it starts. */
 let projectRoot: string;
 
 /**
- * Run the real Hermes, or its Python, without the developer's shell, home or this checkout.
- * All it needs is PATH, HOME, TMPDIR and HERMES_HOME.
+ * Run a script in the Python of the real Hermes, without the developer's shell, home or this
+ * checkout. All it needs is PATH, HOME, TMPDIR and HERMES_HOME.
  */
 async function runHermes(
-  command: string,
-  args: string[],
+  script: string,
   hermesHome: string,
-  options: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv } = {}
+  options: { args?: string[]; cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv } = {}
 ): Promise<string> {
-  const { stdout } = await execFileAsync(command, args, {
+  if (!HERMES) {
+    throw new Error('Hermes Python is not available');
+  }
+  const args = ['-c', `${HERMES.prelude}${script}`, ...(options.args ?? [])];
+  const { stdout } = await execFileAsync(HERMES.python, args, {
     encoding: 'utf8',
     cwd: options.cwd ?? projectRoot,
     timeout: options.timeout ?? 30_000,
     maxBuffer: 1024 * 1024 * 10,
     env: hostCliEnv(projectRoot, {
       HERMES_HOME: hermesHome,
+      // Hermes otherwise installs its packages again for each new HERMES_HOME. With this folder it
+      // keeps the ones of the Python it was started with, and installs and repairs nothing.
+      HERMES_INSTALL_STATE_DIR: path.join(projectRoot, 'hermes-install-state'),
+      // The modules come from the developer's Hermes: leave no files there.
+      PYTHONDONTWRITEBYTECODE: '1',
       DOTENV_CONFIG_QUIET: 'true',
       ...options.env,
     }),
   });
   return stdout;
 }
+
+/**
+ * Run the entry point of the `hermes` command. The command itself always starts the Python without
+ * packages, and so would install them for each test.
+ */
+const runHermesCli = (args: string[], hermesHome: string): Promise<string> =>
+  runHermes('import sys\nfrom hermes_cli.main import main\nsys.exit(main())', hermesHome, { args });
 
 function configureHermesMcpServerForLocalSource(home: string, fakeApi: FakeAutoMemApi): void {
   const configPath = path.join(home, 'config.yaml');
@@ -99,10 +118,6 @@ async function inspectHermesTools(
   providerTools: string[];
   recalled: string | null;
 }> {
-  if (!HERMES_PYTHON) {
-    throw new Error('Hermes Python is not available');
-  }
-
   const script = String.raw`
 import collections
 import json
@@ -110,7 +125,8 @@ import logging
 import os
 
 from hermes_cli.env_loader import load_hermes_dotenv
-from tools.mcp_tool import discover_mcp_tools, shutdown_mcp_servers
+from tools.mcp.manager import discover_mcp_tools
+from tools.mcp.runtime import shutdown_mcp_servers
 from hermes_cli.prompt_size import _build_inspection_agent
 from agent.anthropic_adapter import build_anthropic_kwargs
 from model_tools import handle_function_call
@@ -162,7 +178,7 @@ finally:
         pass
 `;
 
-  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+  const stdout = await runHermes(script, home, {
     env: { HERMES_IGNORE_RULES: 'true', ...(recallQuery ? { RECALL_QUERY: recallQuery } : {}) },
   });
   const lastJsonLine = stdout
@@ -181,10 +197,6 @@ async function inspectHermesOfflineTurn(home: string): Promise<{
   duplicateToolNames: Record<string, number>;
   memoryContext: string;
 }> {
-  if (!HERMES_PYTHON) {
-    throw new Error('Hermes Python is not available');
-  }
-
   const script = String.raw`
 import collections
 import json
@@ -193,7 +205,8 @@ import os
 from types import SimpleNamespace
 
 from hermes_cli.env_loader import load_hermes_dotenv
-from tools.mcp_tool import discover_mcp_tools, shutdown_mcp_servers
+from tools.mcp.manager import discover_mcp_tools
+from tools.mcp.runtime import shutdown_mcp_servers
 from hermes_cli.prompt_size import _build_inspection_agent
 
 logging.disable(logging.CRITICAL)
@@ -256,7 +269,7 @@ finally:
         pass
 `;
 
-  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+  const stdout = await runHermes(script, home, {
     timeout: 45_000,
     env: { HERMES_IGNORE_RULES: 'true' },
   });
@@ -277,10 +290,6 @@ async function inspectHermesProviderContract(home: string): Promise<{
   toolNames: string[];
   systemPrompt: string;
 }> {
-  if (!HERMES_PYTHON) {
-    throw new Error('Hermes Python is not available');
-  }
-
   const script = String.raw`
 import json
 import logging
@@ -314,7 +323,7 @@ print(json.dumps({
 }))
 `;
 
-  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+  const stdout = await runHermes(script, home, {
     env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
@@ -337,7 +346,7 @@ print(json.dumps({
  * or a CI cache path under any other name failed on a tag the provider never promised.
  * A fixture directory named for the slug is deterministic everywhere, and it pins the
  * contract (tag == basename of cwd) instead of the machine's directory layout. Set per
- * test in beforeEach; the Python imports resolve from the Hermes venv, not from cwd.
+ * test in beforeEach; the Python imports resolve from the installed Hermes, not from cwd.
  */
 const PROJECT_SLUG = 'mcp-automem';
 let projectCwd: string;
@@ -347,10 +356,6 @@ async function runHermesProviderPrefetchSequence(
   prompts: string[],
   cwd: string = projectCwd
 ): Promise<string[]> {
-  if (!HERMES_PYTHON) {
-    throw new Error('Hermes Python is not available');
-  }
-
   const script = String.raw`
 import json
 import logging
@@ -375,7 +380,7 @@ provider.shutdown()
 print(json.dumps(outputs))
 `;
 
-  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+  const stdout = await runHermes(script, home, {
     cwd,
     env: { HERMES_IGNORE_RULES: 'true', PREFETCH_PROMPTS: JSON.stringify(prompts) },
   });
@@ -394,10 +399,6 @@ async function callHermesProviderRecallTool(home: string): Promise<{
   toolLimitMaximum: number | null;
   recall: string;
 }> {
-  if (!HERMES_PYTHON) {
-    throw new Error('Hermes Python is not available');
-  }
-
   const script = String.raw`
 import json
 import logging
@@ -427,7 +428,7 @@ print(json.dumps({
 }))
 `;
 
-  const stdout = await runHermes(HERMES_PYTHON, ['-c', script], home, {
+  const stdout = await runHermes(script, home, {
     env: { HERMES_IGNORE_RULES: 'true' },
   });
   const lastJsonLine = stdout
@@ -475,7 +476,7 @@ function addPreReleaseMemoryMcpServer(home: string): void {
   fs.writeFileSync(configPath, stringifyYaml(parsed), 'utf8');
 }
 
-describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
+describe.skipIf(!HERMES)('Hermes real host integration', () => {
   let tmpDir: string;
   let fakeApi: FakeAutoMemApi;
 
@@ -486,6 +487,13 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
     projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-hermes-project-'));
     projectCwd = path.join(projectRoot, PROJECT_SLUG);
     fs.mkdirSync(projectCwd, { recursive: true });
+    // By default Hermes hides MCP tools behind its tool search. These tests look at the tools
+    // themselves, so they ask for all of them in the request.
+    fs.writeFileSync(
+      path.join(tmpDir, 'config.yaml'),
+      stringifyYaml({ tools: { tool_search: { enabled: 'off' } } }),
+      'utf8'
+    );
     fakeApi = await startFakeAutoMemApi();
   });
 
@@ -540,7 +548,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       expect(inspection.providerNames.sort()).toEqual(expectedProviders);
       expect(duplicateCounts(inspection.openaiNames)).toEqual({});
       expect(duplicateCounts(inspection.anthropicOAuthNames)).toEqual({});
-      expect(anthropicAutomem).toEqual(EXPECTED_MCP_TOOLS);
+      expect(anthropicAutomem).toEqual(expectedAutomemTools.map(anthropicOAuthName));
 
       const turn = await inspectHermesOfflineTurn(tmpDir);
       expect(turn.duplicateToolNames).toEqual({});
@@ -809,7 +817,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const stdout = await runHermes('hermes', ['automem', 'doctor'], tmpDir);
+    const stdout = await runHermesCli(['automem', 'doctor'], tmpDir);
 
     expect(stdout).toContain('AutoMem Hermes provider');
     expect(stdout).toContain('memory.provider:   automem');
@@ -828,8 +836,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const stdout = await runHermes(
-      'hermes',
+    const stdout = await runHermesCli(
       ['automem', 'debug-recall', 'what do you remember about my setup?'],
       tmpDir
     );
@@ -854,8 +861,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
       quiet: true,
     });
 
-    const stdout = await runHermes(
-      'hermes',
+    const stdout = await runHermesCli(
       ['automem', 'debug-recall', '--raw', 'what do you remember about my setup?'],
       tmpDir
     );
@@ -896,7 +902,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
     60_000
   );
 
-  it('reproduces and cleans the pre-release duplicate AutoMem tool state', async () => {
+  it('cleans the pre-release setup that offers the AutoMem tools twice', async () => {
     await applyHermesSetup({
       mode: 'both',
       targetDir: tmpDir,
@@ -910,10 +916,12 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
     configureHermesMcpServerForLocalSource(tmpDir, fakeApi);
 
     const before = await inspectHermesOfflineTurn(tmpDir);
-    expect(before.duplicateToolNames).toMatchObject({
-      mcp_automem_recall_memory: 2,
-      mcp_automem_store_memory: 2,
-    });
+    expect(before.toolNames).toEqual(
+      expect.arrayContaining([
+        ...EXPECTED_MCP_TOOLS,
+        ...EXPECTED_PROVIDER_TOOLS.map(anthropicOAuthName),
+      ])
+    );
 
     await runUninstall({
       platform: 'hermes',
@@ -932,6 +940,7 @@ describe.skipIf(!HERMES_PYTHON)('Hermes real host integration', () => {
     expect(fs.existsSync(path.join(tmpDir, 'plugins', 'automem'))).toBe(false);
 
     const after = await inspectHermesOfflineTurn(tmpDir);
+    expect(after.toolNames.filter((name) => name.includes('automem'))).toEqual([]);
     expect(after.duplicateToolNames).toEqual({});
   }, 90_000);
 });

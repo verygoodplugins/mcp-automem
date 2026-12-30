@@ -283,30 +283,45 @@ export function localMcpServerCommand(repoRoot: string): { command: string; args
   };
 }
 
-export function hermesPythonPath(): string | null {
-  const hermes = spawnSync('which', ['hermes'], { encoding: 'utf8' });
-  if (hermes.status !== 0) {
-    return null;
-  }
-  const wrapper = hermes.stdout.trim();
-  const candidates: string[] = [];
-  try {
-    const text = fs.readFileSync(wrapper, 'utf8');
-    const match = text.match(/exec\s+"([^"]*\/venv\/bin\/hermes)"/);
-    if (match) {
-      candidates.push(path.join(path.dirname(match[1]), 'python'));
-    }
-  } catch {
-    // Fall through to path-based candidates.
-  }
-  candidates.push(
-    path.resolve(path.dirname(wrapper), '..', 'hermes-agent', 'venv', 'bin', 'python'),
-    path.join(process.env.HOME ?? '', '.hermes', 'hermes-agent', 'venv', 'bin', 'python')
-  );
+export interface HermesRuntime {
+  /** The Python that carries the packages of the installed Hermes. */
+  python: string;
+  /** Python code to run before any Hermes import, so that they come from the installed checkout. */
+  prelude: string;
+}
 
-  const answers = (python: string) =>
-    answersInEmptyHome(python, ['-c', 'import hermes_cli.prompt_size']);
-  return candidates.find(answers) ?? null;
+/**
+ * The Python of the installed Hermes, or null without a `hermes` on PATH.
+ * A `hermes` that does not say what it runs on is an error, because a skip would hide it.
+ *
+ * The launcher names a Python without packages, and the code that starts Hermes in it. The packages
+ * are in the environment that Hermes recorded for the home that owns the checkout. Do not look for
+ * a `venv` folder in the checkout: an update from an older Hermes leaves an outdated one there.
+ */
+export function hermesRuntime(): HermesRuntime | null {
+  if (spawnSync('which', ['hermes']).status !== 0) return null;
+
+  const [launcherPython, , , bootstrap] = JSON.parse(
+    outputInEmptyHome('hermes', ['--print-runtime-command'])
+  ) as string[];
+  // The code before this import only puts the checkout on the import path.
+  const importPath = bootstrap.split('import hermes_bootstrap')[0];
+  const query = `${importPath}
+import json
+from pathlib import Path
+from pm import environments
+root = Path(environments.__file__).resolve().parents[1]
+owner = environments.owning_home_root(root)
+venv = environments.committed_venv_under(root, owner) if owner else None
+print(json.dumps([str(root), str(venv / "bin" / "python") if venv else None]))
+`;
+  const [root, venvPython] = JSON.parse(
+    outputInEmptyHome(launcherPython, ['-I', '-B', '-c', query])
+  ) as [string, string | null];
+  return {
+    python: venvPython ?? launcherPython,
+    prelude: `import sys\nsys.path.insert(0, ${JSON.stringify(root)})\nimport hermes_bootstrap\n`,
+  };
 }
 
 export function duplicateCounts(names: string[]): Record<string, number> {
@@ -325,17 +340,25 @@ export const hostCliEnv = (home: string, more: NodeJS.ProcessEnv = {}): NodeJS.P
   ...more,
 });
 
-/** Whether a program ends well in an empty home that is also its folder. */
-function answersInEmptyHome(command: string, args: string[], timeout?: number): boolean {
+/** Run a program in an empty home that is also its folder. */
+function runInEmptyHome(command: string, args: string[], timeout?: number) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-host-cli-'));
   try {
-    const options = { cwd: home, env: hostCliEnv(home), stdio: 'ignore', timeout } as const;
-    return spawnSync(command, args, options).status === 0;
+    const options = { cwd: home, env: hostCliEnv(home), encoding: 'utf8', timeout } as const;
+    return spawnSync(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 }
 
+function outputInEmptyHome(command: string, args: string[]): string {
+  const { status, stdout, stderr, error } = runInEmptyHome(command, args, 30_000);
+  if (status !== 0) {
+    throw new Error(`${command} ${args[0]} failed: ${error?.message ?? stderr}`);
+  }
+  return stdout;
+}
+
 /** Whether a host's CLI is installed. */
 export const hasHostCli = (command: string): boolean =>
-  answersInEmptyHome(command, ['--version'], 5_000);
+  runInEmptyHome(command, ['--version'], 5_000).status === 0;
