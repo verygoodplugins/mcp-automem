@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.21.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.20.0...mcp-automem-v0.21.0) (2026-12-30)
+
+
+### Features
+
+* **installer:** offer a Claude connector link after an OAuth install ([#414](https://github.com/verygoodplugins/mcp-automem/issues/414)) ([3bd3a07](https://github.com/verygoodplugins/mcp-automem/commit/3bd3a07c9c6745179e69f910302f07cd518ad7f9))
+
+
+### Bug Fixes
+
+* **hermes:** install memory rules in SOUL.md ([#426](https://github.com/verygoodplugins/mcp-automem/issues/426)) ([ed596d4](https://github.com/verygoodplugins/mcp-automem/commit/ed596d44d4626f2065d70251e818db8581d005b0))
+* **hermes:** use Hermes' mcp__automem__ tool prefix ([#425](https://github.com/verygoodplugins/mcp-automem/issues/425)) ([a4339ac](https://github.com/verygoodplugins/mcp-automem/commit/a4339ac4a8b8bdd2a2b8b1b9b63b38970715dfb8))
+* **installer:** ask nothing with --yes, and set up only installed tools ([#423](https://github.com/verygoodplugins/mcp-automem/issues/423)) ([b6c908e](https://github.com/verygoodplugins/mcp-automem/commit/b6c908e524a96477113355df00fcd17d6d09ac95))
+* **installer:** look for a claude.ai connector before the plugin hides it ([#416](https://github.com/verygoodplugins/mcp-automem/issues/416)) ([123ae76](https://github.com/verygoodplugins/mcp-automem/commit/123ae76612ca5556e4eac1b89a077fbfc20b80ab))
+* **installer:** name the Grok Build desktop app and the Grok Build CLI apart ([#438](https://github.com/verygoodplugins/mcp-automem/issues/438)) ([4caa262](https://github.com/verygoodplugins/mcp-automem/commit/4caa26251cc868f990b24151eb4b69ce4dadde08))
+* **installer:** say when Cursor also has AutoMem (remote) from a marketplace ([#434](https://github.com/verygoodplugins/mcp-automem/issues/434)) ([fb60da9](https://github.com/verygoodplugins/mcp-automem/commit/fb60da99f05ea9e0f8959d653ab291a8644b1cc2))
+* **installer:** send Grok Bot users to the guide instead of an untested route ([#435](https://github.com/verygoodplugins/mcp-automem/issues/435)) ([172023d](https://github.com/verygoodplugins/mcp-automem/commit/172023d5d7bb92078c5ccf8850530ebc14bf2dcd))
+* **installer:** stop promising that the Claude Code plugin updates itself ([#411](https://github.com/verygoodplugins/mcp-automem/issues/411)) ([b3f78e5](https://github.com/verygoodplugins/mcp-automem/commit/b3f78e5ffe56334879a7dd013aa921a46ba99483))
+* mark Cursor remote MCP URL required and document Grok Bot OAuth ([#431](https://github.com/verygoodplugins/mcp-automem/issues/431)) ([5dcf244](https://github.com/verygoodplugins/mcp-automem/commit/5dcf244f967758ebabffaf8cc50bd4c1b9283637))
+* **plugin:** emit Cursor manifests that match official schemas ([#429](https://github.com/verygoodplugins/mcp-automem/issues/429)) ([f01bf12](https://github.com/verygoodplugins/mcp-automem/commit/f01bf120545f2fa214a833ef8309367b51dd00ce))
+* **plugin:** give automem-remote a Grok manifest with no server ([#432](https://github.com/verygoodplugins/mcp-automem/issues/432)) ([d8ebc44](https://github.com/verygoodplugins/mcp-automem/commit/d8ebc4466a73b1dc1a87e52ae9764a678e1c1cea))
+* **plugin:** split Cursor marketplace installs into local and remote plugins ([#424](https://github.com/verygoodplugins/mcp-automem/issues/424)) ([0ca984e](https://github.com/verygoodplugins/mcp-automem/commit/0ca984e62df84248ef71a31d2a3efcacddaaa9cd))
+
 ## [0.20.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.19.3...mcp-automem-v0.20.0) (2026-12-26)
 
 
