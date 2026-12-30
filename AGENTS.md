@@ -39,11 +39,11 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-13 JSON files are checked with Prettier's `json-stringify` parser instead of its default
+14 JSON files are checked with Prettier's `json-stringify` parser instead of its default
 `json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
 `.release-please-manifest.json`, the four marketplace catalogs (`.claude-plugin/`,
-`.cursor-plugin/`, `.agents/plugins/` and `.grok-plugin/`) and the six `plugin.json` manifests
-under `plugins/`. Release Please rewrites the ten that carry a version, and each of its JSON
+`.cursor-plugin/`, `.agents/plugins/` and `.grok-plugin/`) and the seven `plugin.json` manifests
+under `plugins/`. Release Please rewrites the eleven that carry a version, and each of its JSON
 updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
@@ -122,9 +122,13 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   refreshes or re-adds the marketplace. A marketplace copy and the installer's local copy give
   their server the same id, and Cursor runs the marketplace one (`marketplaceCopyStep`).
 - `plugins/automem-remote/` is the remote plugin. Claude Code and the Cursor/Grok Bot catalog
-  both list it. Codex and Grok Build leave it out. Cursor also loads plugins enabled in Claude
-  Code, so the folder always has a Cursor manifest. Do not delete it: Cursor would then load the
-  Claude manifest, with literal `${user_config.*}` text as the server's URL and header.
+  both list it. The Codex and Grok Build catalogs leave it out. Cursor also loads plugins enabled
+  in Claude Code, so the folder always has a Cursor manifest. Do not delete it: Cursor would then
+  load the Claude manifest, with literal `${user_config.*}` text as the server's URL and header.
+  Grok Build still loads the plugin when it is enabled in Claude Code, so the folder has a Grok
+  manifest too. That manifest declares no server and no hooks, in the same form as the one in
+  `plugins/automem/`. Do not delete it either: Grok Build would then load the Claude manifest, with
+  its hooks and the same literal text as the server's URL.
 
 Two constants in `metadata.ts` choose the Cursor package shape. Change one, then
 build and update the docs that describe the form:

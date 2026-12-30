@@ -11,6 +11,8 @@ import {
   renderCursorRemoteManifest,
   renderGrokManifest,
   renderGrokMarketplace,
+  renderGrokRemoteManifest,
+  renderGrokServers,
 } from './manifests.js';
 import { PACKAGE_LINKS } from './metadata.js';
 
@@ -442,6 +444,24 @@ describe('Grok Build package', () => {
     expect(JSON.stringify(m)).not.toMatch(/user_config|session-start|"\.\/\.mcp\.json"/);
     // Grok ignores an empty object here and loads .mcp.json; only a path replaces that file.
     expect(m).toMatchObject({ mcpServers: './grok/mcp.json', hooks: [] });
+    expect(renderGrokServers()).toEqual({ mcpServers: {} });
+  });
+
+  // Grok Build loads plugins enabled in Claude Code too, whatever its own catalog lists.
+  it('gives automem-remote the same manifest under its own name', () => {
+    const m = renderGrokRemoteManifest('1.2.3');
+    expect(m).toMatchObject({
+      name: 'automem-remote',
+      version: '1.2.3',
+      description: 'Persistent memory across conversations through your remote AutoMem MCP bridge.',
+      logo: 'assets/icon.svg',
+    });
+    // `hooks: []` keeps Grok from loading hooks/hooks.json. The server path is the same form
+    // as in `automem`. With no Grok manifest at all, Grok reads the Claude one: a server whose
+    // URL is form text.
+    expect(m).toMatchObject({ mcpServers: './grok/mcp.json', hooks: [] });
+    expect(JSON.stringify(m)).not.toMatch(/user_config|\$\{|session-start/);
+    expect(Object.keys(m)).toEqual(Object.keys(renderGrokManifest('1.2.3')));
   });
 
   it('lists only automem for Grok Build', () => {

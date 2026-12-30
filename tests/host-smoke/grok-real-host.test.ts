@@ -20,6 +20,7 @@ import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyGrokSetup } from '../../src/cli/grok.js';
+import { enableClaudePlugin } from '../helpers/cursor-plugin-loader.js';
 import {
   fakeMemoryId,
   localMcpServerCommand,
@@ -261,14 +262,14 @@ describe.skipIf(!hasGrok)('installed Grok Build plugin package', () => {
     return result.stdout;
   }
 
-  /** What Grok loads from the plugin. `plugins[].provides` counts files, not servers. */
-  function inspect() {
+  /** What Grok loads from one plugin. `plugins[].provides` counts files, not servers. */
+  function inspect(name = 'automem') {
     type Item = { name?: string; source?: { plugin_name?: string } };
     const found = JSON.parse(grok('inspect', '--json')) as Record<
       'skills' | 'mcpServers' | 'hooks',
       Item[]
     >;
-    const ours = (items: Item[]) => items.filter((item) => item.source?.plugin_name === 'automem');
+    const ours = (items: Item[]) => items.filter((item) => item.source?.plugin_name === name);
     return {
       skills: ours(found.skills)
         .map((skill) => skill.name)
@@ -295,7 +296,35 @@ describe.skipIf(!hasGrok)('installed Grok Build plugin package', () => {
     expect(loaded.hooks).toBeGreaterThan(0);
   }, 60_000);
 
-  it('offers automem only, not the Claude-only automem-remote', () => {
+  // Grok Build also loads plugins that are enabled in Claude Code, whatever its own catalog
+  // offers. The Claude manifest of automem-remote would give it a server whose URL is the
+  // literal text ${user_config.mcp_url}.
+  describe('automem-remote enabled in Claude Code', () => {
+    let remote: string;
+
+    beforeEach(() => {
+      remote = enableClaudePlugin(root, path.join(REPO_ROOT, 'plugins/automem-remote'));
+    });
+
+    it('loads the skill and commands without a server or hooks', () => {
+      expect(inspect('automem-remote')).toEqual({
+        skills: ['memory-health', 'memory-management', 'memory-recall', 'memory-store'],
+        servers: [],
+        hooks: 0,
+      });
+      expect(grok('plugin', 'validate', remote)).toContain('Plugin manifest is valid');
+    }, 60_000);
+
+    // Without this control, the empty lists above would prove nothing.
+    it('control: loads the Claude server and hooks when the Grok manifest is gone', () => {
+      fs.rmSync(path.join(remote, '.grok-plugin'), { recursive: true });
+      const loaded = inspect('automem-remote');
+      expect(loaded.servers).toEqual(['memory']);
+      expect(loaded.hooks).toBeGreaterThan(0);
+    }, 60_000);
+  });
+
+  it('offers automem only, not automem-remote', () => {
     const marketplace = path.join(root, 'marketplace');
     for (const entry of ['.claude-plugin', '.cursor-plugin', '.grok-plugin', 'plugins']) {
       fs.cpSync(path.join(REPO_ROOT, entry), path.join(marketplace, entry), { recursive: true });

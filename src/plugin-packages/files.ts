@@ -11,6 +11,7 @@ import {
   renderCursorRemoteManifest,
   renderGrokManifest,
   renderGrokMarketplace,
+  renderGrokRemoteManifest,
   renderGrokServers,
   type JsonObject,
 } from './manifests.js';
@@ -122,6 +123,9 @@ export function renderPackageFiles(repoRoot: string): PackageFile[] {
       renderClaudeManifest(version, 'automem-remote')
     ),
     manifest(`${REMOTE_PLUGIN}/.cursor-plugin/plugin.json`, renderCursorRemoteManifest(version)),
+    manifest(`${REMOTE_PLUGIN}/.grok-plugin/plugin.json`, renderGrokRemoteManifest(version)),
+    // As in `automem`: not a listing, and Release Please never touches it.
+    { ...manifest(`${REMOTE_PLUGIN}/grok/mcp.json`, renderGrokServers()), kind: 'content' },
     ...icons(repoRoot, REMOTE_PLUGIN),
     ...remoteContent(repoRoot),
   ];
