@@ -243,7 +243,7 @@ Expected browser-chat behavior on the next OpenClaw session:
 
 ### The tools work, but nothing is recalled automatically
 
-Run `openclaw plugins inspect automem --runtime`. If it says that the hook `before_prompt_build` is blocked, your OpenClaw (for example 2026.11.35) does not ask for this access when it installs the plugin. To let the plugin read the conversation, set `plugins.entries.automem.hooks.allowConversationAccess` to `true` in `~/.openclaw/openclaw.json`, and restart the gateway.
+Run `openclaw plugins inspect automem --runtime`. If it says that the hook `before_prompt_build` is blocked, the plugin may not read the conversation. The installer allows this, but it does not change a `false` that you set yourself. To allow it, run `openclaw config set plugins.entries.automem.hooks.allowConversationAccess true`, and restart the gateway.
 
 ### MCP mode tools are missing
 

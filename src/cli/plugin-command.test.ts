@@ -109,10 +109,12 @@ describe.skipIf(process.platform === 'win32')('how the installer starts the CLI 
     const all = hostCalls();
     const local = path.join(project, 'dir', 'plugin');
     expect(all.map((call) => call.args)).toEqual(
-      // First a look at whether this OpenClaw knows the flag that approves a plugin.
+      // Before it, whether OpenClaw knows the flag that approves a plugin. After it, whether
+      // OpenClaw blocks the recall hook.
       [local, local, local, '@fake/plugin'].flatMap((source) => [
         'plugins install --help',
         `plugins install ${source} --force`,
+        'plugins inspect automem --runtime --json',
       ])
     );
     for (const call of all) {

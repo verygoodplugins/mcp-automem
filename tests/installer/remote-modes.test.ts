@@ -1191,6 +1191,7 @@ it(
     fs.writeFileSync(
       path.join(bin, 'openclaw'),
       `#!${process.execPath}
+if (!process.argv.includes('--force')) process.exit(); // Not the install.
 const fs = require('fs');
 const file = process.env.HOME + '/.openclaw/openclaw.json';
 const config = JSON.parse(fs.readFileSync(file, 'utf8'));

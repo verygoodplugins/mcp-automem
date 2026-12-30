@@ -1057,6 +1057,36 @@ function installOpenClawPlugin(pluginSource: string, options: OpenClawSetupOptio
   }
 }
 
+/**
+ * Let the plugin read the conversation where OpenClaw blocks its recall hook. A newer OpenClaw
+ * grants this with the approval of the plugin, and an older one only with this setting. OpenClaw is
+ * asked first, because one that does not know the setting could refuse the whole config. It gives
+ * the same answer when the user has set `false`, which stays.
+ */
+function allowConversationAccess(options: OpenClawSetupOptions): void {
+  const { plugins } = readOpenClawConfig();
+  const entries = isRecord(plugins) && isRecord(plugins.entries) ? plugins.entries : {};
+  const entry = entries[OPENCLAW_PLUGIN_ID];
+  const hooks = isRecord(entry) && isRecord(entry.hooks) ? entry.hooks : {};
+  if (hooks.allowConversationAccess !== undefined) return;
+
+  const setting = `plugins.entries.${OPENCLAW_PLUGIN_ID}.hooks.allowConversationAccess`;
+  const timeoutMs = Math.min(options.timeoutMs ?? 20_000, 20_000);
+  const inspect = ['plugins', 'inspect', OPENCLAW_PLUGIN_ID, '--runtime', '--json'];
+  const { stdout } = defaultPluginCommand('openclaw', inspect, { timeoutMs });
+  if (!stdout.includes(`${setting}=true`)) return;
+
+  const { code } = defaultPluginCommand('openclaw', ['config', 'set', setting, 'true'], {
+    timeoutMs,
+  });
+  log(
+    code === 0
+      ? 'Allowed the plugin to read the conversation, which automatic recall needs.'
+      : `Automatic recall is blocked. To allow it, run  openclaw config set ${setting} true`,
+    options.quiet
+  );
+}
+
 export function disableBuiltInMemorySlot(config: JsonObject) {
   const plugins = isRecord(config.plugins) ? { ...config.plugins } : {};
   const slots = isRecord(plugins.slots) ? { ...plugins.slots } : {};
@@ -1208,6 +1238,8 @@ async function applyPluginMode(params: {
   }
 
   updateOpenClawConfig(config, params.configPath, params.options);
+  // Only now, because the plugin adds its hook once it has the address of the server.
+  if (!params.options.dryRun) allowConversationAccess(params.options);
 }
 
 function applySkillMode(params: {
