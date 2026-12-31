@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -52,7 +53,7 @@ describe('codex setup', () => {
     expect(config.mcp_servers.other.command).toBe('other');
     expect(config.mcp_servers.memory).toMatchObject({
       command: 'npx',
-      args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+      args: ['-y', installedServerPackage],
       cwd: path.dirname(connectionPath),
       env: { AUTOMEM_CONNECTION_FILE: connectionPath, AUTOMEM_API_KEY: '', AUTOMEM_API_TOKEN: '' },
     });

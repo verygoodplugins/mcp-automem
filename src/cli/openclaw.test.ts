@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   allowAutoMemTools,
@@ -183,7 +184,7 @@ describe('openclaw cli helpers', () => {
         automem: {
           description: 'AutoMem memory service',
           command: 'npx',
-          args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+          args: ['-y', installedServerPackage],
         },
         other: {
           command: 'uvx',

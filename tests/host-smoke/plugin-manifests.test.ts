@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../../src/server-package.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -105,12 +106,8 @@ describe('plugin manifest parity', () => {
     expect(mcp.mcpServers.memory).not.toHaveProperty('url');
   });
 
-  // npm treats any spec the current folder's package already satisfies (unpinned, ^x, or the
-  // exact version) as the local project and looks for its bin on PATH. Started inside a clone
-  // of this repo without a global install, that fails with `sh: mcp-automem: not found`. A
-  // dist-tag is never satisfied locally, so npx always resolves the published package.
-  it('pins the package to a dist-tag so npx works inside a clone of this repo', () => {
-    expect(mcp.mcpServers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+  it('pins the server release with an npm alias so npx works inside a clone of this repo', () => {
+    expect(mcp.mcpServers.memory.args).toEqual(['-y', installedServerPackage]);
   });
 
   it('exposes every tool except delete_memory to Cursor and Grok Bot', () => {

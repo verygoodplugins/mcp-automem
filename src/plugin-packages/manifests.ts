@@ -14,9 +14,9 @@ import {
   PACKAGE_LINKS,
   PACKAGE_METADATA,
   PLUGIN_ENABLED_TOOLS,
-  STDIO_LAUNCHER,
   type CursorRenderOptions,
 } from './metadata.js';
+import { serverPackage } from '../server-package.js';
 
 export type JsonObject = Record<string, unknown>;
 export type ClaudePluginName = 'automem' | 'automem-remote';
@@ -153,7 +153,8 @@ export function renderCursorManifest(
     { ...local, ...remote.variables },
     {
       ...remote.server,
-      ...STDIO_LAUNCHER,
+      command: 'npx',
+      args: ['-y', serverPackage(version)],
       env: {
         AUTOMEM_API_URL: '${AUTOMEM_API_URL:-}',
         AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',

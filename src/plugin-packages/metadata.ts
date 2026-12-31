@@ -67,12 +67,6 @@ export interface CursorRenderOptions {
 export const CURSOR_PLUGIN_SHAPE: CursorPluginShape = 'two-plugin';
 export const CURSOR_SEND_TOKEN_HEADER: boolean = true;
 
-/** The published local MCP server. The dist-tag keeps npx working inside a clone of this repo. */
-export const STDIO_LAUNCHER = {
-  command: 'npx',
-  args: ['-y', '@verygoodplugins/mcp-automem@latest'],
-} as const;
-
 /** The form Claude Code shows for the local `automem` plugin. */
 export const CLAUDE_LOCAL_USER_CONFIG = {
   api_url: {

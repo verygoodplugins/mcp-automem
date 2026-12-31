@@ -150,7 +150,7 @@ const withoutHeader = asCursor(
 describe('Cursor manifest', () => {
   const stdio = {
     command: 'npx',
-    args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+    args: ['-y', 'automem-server@npm:@verygoodplugins/mcp-automem@1.2.3'],
     env: {
       AUTOMEM_API_URL: '${AUTOMEM_API_URL:-}',
       AUTOMEM_API_KEY: '${AUTOMEM_API_KEY:-}',

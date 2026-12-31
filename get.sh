@@ -7,7 +7,7 @@
 # arguments are forwarded:  curl -fsSL https://get.automem.ai | sh -s -- --dry-run
 set -eu
 
-PACKAGE="${AUTOMEM_PACKAGE_SPEC:-@verygoodplugins/mcp-automem@latest}"
+PACKAGE="${AUTOMEM_PACKAGE_SPEC:-automem-server@npm:@verygoodplugins/mcp-automem@0.21.0}" # x-release-please-version
 
 fail() {
   printf '%s\n' "$1" >&2

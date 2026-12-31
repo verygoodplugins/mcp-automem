@@ -2,7 +2,10 @@
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": [
+        "-y",
+        "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
+      ],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
         "AUTOMEM_API_KEY": "your-automem-api-token"

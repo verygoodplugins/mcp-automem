@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../../src/server-package.js';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -87,7 +88,7 @@ describe('Codex host contract', () => {
       };
       const entry = config.mcp_servers.memory;
       expect(entry.command).toBe('npx');
-      expect(entry.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+      expect(entry.args).toEqual(['-y', installedServerPackage]);
       expect(JSON.stringify(entry)).not.toContain('codex-smoke-key');
       expect(entry.cwd).toBe(path.join(codexHome, 'automem'));
       fs.writeFileSync(

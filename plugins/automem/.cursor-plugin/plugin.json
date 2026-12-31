@@ -40,7 +40,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@verygoodplugins/mcp-automem@latest"
+        "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
       ],
       "env": {
         "AUTOMEM_API_URL": "${AUTOMEM_API_URL:-}",

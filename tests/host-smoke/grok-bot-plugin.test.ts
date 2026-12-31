@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../../src/server-package.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,7 @@ describe('Grok Bot plugin contract', () => {
       expect(field).not.toHaveProperty('default');
     }
     expect(manifest.mcpServers.memory.command).toBe('npx');
-    expect(manifest.mcpServers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    expect(manifest.mcpServers.memory.args).toEqual(['-y', installedServerPackage]);
     expect(manifest.mcpServers.memory).not.toHaveProperty('url');
     expect(Object.keys(manifest.variables.properties)).toEqual([
       'AUTOMEM_API_URL',

@@ -53,24 +53,56 @@ describe('config snippets — canonical AUTOMEM_API_URL only', () => {
   });
 });
 
-// npm treats any spec the current folder's package already satisfies (unpinned,
-// a range, or the exact version) as the local project and runs its bin from PATH,
-// so inside a clone of this repo `npx -y @verygoodplugins/mcp-automem` fails with
-// `mcp-automem: not found`. A dist-tag is never satisfied locally, so every launch
-// command we print or ship names one.
-describe('launch commands use the @latest dist-tag', () => {
-  const LAUNCH_ARGS = ['-y', '@verygoodplugins/mcp-automem@latest'];
+const { version } = JSON.parse(
+  fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+);
+const pinned = `automem-server@npm:@verygoodplugins/mcp-automem@${version}`;
+
+describe('unattended launches use the installer release, even inside a checkout', () => {
+  const LAUNCH_ARGS = ['-y', pinned];
   const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const readRepoFile = (file: string) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+
+  const jsonLaunchers = [
+    'plugins/automem/.mcp.json',
+    'plugins/automem/.cursor-plugin/plugin.json',
+    'templates/claude_desktop_config.json',
+    'templates/cursor_mcp.json',
+    'templates/antigravity/mcp_config.json',
+  ];
+
+  it('updates all shipped pins when Release Please bumps the package', () => {
+    const extra = JSON.parse(readRepoFile('release-please-config.json')).packages['.'][
+      'extra-files'
+    ];
+    for (const file of jsonLaunchers) {
+      expect(extra).toContainEqual({
+        type: 'json',
+        path: file,
+        jsonpath: '$.mcpServers.memory.args[1]',
+      });
+    }
+    for (const file of [
+      'get.sh',
+      'install.sh',
+      'templates/codex/config.toml',
+      'templates/grok/config.toml',
+    ]) {
+      expect(extra).toContainEqual({ type: 'generic', path: file });
+      expect(
+        readRepoFile(file)
+          .split('\n')
+          .find((line) => line.includes(pinned))
+      ).toContain('# x-release-please-version');
+    }
+  });
 
   it('Claude Desktop snippet', () => {
     expect(JSON.parse(buildClaudeDesktopSnippet()).mcpServers.memory.args).toEqual(LAUNCH_ARGS);
   });
 
   it('Claude Code command', () => {
-    expect(buildClaudeCodeExport()).toContain(
-      'claude mcp add memory "npx -y @verygoodplugins/mcp-automem@latest"'
-    );
+    expect(buildClaudeCodeExport()).toContain(`claude mcp add memory "npx -y ${pinned}"`);
   });
 
   it('Hermes snippet', () => {
@@ -86,11 +118,7 @@ describe('launch commands use the @latest dist-tag', () => {
     );
   });
 
-  it.each([
-    'templates/claude_desktop_config.json',
-    'templates/cursor_mcp.json',
-    'templates/antigravity/mcp_config.json',
-  ])('%s', (file) => {
+  it.each(jsonLaunchers)('%s', (file) => {
     const doc = JSON.parse(readRepoFile(file)) as {
       mcpServers: Record<string, { args: string[] }>;
     };
@@ -107,8 +135,7 @@ describe('launch commands use the @latest dist-tag', () => {
 
 // CLI subcommands hit the same collision as launch commands, and with a global
 // install the unpinned spec silently runs that (possibly older) build instead.
-// So every copy-paste command we print, and the shell installer's fallback, names
-// the dist-tag too.
+// Explicit install and upgrade commands still use the dist-tag.
 describe('CLI subcommand invocations use the @latest dist-tag', () => {
   const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const readRepoFile = (file: string) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
@@ -135,10 +162,8 @@ describe('CLI subcommand invocations use the @latest dist-tag', () => {
       return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [rel] : [];
     });
 
-  it('install.sh defaults its npx fallback to the dist-tag, keeping the override', () => {
-    expect(readRepoFile('install.sh')).toContain(
-      'package_spec="${AUTOMEM_PACKAGE_SPEC:-@verygoodplugins/mcp-automem@latest}"'
-    );
+  it.each(['install.sh', 'get.sh'])('%s pins its default and keeps the override', (file) => {
+    expect(readRepoFile(file)).toContain('${AUTOMEM_PACKAGE_SPEC:-' + pinned + '}');
   });
 
   it('no command printed from src/ uses the unpinned spec', () => {

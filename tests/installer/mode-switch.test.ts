@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../../src/server-package.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1113,6 +1114,15 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
     );
   });
   const rename = () => renameEntry(host, 'mine');
+  // YAML may emit the alias as a bare scalar. A direct pin begins with @ and needs quotes.
+  const withUserPin = () => {
+    const config = fs.readFileSync(configFile, 'utf8');
+    const quoted = JSON.stringify(installedServerPackage);
+    return config.replace(
+      config.includes(quoted) ? quoted : installedServerPackage,
+      '"@verygoodplugins/mcp-automem@0.19.0"'
+    );
+  };
 
   it.each([
     ['OAuth', OAUTH],
@@ -1146,7 +1156,7 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
   it('stops for a local entry that the user changed', async () => {
     await host.apply(LOCAL);
     rename();
-    write(configFile, fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0'));
+    write(configFile, withUserPin());
     const before = snapshot(root);
     await expect((async () => host.apply(HEADER))()).rejects.toThrow(/"mine"/);
     expect(snapshot(root)).toEqual(before);
@@ -1156,7 +1166,7 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
     await host.apply(LOCAL);
     rename();
     // Pinned, so that it is the user's own.
-    const pinned = fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0');
+    const pinned = withUserPin();
     if (configFile.endsWith('.json')) return; // Cursor and Copilot have no such key.
     const forms = configFile.endsWith('.toml')
       ? [pinned.replace('enabled = true', 'enabled = false')]
@@ -1212,7 +1222,7 @@ describe.each(ROWS)('%s ends with one server', (_n, make) => {
 
     if (kept === 'mine') return;
     rename();
-    write(configFile, fs.readFileSync(configFile, 'utf8').replace('@latest', '@0.19.0'));
+    write(configFile, withUserPin());
     const before = snapshot(root);
     await expect((async () => host.apply(LOCAL))()).rejects.toThrow(/"mine"/);
     expect(snapshot(root)).toEqual(before);

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { installedServerPackage } from '../../src/server-package.js';
+
 const SCRIPT = path.resolve(__dirname, '../../get.sh');
 let bin: string;
 
@@ -33,9 +35,7 @@ describe('get.sh bootstrap', () => {
     stub('npx', 'echo "npx $*"');
     const result = run(['--dry-run'], [bin, path.dirname(process.execPath)]);
     expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe(
-      'npx -y @verygoodplugins/mcp-automem@latest install --dry-run'
-    );
+    expect(result.stdout.trim()).toBe(`npx -y ${installedServerPackage} install --dry-run`);
   });
 
   it('stops with a plain explanation when Node.js is missing', () => {
