@@ -39,10 +39,10 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-The `.prettierrc` overrides block selects Prettier's `json-stringify` parser for release
-metadata, marketplace catalogs, plugin manifests and JSON launchers. Release Please
-rewrites the files that carry a version. Each of its JSON
-updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
+The `.prettierrc` overrides block selects Prettier's `json-stringify` parser for 18 JSON files
+across release metadata, marketplace catalogs, plugin manifests and launchers. Release Please
+rewrites the files that carry a version. Each JSON updater ends in `jsonStringify`
+— `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
 job runs *before* Build, fails the release PR. That cost a hand-fix commit on the 0.16.0
