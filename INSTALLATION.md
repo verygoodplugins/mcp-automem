@@ -274,6 +274,15 @@ The installer pins each local server to the release you ran. Rerun setup to upgr
 
 The examples use `automem-server@npm:@verygoodplugins/mcp-automem@0.21.0`. The npm alias keeps a checkout of the same version from accidentally running a different binary on your PATH. Use `npx @verygoodplugins/mcp-automem@latest config` to print the current release's settings. A version pin covers the server package only. npm still resolves its dependencies on a fresh install.
 
+### Refresh existing memory instructions
+
+Updating the server changes what it tells clients on reconnect. It cannot rewrite instructions already saved on your machine. After the new release is available, rerun the same setup command with the same mode, connection and target paths. Preview with `--dry-run` where available. Review custom edits inside managed sections first.
+
+- **Codex, Grok Build CLI, Hermes and Copilot CLI** replace the marked AutoMem block on rerun. The defaults are each Codex project's `AGENTS.md`, `~/.grok/AGENTS.md`, `$HERMES_HOME/SOUL.md` and Copilot's `copilot-instructions.md`. Keep personal notes outside the markers. Repeat for each project or custom rules path.
+- **File installs** refresh dedicated files such as Claude Code's startup hook, Cursor's project rule and the VS Code Copilot instructions. Keep custom rules in separate files.
+- **Plugins** need the updated package. Refresh the marketplace or import source and update the installed copy. For a remote connection, the operator also needs to update the bridge. Replace manually pasted prompts such as Claude Desktop preferences yourself.
+- **Check a fresh session.** Look for the instruction to link decisions to services, owners and dependencies. Use separate calls when the live store tool lacks `associations` or the server cannot confirm links. Check which memories and links already exist before retrying.
+
 ---
 
 ## Choose your connection
@@ -659,7 +668,7 @@ _Add the AutoMem starter template to Personal Preferences_
 
 1. **Semantic-first recall:** Claude pulls preferences first, then runs one targeted semantic recall using the real nouns in your message. It avoids project tag gates on turn 1 unless the scope is explicit.
 2. **Lower-noise storage:** Claude stores only durable preferences, stabilized decisions, named patterns, and significant fixes. It skips session summaries and speculative "might matter later" notes.
-3. **Graph hygiene:** Important stores run a recall → store → verify → associate ritual so memory does not degrade into a flat bag of notes.
+3. **Graph hygiene:** When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
 
 For the full paste-ready text, use [`templates/CLAUDE_DESKTOP_INSTRUCTIONS.md`](templates/CLAUDE_DESKTOP_INSTRUCTIONS.md). For Claude Code's `~/.claude/CLAUDE.md` path, use [`templates/CLAUDE_MD_MEMORY_RULES.md`](templates/CLAUDE_MD_MEMORY_RULES.md) instead.
 

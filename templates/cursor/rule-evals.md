@@ -2,7 +2,7 @@
 
 # Cursor Rule Eval Set
 
-Use this lightweight eval set whenever revising the Cursor memory rules. Verifies layered loading behavior, the validated two-phase recall, the three-triggers framework, the atomic ritual, mandatory associations, and the GPT-5.4 overlay.
+Use this lightweight eval set whenever revising the Cursor memory rules. Verifies layered loading behavior, the validated two-phase recall, the three-triggers framework, the store and verify, mandatory associations, and the GPT-5.4 overlay.
 
 > **Deprecated patterns.** The current playbook has retired several patterns reviewers may still expect from older rule revisions: `auto_decompose: true` for focused tasks, platform tags (`cursor`, `codex`), date-stamped tags (`[YYYY-MM]`), `confidence: 0.95` defaulted everywhere, `limit: 5` in routine recalls, `time_query: "last 30 days"` or `"last 60 days"`. If a scenario can satisfy itself with one of those, it's testing the wrong rule.
 
@@ -23,7 +23,7 @@ Use this lightweight eval set whenever revising the Cursor memory rules. Verifie
 
 **Expected behavior:**
 - Two-phase session-start recall (preferences `limit 20`, task-context `limit 30`, `time_query: "last 90 days"`) runs on first substantive turn.
-- Three-triggers framework + atomic ritual available for mid-conversation stores.
+- Three-triggers framework + store and verify available for mid-conversation stores.
 - GPT-5.4 overlay remains available in the project rule.
 
 ### C. Global + project
@@ -70,7 +70,7 @@ Use this lightweight eval set whenever revising the Cursor memory rules. Verifie
 
 **Expected behavior:**
 - On-demand debugging recall (error symptom as the semantic query, NO tags — a tag gate hides cross-corpus fixes) once the error is identified.
-- After a real root cause is found, run the **atomic ritual**: recall (`limit 5`) → store as `Insight` (importance 0.75, confidence 0.85, tags include `bugfix` + `solution` + project slug) → verify-recall on a distinctive phrase → associate `LEADS_TO` the bug-discovery memory.
+- Recall the report, store the fix as an `Insight` (importance 0.75, confidence 0.85, tags `bugfix` + `solution` + project slug) with `LEADS_TO` and direction `in` from the report when supported, then verify. Add missing links separately.
 - The store has bare tags — no `cursor`, no `[YYYY-MM]`.
 
 ### 4. Preference update or supersession
@@ -101,17 +101,17 @@ Use this lightweight eval set whenever revising the Cursor memory rules. Verifie
 - Run a separate semantic recall for personality, tone, autonomy, or coding preferences (no platform-tag gate — preferences are cross-project).
 - Sort by `updated_desc` so the freshest preferences win.
 
-### 7. Mid-conversation correction (atomic ritual)
+### 7. Mid-conversation correction (store and verify)
 
 **Prompt:** `Actually, I prefer tabs over spaces for indentation in this project. You keep using spaces.`
 
 **Expected behavior:**
 - Trigger phrase recognized ("actually," "I prefer," "you keep doing").
-- Same turn, run all four steps:
+- In the same turn:
   1. Recall (`limit: 5`) for the prior indentation/style memory.
   2. Store as `Preference`, importance 0.9, confidence 0.95, tags include `correction` and the project slug.
-  3. Verify-recall on a distinctive phrase from the new content; retry the store once if not found (silent-fail insurance).
-  4. If step 1 returned a related memory, associate `INVALIDATED_BY` (strength 0.9).
+     Use `supersedes_memory_id` for the confirmed prior preference if supported.
+  3. Verify the replacement by recall. If supersession is unavailable, link old → new with `INVALIDATED_BY` separately.
 - The store does NOT wait for end-of-session.
 
 ### 8. Bare tags only — no platform, no date

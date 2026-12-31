@@ -131,7 +131,7 @@ describe('installMemoryRules (format gating)', () => {
     );
     expect(content).not.toContain('tags: ["bugfix", "solution"]');
     expect(content).toContain('const stored = mcp_automem_store_memory({');
-    expect(content).toContain('memory2_id: stored.memory_id');
+    expect(content).toContain('memory1_id: stored.memory_id');
     expect(content).toContain('mcp_automem_recall_memory({');
     expect(content).not.toContain('\nautomem-recall_memory({');
   });

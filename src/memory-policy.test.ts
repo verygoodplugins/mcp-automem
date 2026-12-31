@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import {
+  ASSOCIATION_GUIDANCE,
   AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
   AUTOMEM_POLICY_ASSOCIATION_MAPPINGS,
   AUTOMEM_POLICY_DEFAULTS,
@@ -169,9 +170,10 @@ describe('shared AutoMem memory policy', () => {
       Project slug: $PROJECT
 
       During work - store durable memories when triggers fire:
-      - ${AUTOMEM_READ_ONLY_GUIDANCE}
-      - Do not wait for a Stop hook or session end. When a durable correction, stabilized decision, articulated pattern, or root-cause insight appears, run recall -> store -> verify -> associate in that same turn.
-      - Use type, importance, confidence, and bare tags on every store; verify by recalling a distinctive phrase; associate when a plausible related memory exists.
+      - If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
+      - Recall related memories and store durable corrections, settled decisions, articulated patterns and root causes in the same turn. Include type, importance, confidence and bare tags.
+      - When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+      - Check the live schema. Keep batches and replacements separate from inline links. Verify by recall and add only missing links separately.
       - Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.
       - Skip storage for session summaries, progress notes, confirmations, temporary output, and speculative context.
 
@@ -202,17 +204,17 @@ describe('shared AutoMem memory policy', () => {
       renderHermesMemoryRules({ ...rules, modeRules: renderHermesModeRules('mcp') }),
     ]) {
       expect(text).toContain(AUTOMEM_READ_ONLY_GUIDANCE);
+      expect(text).toContain(ASSOCIATION_GUIDANCE);
     }
     expect(claudeMdRules).toContain(AUTOMEM_BRIDGE_COMPAT_GUIDANCE);
   });
 
-  it('nudges Claude Code to store, verify, and associate during normal work', () => {
+  it('nudges Claude Code to verify without duplicating links', () => {
     const prompt = renderClaudeCodeSessionStartPrompt('$PROJECT');
 
     expect(prompt).toContain('During work - store durable memories when triggers fire');
-    expect(prompt).toContain('Do not wait for a Stop hook or session end');
-    expect(prompt).toContain('recall -> store -> verify -> associate');
-    expect(prompt).toContain('associate when a plausible related memory exists');
+    expect(prompt).toContain('in the same turn');
+    expect(prompt).toContain('add only missing links separately');
   });
 
   it('renders the OpenClaw policy block from shared defaults', () => {
@@ -235,25 +237,24 @@ describe('shared AutoMem memory policy', () => {
       - Never invent topic-word tags from the prompt (e.g. ["voiceink", "autohub"]). Put those nouns in query, not tags.
       - Use bare tags only. No namespace prefixes (\`project/*\`, \`lang/*\`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid.
 
-      Mid-conversation stores fire the atomic ritual on exactly these three triggers. Listen for the trigger phrases; do not queue stores for session-end.
+      Store during the conversation on these three triggers. Listen for the trigger phrases; do not queue stores for session-end.
 
       1. User correction or override.
          Listen for: "actually", "no, I prefer", "not X, Y", "that's wrong", "stop doing X", "never do X", "I told you before", "we decided X already".
-         -> automem_store_memory as Preference, importance 0.9, confidence 0.95, include "correction" in tags. Then automem_associate_memories INVALIDATED_BY the old memory (strength 0.9). Fire this turn, not later.
+         -> automem_store_memory as Preference, importance 0.9, confidence 0.95, include "correction" in tags. Replace only the corrected memory. Fire this turn, not later.
 
       2. Stabilized decision (survived at least one round of discussion).
          Listen for: "let's go with X", "yeah that's the plan", "ship it", "do it that way", "final answer", "okay let's do that".
-         -> automem_store_memory as Decision, importance 0.85-0.9. Then automem_associate_memories PREFERS_OVER any alternatives that came up.
+         -> automem_store_memory as Decision, importance 0.85-0.9. Link rejected alternatives with PREFERS_OVER.
 
       3. Articulated pattern (user names it, you do not infer it).
          Listen for: "I always do X", "every time", "this is how I usually", "my thing is".
-         -> automem_store_memory as Pattern, importance 0.8. Then automem_associate_memories EXEMPLIFIES concrete examples.
+         -> automem_store_memory as Pattern, importance 0.8. Link concrete examples with EXEMPLIFIES.
 
-      Storage ritual (every store runs all four steps):
-        (1) Pre-recall automem_recall_memory with a tight query, limit 5, to find the related memory.
-        (2) automem_store_memory with type, importance, confidence, bare tags.
-        (3) Verify with automem_recall_memory on a distinctive phrase from the content. Retry the store once if verify misses (known server quirk).
-        (4) automem_associate_memories to the step-1 hit. Skip only if nothing plausible came back.
+      When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+      Recall first for relevant IDs. Use \`associations\` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+      Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use \`supersedes_memory_id\` when supported. Otherwise verify the replacement and link old → new with \`INVALIDATED_BY\`.
+      Use automem_recall_memory for verification and automem_associate_memories for any missing links.
 
       Prefer automem_update_memory over a duplicate store when a fact changes in place.
       Valid relation types for automem_associate_memories: RELATES_TO, LEADS_TO, OCCURRED_BEFORE, PREFERS_OVER, EXEMPLIFIES, CONTRADICTS, REINFORCES, INVALIDATED_BY, EVOLVED_INTO, DERIVED_FROM, PART_OF.
@@ -453,8 +454,8 @@ describe('shared AutoMem memory policy', () => {
     expect(grok).toContain('~/.grok/config.toml');
     expect(grok).toContain('do not rely on Claude/Cursor compat imports alone');
 
-    // The ritual is narrated, not variable-bound: `use_tool` returns no promise.
-    expect(grok).toContain('// 4) associate when a prior memory exists');
+    // The example uses placeholders: `use_tool` returns no promise.
+    expect(grok).toContain('associations: [{ target_id:');
     expect(grok).not.toContain('const related = await');
   });
 
@@ -464,7 +465,7 @@ describe('shared AutoMem memory policy', () => {
       templateVersion: readPackageVersion(),
     });
     expect(codex).toContain('\nrecall_memory({');
-    expect(codex).toContain('const related = await recall_memory(');
+    expect(codex).toContain('recall_memory({ query: "renewal service');
     expect(codex).not.toContain('mcp__memory__');
     expect(codex).not.toContain('use_tool(');
   });

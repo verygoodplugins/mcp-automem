@@ -138,7 +138,7 @@ Claude stores significant events as they stabilize (per the memory rules):
 ### Session End
 
 The default Claude Code integration is silent at session end. SessionStart
-guidance tells Claude to store, verify, and associate durable memories during
+guidance tells Claude to store durable memories with relevant links and verify them during
 normal work when the trigger fires; the PostToolUse tracker observes whether
 `store_memory` was called, but no default Stop hook injects feedback into the
 chat stream.

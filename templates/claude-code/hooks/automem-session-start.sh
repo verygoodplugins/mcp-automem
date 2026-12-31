@@ -47,8 +47,9 @@ Project slug: $PROJECT
 
 During work - store durable memories when triggers fire:
 - If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
-- Do not wait for a Stop hook or session end. When a durable correction, stabilized decision, articulated pattern, or root-cause insight appears, run recall -> store -> verify -> associate in that same turn.
-- Use type, importance, confidence, and bare tags on every store; verify by recalling a distinctive phrase; associate when a plausible related memory exists.
+- Recall related memories and store durable corrections, settled decisions, articulated patterns and root causes in the same turn. Include type, importance, confidence and bare tags.
+- When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+- Check the live schema. Keep batches and replacements separate from inline links. Verify by recall and add only missing links separately.
 - Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.
 - Skip storage for session summaries, progress notes, confirmations, temporary output, and speculative context.
 

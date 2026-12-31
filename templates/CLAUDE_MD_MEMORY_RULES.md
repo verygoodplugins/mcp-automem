@@ -34,7 +34,7 @@ TOOL NAMING:
 - **`limit` caps at 50.** Anything under 15 is throwing away context budget you have.
 - **Default `text` format shows content previews with created/updated timestamps and importance.** `detailed` adds type/confidence/metadata summary. Responses are budget-capped; fetch a full record with `recall_memory({ memory_id: "<id>" })`.
 - **Graph expansion can respect tag scope.** Use `expand_respect_tags: true` when `expand_relations: true` should stay inside the tag gate; leave it false or drop tags when you intentionally want broader graph context.
-- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Retry if gone.
+- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Check the returned ID before retrying.
 - **Bare tag convention** — Use bare tags only. No namespace prefixes (`project/*`, `lang/*`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid. Use `automem`, not `project/automem`. Older memories use `project/<slug>` prefixes, so tag-gated queries on slugs can miss historical content. When a gate returns sparse, retry without it. `entity:people:*`-style tags are server-injected — don't author them.
 
 ### Slug-collision rule
@@ -123,8 +123,6 @@ Don't re-recall mid-conversation unless the topic genuinely shifts. With 1M cont
 - `delete_memory` — remove by ID, or **bulk-by-tag** with `tags: [...]` (exact, case-insensitive, no dry-run)
 - `check_database_health` — FalkorDB + Qdrant status, including degraded state, sync counts, vector dimensions, and enrichment diagnostics when provided
 
-Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.
-
 ### Memory schema
 
 - `importance`: 0.9–1.0 (critical), 0.7–0.8 (important), 0.5–0.6 (standard), <0.5 (minor)
@@ -202,7 +200,7 @@ store_memory({
 
 ## Mid-conversation memory ops — the three triggers, and only three
 
-Most memory systems fail here. Guidance that only lists what _counts_ as a correction or a decision, without telling you how to notice one fired mid-turn, results in stores piling up at session end (the session-summary dump pattern) or not happening at all. The fix is to listen for specific trigger phrases and treat store-and-associate as a single atomic ritual, not two separate thoughts.
+Act on the triggers below in the same turn.
 
 **1. User correction or override.**
 Listen for: "actually," "no, I prefer," "not X, Y," "that's wrong," "stop doing X," "never do X," "I told you before," "we decided X already," "you keep doing Y."
@@ -216,42 +214,25 @@ Store as `Decision`, importance 0.85–0.9. If alternatives came up, link with `
 Listen for: "I always do X," "every time," "this is how I usually," "my thing is," or you observing "you tend to do X" and the user confirming. Patterns get stored when they're _articulated_, not when you pattern-match silently.
 Store as `Pattern`, importance 0.8. Link to concrete examples with `EXEMPLIFIES`.
 
-### The atomic ritual — every store runs all four steps
+### Store and associate
 
-When a trigger fires, run this sequence inline in the same turn:
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 
-```
-// Step 1: Recall to find what this relates to
-const related = recall_memory({
-  query: "<what's being corrected / decided / named>",
-  limit: 5
-})
-
-// Step 2: Store with type, importance, tags, non-default confidence
-const newId = store_memory({
-  content: "Brief title. Context + reasoning. Outcome.",
-  type: "Preference",  // or Decision / Pattern
-  tags: ["correction", <scope if any>],
+```javascript
+recall_memory({ query: "renewal service and on-call team", limit: 5 })
+// Only include the link if recall confirmed the service contact and inline links are supported.
+store_memory({
+  content: "Use Haze for subscription renewals because it deduplicates retries.",
+  type: "Decision",
+  tags: ["decision", "<project-slug>"],
   importance: 0.9,
-  confidence: 0.95
+  confidence: 0.9,
+  associations: [{ target_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 }]
 })
-
-// Step 3: Verify the store landed (silent-fail insurance)
-recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
-// If not in results, retry the store once.
-
-// Step 4: Link to step 1's result if plausible
-if (related?.results?.length) {
-  associate_memories({
-    memory1_id: related.results[0].id,
-    memory2_id: newId,
-    type: "INVALIDATED_BY",  // or PREFERS_OVER / EXEMPLIFIES
-    strength: 0.9
-  })
-}
+recall_memory({ query: "Haze for subscription renewals", limit: 3 })
 ```
-
-Step 4 is where the graph actually gets built. Skipping it is the #1 reason AutoMem degrades into a flat bag of notes.
 
 ### Prefer `update_memory` over new-store-plus-invalidate
 
@@ -267,14 +248,14 @@ update_memory({
 
 ### Mandatory association pairings
 
-| Trigger | Store | Then associate |
+| Trigger | Store | Relationship |
 |---|---|---|
 | User correction | `type: Preference`, importance 0.9 | Search old memory → `INVALIDATED_BY` (strength 0.9) |
 | Architectural decision | `type: Decision`, importance 0.9 | Find alternatives → `PREFERS_OVER` |
-| Bug fix | `type: Insight`, importance 0.75 | Link to bug report → `LEADS_TO` |
+| Bug fix | `type: Insight`, importance 0.75 | Report → fix via `LEADS_TO` (direction `in` on the fix) |
 | Pattern discovered | `type: Pattern`, importance 0.8 | Link to abstract concept → `EXEMPLIFIES` |
 | Knowledge evolved | `update_memory` old + store new | `EVOLVED_INTO` (old → new) |
-| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old ← new) |
+| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old → new) |
 
 Skip the association only if the related-memory search returns nothing plausible.
 
@@ -342,7 +323,7 @@ store_memory({
 
 ### Known server quirk (workaround)
 
-A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. If not found, retry.
+A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. Check the returned ID before retrying.
 
 ---
 

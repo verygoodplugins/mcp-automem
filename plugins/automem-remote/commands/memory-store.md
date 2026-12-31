@@ -20,7 +20,11 @@ Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Patt
    Brief title. Context and details. Impact/outcome.
    ```
 
-3. **Store with Tags**:
+3. **Store with tags and known relationships**
+
+   When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+   Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+
    ```javascript
    store_memory({
      content: "[formatted content]",
@@ -37,20 +41,12 @@ Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Patt
 
    Use bare tags only. No namespace prefixes (`project/*`, `lang/*`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid.
 
-4. **Create Associations** (if related memories exist):
-   ```javascript
-   associate_memories({
-     memory1_id: "[related-memory-id]",
-     memory2_id: "[new-memory-id]",
-     type: "[INVALIDATED_BY|PREFERS_OVER|EXEMPLIFIES|LEADS_TO]",
-     strength: 0.8
-   })
-   ```
+   For instance, include `associations: [{ target_id: "<confirmed contact UUID>", type: "RELATES_TO" }]` on a decision about that service.
 
 Recall first when the new memory updates or supersedes existing knowledge. Prefer `update_memory` over near-duplicate stores for facts that changed in place.
 
 Ask the user what they want to store if not clear from context.
 
-To replace a memory on any connection, take two steps: store the new one, then associate old -> new with `INVALIDATED_BY` (`memory1_id` is the old memory, `memory2_id` the new one).
+Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 
 If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.

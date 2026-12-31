@@ -37,7 +37,7 @@ Use AutoMem to maintain persistent context across conversations and coding sessi
 Tool names here are short names. Call the AutoMem tool your host lists with that ending, whatever prefix the host adds.
 
 - If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.
-- Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.
+- Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 - If two AutoMem servers are offered, use one and tell the user to disable the other plugin.
 - Empty recall: continue silently, unless the user asked what you remember. If the AutoMem tools are missing, or AutoMem is unreachable, times out, rejects the credential, or returns a server error, tell the user once per session in one line that names the cause, then continue without memory. For an unreachable service or a server error, suggest check_database_health; for a rejected credential, tell the user to sign in again, or check the saved key.
 
@@ -163,18 +163,12 @@ store_memory({
 
 Recall the prior preference and invalidate it with `INVALIDATED_BY` when it exists.
 
-### After Storing: Create Associations
+### Store and associate
 
-Link related memories to build a knowledge graph:
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
 
-```javascript
-associate_memories({
-  memory1_id: "related-memory-id",
-  memory2_id: "new-memory-id",
-  type: "INVALIDATED_BY",  // or PREFERS_OVER, LEADS_TO, EXEMPLIFIES
-  strength: 0.9
-})
-```
+Use a confirmed service contact ID in `associations: [{ target_id: "<UUID>", type: "RELATES_TO" }]`. For a report that led to a new fix, use the report ID with `type: "LEADS_TO"` and `direction: "in"`.
 
 Prefer `update_memory` over near-duplicate stores when a fact changed in place.
 

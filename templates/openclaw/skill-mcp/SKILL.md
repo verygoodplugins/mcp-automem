@@ -13,6 +13,9 @@ Use the typed AutoMem tools exposed through `mcporter`.
 
 ## Natural language mappings
 
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+
 - `remember ...` or `store this` -> `automem_store_memory`
 - `what do you know about ...` or `recall ...` -> `automem_recall_memory`
 - `update memory ...` -> `automem_update_memory`

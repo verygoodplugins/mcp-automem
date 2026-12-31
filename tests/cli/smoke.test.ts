@@ -851,7 +851,7 @@ describe('Template Generation', () => {
     expect(cursorTemplate).toContain("## Tool's real behavior");
     expect(cursorTemplate).toContain('Session start — two-phase recall');
     expect(cursorTemplate).toContain('Three mid-conversation triggers');
-    expect(cursorTemplate).toContain('The atomic ritual');
+    expect(cursorTemplate).toContain('### Store and associate');
     expect(cursorTemplate).toContain('Mandatory association pairings');
     expect(cursorTemplate).toContain('## Optional GPT-5.4 Overlay');
 
@@ -896,7 +896,7 @@ describe('Template Generation', () => {
     expect(userRulesTemplate).not.toContain('associate_memories');
     expect(userRulesTemplate).not.toContain('## Optional GPT-5.4 Overlay');
     expect(userRulesTemplate).not.toContain('Tagging Convention');
-    expect(userRulesTemplate).not.toContain('The atomic ritual');
+    expect(userRulesTemplate).not.toContain('### Store and associate');
   });
 
   it('installation guide should describe the layered Cursor rules strategy', () => {

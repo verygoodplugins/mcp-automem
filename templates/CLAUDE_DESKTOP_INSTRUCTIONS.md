@@ -20,7 +20,7 @@ Desktop conversations often are not project-scoped. Use semantic recall from the
 - **One good query beats `queries[]` + `auto_decompose`** for focused tasks. Use `queries[]` only for genuinely multi-topic questions.
 - **`limit` caps at 50.** Routine recall should use enough budget to be useful.
 - **Default `text` format shows content previews with created/updated timestamps and importance.** `detailed` adds type/confidence/metadata summary. Responses are budget-capped; fetch a full record with `recall_memory({ memory_id })`.
-- **`store_memory` can silently fail.** Verify important stores by recalling a distinctive phrase; retry once if missing.
+- **`store_memory` can silently fail.** Recall a distinctive phrase to verify. Check the returned ID before retrying.
 - **Bare tag convention** - Use bare tags only. No namespace prefixes (`project/*`, `lang/*`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid. Use `automem`, not `project/automem`. `entity:*:*` tags are server-injected.
 
 ### Slug-collision rule
@@ -100,39 +100,40 @@ Use content of 150-300 chars when possible; put file paths, metrics, exit codes,
 
 ### Three mid-conversation triggers (and only three)
 
-1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that's wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`, then associate `INVALIDATED_BY` the prior memory.
-2. **Decision stabilizes after at least one round of discussion.** Listen for: "let's go with X", "yeah that's the plan", "ship it", "do it that way", "final answer", "okay let's do that". Store as `Decision`, importance 0.85-0.9, then associate `PREFERS_OVER` alternatives if they came up.
-3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8, then associate concrete examples with `EXEMPLIFIES`.
+1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that's wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`. Replace only the specific memory corrected.
+2. **Decision stabilizes after at least one round of discussion.** Listen for: "let's go with X", "yeah that's the plan", "ship it", "do it that way", "final answer", "okay let's do that". Store as `Decision`, importance 0.85-0.9. Link rejected alternatives with `PREFERS_OVER`.
+3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8. Link concrete examples with `EXEMPLIFIES`.
 
-### The atomic ritual - every store runs all four steps
+### Store and associate
+
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 
 ```javascript
-const related = await recall_memory({ query: "<what is being corrected / decided / named>", limit: 5 })
-const stored = await store_memory({
-  content: "Brief title. Context + reasoning. Outcome.",
-  type: "Preference",
-  tags: ["correction", "<project-slug>"],
+recall_memory({ query: "renewal service and on-call team", limit: 5 })
+// Only include the link if recall confirmed the service contact and inline links are supported.
+store_memory({
+  content: "Use Haze for subscription renewals because it deduplicates retries.",
+  type: "Decision",
+  tags: ["decision", "<project-slug>"],
   importance: 0.9,
-  confidence: 0.95
+  confidence: 0.9,
+  associations: [{ target_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 }]
 })
-await recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
-if (related?.results?.length) {
-  await associate_memories({ memory1_id: related.results[0].id, memory2_id: stored.memory_id, type: "INVALIDATED_BY", strength: 0.9 })
-}
+recall_memory({ query: "Haze for subscription renewals", limit: 3 })
 ```
-
-Step 4 is where the graph gets built. Skipping it is the main reason AutoMem degrades into a flat bag of notes.
 
 ### Mandatory association pairings
 
-| Trigger | Store as | Then associate |
+| Trigger | Store as | Relationship |
 |---|---|---|
 | User correction | `Preference`, 0.9 / 0.95 | Old memory -> `INVALIDATED_BY` |
-| Architectural decision | `Decision`, 0.9 / 0.9 | Alternatives -> `PREFERS_OVER` |
-| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Bug report -> `LEADS_TO` |
+| Architectural decision | `Decision`, 0.9 / 0.9 | Decision → rejected option via `PREFERS_OVER` |
+| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Report → fix via `LEADS_TO` (direction `in` on the fix) |
 | Pattern discovered | `Pattern`, 0.8 | Concrete examples -> `EXEMPLIFIES` |
 | Knowledge evolved | `update_memory` old + store new | Old -> `EVOLVED_INTO` |
-| Deprecated info | `update_memory` old with deprecated metadata | Old <- `INVALIDATED_BY` |
+| Deprecated info | `update_memory` old with deprecated metadata | Old → new via `INVALIDATED_BY` |
 
 Prefer update_memory over a duplicate store when a fact changes in place.
 Valid relation types for associate_memories: RELATES_TO, LEADS_TO, OCCURRED_BEFORE, PREFERS_OVER, EXEMPLIFIES, CONTRADICTS, REINFORCES, INVALIDATED_BY, EVOLVED_INTO, DERIVED_FROM, PART_OF.
