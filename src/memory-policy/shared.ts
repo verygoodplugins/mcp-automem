@@ -12,8 +12,14 @@ export const AUTOMEM_TOOL_NAME_GUIDANCE =
 export const AUTOMEM_READ_ONLY_GUIDANCE =
   'If store_memory is not offered, this connection is read-only: recall as usual and skip every storage and association step.';
 
+export const ASSOCIATION_GUIDANCE =
+  'When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.';
+
+const STORE_AND_VERIFY =
+  'Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.';
+
 export const AUTOMEM_BRIDGE_COMPAT_GUIDANCE =
-  'Use only parameters the live tool schema lists. An older MCP bridge has no batch store, bulk delete by tag, relation-specific props, or `t_valid` / `t_invalid` on update, and it ignores `supersedes_memory_id`. To replace a memory on any connection, store the new one, then associate old -> new with `INVALIDATED_BY`.';
+  'Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.';
 
 export const AUTOMEM_IMPORTANCE_GUIDANCE =
   'Bug fixes: Insight, importance 0.75, confidence 0.85. Articulated patterns: Pattern, importance 0.8. User corrections: Preference, importance 0.9, confidence 0.95.';
@@ -237,8 +243,9 @@ export function renderClaudeCodeSessionStartPrompt(projectExpression: string): s
     '',
     'During work - store durable memories when triggers fire:',
     `- ${AUTOMEM_READ_ONLY_GUIDANCE}`,
-    '- Do not wait for a Stop hook or session end. When a durable correction, stabilized decision, articulated pattern, or root-cause insight appears, run recall -> store -> verify -> associate in that same turn.',
-    '- Use type, importance, confidence, and bare tags on every store; verify by recalling a distinctive phrase; associate when a plausible related memory exists.',
+    '- Recall related memories and store durable corrections, settled decisions, articulated patterns and root causes in the same turn. Include type, importance, confidence and bare tags.',
+    `- ${ASSOCIATION_GUIDANCE}`,
+    '- Check the live schema. Keep batches and replacements separate from inline links. Verify by recall and add only missing links separately.',
     `- ${AUTOMEM_IMPORTANCE_GUIDANCE}`,
     '- Skip storage for session summaries, progress notes, confirmations, temporary output, and speculative context.',
     '',
@@ -514,7 +521,7 @@ function toolCallBlock(style: ToolCallStyle, toolName: string, argLines: string[
   ];
 }
 
-/** Single-line call, for the compact steps of the atomic ritual. */
+/** Single-line call, for compact examples. */
 function toolCallInline(style: ToolCallStyle, toolName: string, args: string): string {
   const full = renderToolCallName(style.toolPrefix, toolName);
   if (style.kind === 'direct') {
@@ -540,7 +547,7 @@ function renderToolBehaviorSection(style: ToolCallStyle): string {
     '- **One good query beats `queries[]` + `auto_decompose`** for focused tasks. Use `queries[]` only for genuinely multi-topic questions.',
     '- **`limit` caps at 50.** Routine recall should use enough budget to be useful.',
     `- **Default \`text\` format shows content previews with created/updated timestamps and importance.** \`detailed\` adds type/confidence/metadata summary. Responses are budget-capped; fetch a full record with \`${idFetch}\`.`,
-    '- **`store_memory` can silently fail.** Verify important stores by recalling a distinctive phrase; retry once if missing.',
+    '- **`store_memory` can silently fail.** Recall a distinctive phrase to verify. Check the returned ID before retrying.',
     `- **Bare tag convention** - ${AUTOMEM_BARE_TAG_GUIDANCE} Use \`automem\`, not \`project/automem\`. \`entity:*:*\` tags are server-injected.`,
     '',
     '### Slug-collision rule',
@@ -632,55 +639,27 @@ function renderRecallRulesSection(params: {
   ].join('\n');
 }
 
-/**
- * The four-step ritual, told two ways. Direct hosts bind results to variables and
- * await them; wrapped hosts have no promise API to bind, so the steps are numbered
- * comments with placeholder ids. Forcing one template to serve both would produce
- * `const related = await use_tool(…)` — syntactically fine, semantically wrong.
- */
-function renderAtomicRitual(style: ToolCallStyle, projectName: string): string[] {
-  const storeArgs = [
-    '  content: "Brief title. Context + reasoning. Outcome.",',
-    '  type: "Preference",',
-    `  tags: ["correction", ${quote(projectName)}],`,
-    '  importance: 0.9,',
-    '  confidence: 0.95',
-  ];
-
-  if (style.kind === 'direct') {
-    const recall = renderToolCallName(style.toolPrefix, 'recall_memory');
-    const store = renderToolCallName(style.toolPrefix, 'store_memory');
-    const associate = renderToolCallName(style.toolPrefix, 'associate_memories');
-    return [
-      `const related = await ${recall}({ query: "<what is being corrected / decided / named>", limit: 5 })`,
-      `const stored = await ${store}({`,
-      ...storeArgs,
-      '})',
-      `await ${recall}({ query: "<distinctive phrase from content>", limit: 3 })`,
-      'if (related?.results?.length) {',
-      `  await ${associate}({ memory1_id: related.results[0].id, memory2_id: stored.memory_id, type: "INVALIDATED_BY", strength: 0.9 })`,
-      '}',
-    ];
-  }
-
+function renderLinkedStore(style: ToolCallStyle, projectName: string): string[] {
   return [
-    '// 1) recall related',
-    toolCallInline(
-      style,
-      'recall_memory',
-      'query: "<what is being corrected / decided / named>", limit: 5'
-    ),
-    '// 2) store',
-    ...toolCallBlock(style, 'store_memory', storeArgs),
-    '// 3) verify with a distinctive phrase',
-    toolCallInline(style, 'recall_memory', 'query: "<distinctive phrase from content>", limit: 3'),
-    '// 4) associate when a prior memory exists',
-    ...toolCallBlock(style, 'associate_memories', [
-      '  memory1_id: "<related-id>",',
-      '  memory2_id: "<stored-id>",',
-      '  type: "INVALIDATED_BY",',
-      '  strength: 0.9',
+    '### Store and associate',
+    '',
+    ASSOCIATION_GUIDANCE,
+    STORE_AND_VERIFY,
+    AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
+    '',
+    '```javascript',
+    toolCallInline(style, 'recall_memory', 'query: "renewal service and on-call team", limit: 5'),
+    '// Only include the link if recall confirmed the service contact and inline links are supported.',
+    ...toolCallBlock(style, 'store_memory', [
+      '  content: "Use Haze for subscription renewals because it deduplicates retries.",',
+      '  type: "Decision",',
+      `  tags: ["decision", ${quote(projectName)}],`,
+      '  importance: 0.9,',
+      '  confidence: 0.9,',
+      '  associations: [{ target_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 }]',
     ]),
+    toolCallInline(style, 'recall_memory', 'query: "Haze for subscription renewals", limit: 3'),
+    '```',
   ];
 }
 
@@ -711,28 +690,22 @@ function renderStorageRulesSection(style: ToolCallStyle, projectName: string): s
     '',
     '### Three mid-conversation triggers (and only three)',
     '',
-    '1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that\'s wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`, then associate `INVALIDATED_BY` the prior memory.',
-    '2. **Decision stabilizes after at least one round of discussion.** Listen for: "let\'s go with X", "yeah that\'s the plan", "ship it", "do it that way", "final answer", "okay let\'s do that". Store as `Decision`, importance 0.85-0.9, then associate `PREFERS_OVER` alternatives if they came up.',
-    '3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8, then associate concrete examples with `EXEMPLIFIES`.',
+    '1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that\'s wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`. Replace only the specific memory corrected.',
+    '2. **Decision stabilizes after at least one round of discussion.** Listen for: "let\'s go with X", "yeah that\'s the plan", "ship it", "do it that way", "final answer", "okay let\'s do that". Store as `Decision`, importance 0.85-0.9. Link rejected alternatives with `PREFERS_OVER`.',
+    '3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8. Link concrete examples with `EXEMPLIFIES`.',
     '',
-    '### The atomic ritual - every store runs all four steps',
-    '',
-    '```javascript',
-    ...renderAtomicRitual(style, projectName),
-    '```',
-    '',
-    'Step 4 is where the graph gets built. Skipping it is the main reason AutoMem degrades into a flat bag of notes.',
+    ...renderLinkedStore(style, projectName),
     '',
     '### Mandatory association pairings',
     '',
-    '| Trigger | Store as | Then associate |',
+    '| Trigger | Store as | Relationship |',
     '|---|---|---|',
     '| User correction | `Preference`, 0.9 / 0.95 | Old memory -> `INVALIDATED_BY` |',
-    '| Architectural decision | `Decision`, 0.9 / 0.9 | Alternatives -> `PREFERS_OVER` |',
-    '| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Bug report -> `LEADS_TO` |',
+    '| Architectural decision | `Decision`, 0.9 / 0.9 | Decision → rejected option via `PREFERS_OVER` |',
+    '| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Report → fix via `LEADS_TO` (direction `in` on the fix) |',
     '| Pattern discovered | `Pattern`, 0.8 | Concrete examples -> `EXEMPLIFIES` |',
     '| Knowledge evolved | `update_memory` old + store new | Old -> `EVOLVED_INTO` |',
-    '| Deprecated info | `update_memory` old with deprecated metadata | Old <- `INVALIDATED_BY` |',
+    '| Deprecated info | `update_memory` old with deprecated metadata | Old → new via `INVALIDATED_BY` |',
     '',
     `Prefer ${update} over a duplicate store when a fact changes in place.`,
     `Valid relation types for ${associate}: ${renderRelationTypesInline()}.`,
@@ -1051,7 +1024,7 @@ export function renderHermesModeRules(mode: HermesInstallMode): string {
       '',
       renderMarkdownToolList(HERMES_PROVIDER_TOOL_NAMES),
       '',
-      'Recall once early in substantive work, store only high-signal corrections/decisions/patterns, verify the stored memory can be recalled, and associate it with related memories when there is a meaningful relationship.',
+      'Recall once early in substantive work. The native provider uses separate calls for links. Verify the store, then link relevant IDs with `automem_associate_memories`.',
     ].join('\n');
   }
 
@@ -1063,7 +1036,7 @@ export function renderHermesModeRules(mode: HermesInstallMode): string {
       '',
       renderMarkdownToolList(HERMES_MCP_TOOL_NAMES),
       '',
-      'Recall once early in substantive work, store only high-signal corrections/decisions/patterns, verify the stored memory can be recalled, and associate it with related memories when there is a meaningful relationship.',
+      'Recall once early in substantive work. Store only high-signal corrections, decisions and patterns.',
     ].join('\n');
   }
 
@@ -1074,7 +1047,7 @@ export function renderHermesModeRules(mode: HermesInstallMode): string {
     '',
     renderMarkdownToolList(HERMES_MCP_TOOL_NAMES),
     '',
-    'Recall once early in substantive work, store only high-signal corrections/decisions/patterns, verify the stored memory can be recalled, and associate it with related memories when there is a meaningful relationship.',
+    'Recall once early in substantive work. Store only high-signal corrections, decisions and patterns.',
   ].join('\n');
 }
 
@@ -1096,6 +1069,9 @@ export function renderHermesMemoryRules(
     '## Storage Discipline',
     '',
     `- ${AUTOMEM_READ_ONLY_GUIDANCE}`,
+    `- ${ASSOCIATION_GUIDANCE}`,
+    `- ${STORE_AND_VERIFY}`,
+    `- ${AUTOMEM_BRIDGE_COMPAT_GUIDANCE}`,
     '- Store corrections immediately when the user corrects a durable preference, naming, approach, or factual claim.',
     '- Store decisions when the user settles a direction that affects future work.',
     '- Store articulated patterns when the user says they always do something or wants a recurring behavior preserved.',
@@ -1195,25 +1171,24 @@ export function renderOpenClawPolicyContext(params: {
     '- Never invent topic-word tags from the prompt (e.g. ["voiceink", "autohub"]). Put those nouns in query, not tags.',
     `- ${AUTOMEM_BARE_TAG_GUIDANCE}`,
     '',
-    'Mid-conversation stores fire the atomic ritual on exactly these three triggers. Listen for the trigger phrases; do not queue stores for session-end.',
+    'Store during the conversation on these three triggers. Listen for the trigger phrases; do not queue stores for session-end.',
     '',
     '1. User correction or override.',
     '   Listen for: "actually", "no, I prefer", "not X, Y", "that\'s wrong", "stop doing X", "never do X", "I told you before", "we decided X already".',
-    `   -> ${tools.store} as Preference, importance 0.9, confidence 0.95, include "correction" in tags. Then ${tools.associate} INVALIDATED_BY the old memory (strength 0.9). Fire this turn, not later.`,
+    `   -> ${tools.store} as Preference, importance 0.9, confidence 0.95, include "correction" in tags. Replace only the corrected memory. Fire this turn, not later.`,
     '',
     '2. Stabilized decision (survived at least one round of discussion).',
     '   Listen for: "let\'s go with X", "yeah that\'s the plan", "ship it", "do it that way", "final answer", "okay let\'s do that".',
-    `   -> ${tools.store} as Decision, importance 0.85-0.9. Then ${tools.associate} PREFERS_OVER any alternatives that came up.`,
+    `   -> ${tools.store} as Decision, importance 0.85-0.9. Link rejected alternatives with PREFERS_OVER.`,
     '',
     '3. Articulated pattern (user names it, you do not infer it).',
     '   Listen for: "I always do X", "every time", "this is how I usually", "my thing is".',
-    `   -> ${tools.store} as Pattern, importance 0.8. Then ${tools.associate} EXEMPLIFIES concrete examples.`,
+    `   -> ${tools.store} as Pattern, importance 0.8. Link concrete examples with EXEMPLIFIES.`,
     '',
-    'Storage ritual (every store runs all four steps):',
-    `  (1) Pre-recall ${tools.recall} with a tight query, limit 5, to find the related memory.`,
-    `  (2) ${tools.store} with type, importance, confidence, bare tags.`,
-    `  (3) Verify with ${tools.recall} on a distinctive phrase from the content. Retry the store once if verify misses (known server quirk).`,
-    `  (4) ${tools.associate} to the step-1 hit. Skip only if nothing plausible came back.`,
+    ASSOCIATION_GUIDANCE,
+    STORE_AND_VERIFY,
+    AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
+    `Use ${tools.recall} for verification and ${tools.associate} for any missing links.`,
     '',
     `Prefer ${tools.update} over a duplicate store when a fact changes in place.`,
     `Valid relation types for ${tools.associate}: ${AUTHORABLE_RELATION_TYPES.join(', ')}.`,
@@ -1267,7 +1242,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '- **`limit` caps at 50.** Anything under 15 is throwing away context budget you have.',
     '- **Default `text` format shows content previews with created/updated timestamps and importance.** `detailed` adds type/confidence/metadata summary. Responses are budget-capped; fetch a full record with `recall_memory({ memory_id: "<id>" })`.',
     '- **Graph expansion can respect tag scope.** Use `expand_respect_tags: true` when `expand_relations: true` should stay inside the tag gate; leave it false or drop tags when you intentionally want broader graph context.',
-    "- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Retry if gone.",
+    "- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Check the returned ID before retrying.",
     `- **Bare tag convention** — ${AUTOMEM_BARE_TAG_GUIDANCE} Use \`automem\`, not \`project/automem\`. Older memories use \`project/<slug>\` prefixes, so tag-gated queries on slugs can miss historical content. When a gate returns sparse, retry without it. \`entity:people:*\`-style tags are server-injected — don't author them.`,
     '',
     '### Slug-collision rule',
@@ -1356,8 +1331,6 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '- `delete_memory` — remove by ID, or **bulk-by-tag** with `tags: [...]` (exact, case-insensitive, no dry-run)',
     '- `check_database_health` — FalkorDB + Qdrant status, including degraded state, sync counts, vector dimensions, and enrichment diagnostics when provided',
     '',
-    AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
-    '',
     '### Memory schema',
     '',
     '- `importance`: 0.9–1.0 (critical), 0.7–0.8 (important), 0.5–0.6 (standard), <0.5 (minor)',
@@ -1435,7 +1408,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '## Mid-conversation memory ops — the three triggers, and only three',
     '',
-    'Most memory systems fail here. Guidance that only lists what _counts_ as a correction or a decision, without telling you how to notice one fired mid-turn, results in stores piling up at session end (the session-summary dump pattern) or not happening at all. The fix is to listen for specific trigger phrases and treat store-and-associate as a single atomic ritual, not two separate thoughts.',
+    'Act on the triggers below in the same turn.',
     '',
     '**1. User correction or override.**',
     'Listen for: "actually," "no, I prefer," "not X, Y," "that\'s wrong," "stop doing X," "never do X," "I told you before," "we decided X already," "you keep doing Y."',
@@ -1449,42 +1422,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     'Listen for: "I always do X," "every time," "this is how I usually," "my thing is," or you observing "you tend to do X" and the user confirming. Patterns get stored when they\'re _articulated_, not when you pattern-match silently.',
     'Store as `Pattern`, importance 0.8. Link to concrete examples with `EXEMPLIFIES`.',
     '',
-    '### The atomic ritual — every store runs all four steps',
-    '',
-    'When a trigger fires, run this sequence inline in the same turn:',
-    '',
-    '```',
-    '// Step 1: Recall to find what this relates to',
-    'const related = recall_memory({',
-    '  query: "<what\'s being corrected / decided / named>",',
-    '  limit: 5',
-    '})',
-    '',
-    '// Step 2: Store with type, importance, tags, non-default confidence',
-    'const newId = store_memory({',
-    '  content: "Brief title. Context + reasoning. Outcome.",',
-    '  type: "Preference",  // or Decision / Pattern',
-    '  tags: ["correction", <scope if any>],',
-    '  importance: 0.9,',
-    '  confidence: 0.95',
-    '})',
-    '',
-    '// Step 3: Verify the store landed (silent-fail insurance)',
-    'recall_memory({ query: "<distinctive phrase from content>", limit: 3 })',
-    '// If not in results, retry the store once.',
-    '',
-    "// Step 4: Link to step 1's result if plausible",
-    'if (related?.results?.length) {',
-    '  associate_memories({',
-    '    memory1_id: related.results[0].id,',
-    '    memory2_id: newId,',
-    '    type: "INVALIDATED_BY",  // or PREFERS_OVER / EXEMPLIFIES',
-    '    strength: 0.9',
-    '  })',
-    '}',
-    '```',
-    '',
-    'Step 4 is where the graph actually gets built. Skipping it is the #1 reason AutoMem degrades into a flat bag of notes.',
+    ...renderLinkedStore(directStyle(''), '<project-slug>'),
     '',
     '### Prefer `update_memory` over new-store-plus-invalidate',
     '',
@@ -1500,14 +1438,14 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '### Mandatory association pairings',
     '',
-    '| Trigger | Store | Then associate |',
+    '| Trigger | Store | Relationship |',
     '|---|---|---|',
     '| User correction | `type: Preference`, importance 0.9 | Search old memory → `INVALIDATED_BY` (strength 0.9) |',
     '| Architectural decision | `type: Decision`, importance 0.9 | Find alternatives → `PREFERS_OVER` |',
-    '| Bug fix | `type: Insight`, importance 0.75 | Link to bug report → `LEADS_TO` |',
+    '| Bug fix | `type: Insight`, importance 0.75 | Report → fix via `LEADS_TO` (direction `in` on the fix) |',
     '| Pattern discovered | `type: Pattern`, importance 0.8 | Link to abstract concept → `EXEMPLIFIES` |',
     '| Knowledge evolved | `update_memory` old + store new | `EVOLVED_INTO` (old → new) |',
-    '| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old ← new) |',
+    '| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old → new) |',
     '',
     'Skip the association only if the related-memory search returns nothing plausible.',
     '',
@@ -1575,7 +1513,7 @@ export function renderClaudeMdMemoryRules(params: PolicyTemplateOptions): string
     '',
     '### Known server quirk (workaround)',
     '',
-    'A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. If not found, retry.',
+    'A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. Check the returned ID before retrying.',
     '',
     '---',
     '',

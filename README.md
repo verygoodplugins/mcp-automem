@@ -292,7 +292,7 @@ mcp__memory__recall_memory({
 #### Claude Code
 
 - ✅ **Native plugin** - MCP server, silent hooks, and skill in one `/plugin install`, with enable-time config prompts
-- ✅ **LLM-judged storage** - session-start guidance nudges Claude to store, verify, and associate durable memories during normal work
+- ✅ **LLM-judged storage** - session-start guidance nudges Claude to store durable memories with relevant links and verify them during normal work
 - ✅ **Memory rules** in CLAUDE.md guide Claude's memory usage
 
 #### GitHub Copilot

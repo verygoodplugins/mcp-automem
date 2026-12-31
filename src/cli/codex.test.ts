@@ -251,6 +251,18 @@ describe('codex setup', () => {
     expect(second.endsWith(`${CODEX_RULES_END}\n`)).toBe(true);
   });
 
+  it('refreshes old storage guidance without removing surrounding instructions', async () => {
+    fs.writeFileSync(
+      rulesPath,
+      `Before\n${CODEX_RULES_START}\nstore -> verify -> associate\n${CODEX_RULES_END}\nAfter\n`
+    );
+    await applyCodexSetup({ rulesPath, projectName: 'demo', quiet: true });
+    const updated = fs.readFileSync(rulesPath, 'utf8');
+    expect(updated).toContain('Link decisions to the services, owners and dependencies');
+    expect(updated).not.toContain('store -> verify -> associate');
+    expect(updated).toMatch(/^Before\n[\s\S]*\nAfter\n$/);
+  });
+
   it('re-running keeps content below the block in place, byte for byte', async () => {
     await applyCodexSetup({ rulesPath, projectName: 'demo', quiet: true });
     fs.writeFileSync(rulesPath, `${fs.readFileSync(rulesPath, 'utf8')}\n# Trailing notes\n`);

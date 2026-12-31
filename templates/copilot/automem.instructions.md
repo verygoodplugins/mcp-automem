@@ -20,7 +20,7 @@ TOOL NAMING:
 - **`limit` caps at 50.** Anything under 15 is throwing away context budget you have.
 - **`format: "detailed"`** gives timestamps, confidence, importance, and relations inline. Default `text` hides all of it. Use detailed when you need to judge staleness.
 - **`expand_relations: true` breaks under tag gates** - server re-applies the filter to expansion targets. If you want graph traversal, drop the tag.
-- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Retry if gone.
+- **`store_memory` can silently fail** (returns success, doesn't persist). After storing anything you care about, recall it back with a distinctive phrase to verify. Check the returned ID before retrying.
 - **Bare tag convention** - Use bare tags only. No namespace prefixes (`project/*`, `lang/*`), no platform tags, and no date-stamped tags. Keep source attribution in metadata and dates in timestamp / t_valid / t_invalid. `automem`, not `project/automem`. Older memories use `project/<slug>` prefixes, so tag-gated queries on slugs can miss historical content. When a gate returns sparse, retry without it. `entity:people:*`-style tags are server-injected - don't author them.
 
 ### Slug-collision rule
@@ -184,7 +184,7 @@ mcp_automem_store_memory({
 
 ## Mid-conversation memory ops - the three triggers, and only three
 
-Most memory systems fail here. Guidance that only lists what _counts_ as a correction or a decision, without telling you how to notice one fired mid-turn, results in stores piling up at session end (the session-summary dump pattern) or not happening at all. The fix is to listen for specific trigger phrases and treat store-and-associate as a single atomic ritual, not two separate thoughts.
+Act on the triggers below in the same turn.
 
 **1. User correction or override.**
 Listen for: "actually," "no, I prefer," "not X, Y," "that's wrong," "stop doing X," "never do X," "I told you before," "we decided X already," "you keep doing Y."
@@ -198,46 +198,32 @@ Store as `Decision`, importance 0.85-0.9. If alternatives came up, link with `PR
 Listen for: "I always do X," "every time," "this is how I usually," "my thing is," or you observing "you tend to do X" and the user confirming. Patterns get stored when they're _articulated_, not when you pattern-match silently.
 Store as `Pattern`, importance 0.8. Link to concrete examples with `EXEMPLIFIES`.
 
-### The atomic ritual - every store runs all four steps
+### Store and associate
 
-When a trigger fires, run this sequence inline in the same turn:
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 
 ```
-// Step 1: Recall to find what this relates to
-const related = mcp_automem_recall_memory({
-  query: "<what's being corrected / decided / named>",
-  limit: 5
-})
-
-// Step 2: Store with type, importance, tags, non-default confidence
-const stored = mcp_automem_store_memory({
-  content: "Brief title. Context + reasoning. Outcome.",
-  type: "Preference",  // or Decision / Pattern
-  tags: ["correction", <scope if any>],
+// Use only the ID of the confirmed contact for this decision.
+mcp_automem_recall_memory({ query: "renewal service and on-call team", limit: 5 })
+mcp_automem_store_memory({
+  content: "Use Haze for subscription renewals because it deduplicates retries.",
+  type: "Decision",
+  tags: ["decision"],
   importance: 0.9,
-  confidence: 0.95
+  confidence: 0.9,
+  // Omit this field if unsupported or no relevant contact was found.
+  associations: [{ target_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 }]
 })
-
-// Step 3: Verify the store landed (silent-fail insurance)
-mcp_automem_recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
-// If not in results, retry the store once.
-
-// Step 4: Link to step 1's result if plausible
-if (related?.results?.length) {
-  mcp_automem_associate_memories({
-    memory1_id: related.results[0].id,
-    memory2_id: stored.memory_id,
-    type: "INVALIDATED_BY",  // or PREFERS_OVER / EXEMPLIFIES
-    strength: 0.9
-  })
-}
+mcp_automem_recall_memory({ query: "Haze for subscription renewals", limit: 3 })
 ```
 
-Step 4 is where the graph actually gets built. Skipping it is the #1 reason AutoMem degrades into a flat bag of notes.
+If the server saved the decision without confirming its links, recover the decision ID from the error or recall. Verify the ID and content by recall. Only if the contact link is missing, use `mcp_automem_associate_memories({ memory1_id: "<verified decision UUID>", memory2_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 })`.
 
 ### Pre-commit checkpoint (NON-NEGOTIABLE)
 
-Before every `git commit`, scan the staged changes and ask: does this commit contain a bug fix, workaround, decision, or pattern discovery? If yes, run the atomic ritual BEFORE committing. The commit is the deadline -- do not defer to "after the push" or "when I have a moment." Rapid fix-commit-push cycles are where stores get skipped most often; the commit is the last natural pause point.
+Before every `git commit`, scan the staged changes and ask: does this commit contain a bug fix, workaround, decision, or pattern discovery? If yes, store and verify BEFORE committing. The commit is the deadline -- do not defer to "after the push" or "when I have a moment." Rapid fix-commit-push cycles are where stores get skipped most often; the commit is the last natural pause point.
 
 ### Prefer `update_memory` over new-store-plus-invalidate
 
@@ -253,14 +239,14 @@ mcp_automem_update_memory({
 
 ### Mandatory association pairings
 
-| Trigger | Store | Then associate |
+| Trigger | Store | Relationship |
 |---|---|---|
 | User correction | `type: Preference`, importance 0.9 | Search old memory -> `INVALIDATED_BY` (strength 0.9) |
 | Architectural decision | `type: Decision`, importance 0.9 | Find alternatives -> `PREFERS_OVER` |
-| Bug fix | `type: Insight`, importance 0.75 | Link to bug report -> `LEADS_TO` |
+| Bug fix | `type: Insight`, importance 0.75 | Report -> fix via `LEADS_TO` (direction `in` on the fix) |
 | Pattern discovered | `type: Pattern`, importance 0.8 | Link to abstract concept -> `EXEMPLIFIES` |
 | Knowledge evolved | `update_memory` old + store new | `EVOLVED_INTO` (old -> new) |
-| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old <- new) |
+| Deprecated info | `update_memory` (importance 0.1; fetch the full metadata object before adding `deprecated: true`) | `INVALIDATED_BY` (old -> new) |
 
 Skip the association only if the related-memory search returns nothing plausible.
 
@@ -328,7 +314,7 @@ mcp_automem_store_memory({
 
 ### Known server quirk (workaround)
 
-A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. If not found, retry.
+A `store_memory` call can return success while failing to persist in rare cases. After storing anything you care about, do a quick recall with a content-specific query and verify. Check the returned ID before retrying.
 
 ---
 

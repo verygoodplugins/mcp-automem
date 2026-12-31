@@ -48,7 +48,8 @@ Once AutoMem is installed, OpenClaw prepends a short memory-policy block to ever
 3. **You articulate a pattern.** Phrases: *"I always do X"*, *"every time"*, *"this is how I usually"*, *"my thing is"*.
    → Stores a `Pattern` (importance 0.8) and links concrete examples with `EXEMPLIFIES`.
 
-Every store runs a four-step atomic ritual: recall related → store → re-recall to verify → associate. If you see the AI do "four tool calls to save one thing", that's why.
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
 
 **Never stored** (keeps the memory graph clean): session summaries, attentiveness notes ("I'm listening"), speculative context, confirmations like *"great, that worked"*. Memory is for future-you, not performance.
 

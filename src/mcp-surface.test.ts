@@ -55,7 +55,10 @@ describe('mcp-surface', () => {
     const client = new AutoMemClient({ endpoint: 'http://127.0.0.1:8001' });
     const server = createAutoMemMcpServer({ client, name: 'test-transport', version: '9.9.9' });
     expect(server).toBeTruthy();
-    expect(AUTOMEM_INSTRUCTIONS.length).toBeGreaterThan(0);
+    expect(AUTOMEM_INSTRUCTIONS).toContain(
+      'Link decisions to the services, owners and dependencies'
+    );
+    expect(AUTOMEM_INSTRUCTIONS).toContain('Use separate association calls when needed');
   });
 
   it('reports the serverInfo it was given, so each transport can differ', () => {

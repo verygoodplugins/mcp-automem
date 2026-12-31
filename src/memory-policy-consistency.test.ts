@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  ASSOCIATION_GUIDANCE,
   AUTOMEM_BARE_TAG_GUIDANCE,
   AUTOMEM_BRIDGE_COMPAT_GUIDANCE,
   AUTOMEM_IMPORTANCE_GUIDANCE,
@@ -33,6 +34,23 @@ describe('shipped memory policy consistency', () => {
     'plugins/automem/commands/memory-store.md',
     'plugins/automem/README.md',
   ];
+
+  it.each([
+    ...rules.filter((file) => !/user-rules|patterns.md|README/.test(file)),
+    'skills/automem/SKILL.md',
+    ...['automem', 'automem-remote'].flatMap((name) =>
+      [
+        'scripts/session-start.sh',
+        'rules/automem.mdc',
+        'skills/memory-management/SKILL.md',
+        'commands/memory-store.md',
+      ].map((path) => `plugins/${name}/${path}`)
+    ),
+  ])('%s prefers inline links and retains a fallback', (file) => {
+    const text = read(file);
+    expect(text).toContain(ASSOCIATION_GUIDANCE);
+    expect(text).not.toMatch(/every store runs all four steps|store -> verify -> associate/i);
+  });
 
   it.each(rules)('%s forbids namespace prefixes, platform and date tags', (file) => {
     const text = read(file);

@@ -367,7 +367,7 @@ These install modes ship the same policy-generated behavior:
 - **CLI installer (settings-level alternative + migration path):** the `claude-code` command writes hook scripts into `~/.claude/hooks/` and merges hook registrations plus exactly the six `mcp__memory__*` permissions into `~/.claude/settings.json` — nothing else (no `Bash(*)` grants, env, or deny/ask blocks; re-runs strip the retired hook-era grants via `RETIRED_PERMISSIONS`). For a server entry on the MCP bridge it leaves `mcp__memory__delete_memory` out and removes that rule from an earlier run. By default (`--profile silent`) it registers only SessionStart + PostToolUse; pass `--profile nudged` to also merge `settings.stop-nudge.json` and register the Stop storage-nudge hook.
 
 The hooks are built around LLM-judged storage — the model decides what is durable; hooks only prompt and observe, never write memories themselves. The default install registers two hooks; the Stop nudge is opt-in (see below):
-- **SessionStart** (`automem-session-start.sh`): injects the two-phase recall prompt plus in-turn recall→store→verify→associate guidance for normal work
+- **SessionStart** (`automem-session-start.sh`): injects the two-phase recall prompt plus in-turn store-and-link guidance with verification for normal work
 - **PostToolUse** on `mcp__.*__store_memory` (`automem-track-store.sh`): writes a per-session sentinel recording that a store happened
 - **Stop** (`automem-stop-nudge.sh`) — **opt-in, not registered by default**: added only by the CLI installer's `--profile nudged` (the plugin never registers it; the script is still bundled but inert). When registered, it fires at most once per session, and only if no store happened AND the transcript shows a substantive session (≥5 human prompts, counted from `transcript_path` excluding tool-result and meta entries); it then emits a one-line, neutral-factual `hookSpecificOutput.additionalContext` (with the required `hookEventName`) noting nothing has been stored and listing durable vs non-durable candidates. Below the threshold it exits without burning its once-per-session sentinel, so it can still fire later in the same session. It is opt-in because Claude Code renders Stop-hook `additionalContext` as a visible "Stop hook feedback" block and rewakes Claude for one closing turn — a firing Stop hook cannot be made silent (`suppressOutput: true` only hides the hook's raw stdout, verified empirically on 2.1.175); the default install keeps session end quiet by not registering it at all.
 
@@ -696,39 +696,26 @@ Use content of 150-300 chars when possible; put file paths, metrics, exit codes,
 
 ### Three mid-conversation triggers (and only three)
 
-1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that's wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`, then associate `INVALIDATED_BY` the prior memory.
-2. **Decision stabilizes after at least one round of discussion.** Listen for: "let's go with X", "yeah that's the plan", "ship it", "do it that way", "final answer", "okay let's do that". Store as `Decision`, importance 0.85-0.9, then associate `PREFERS_OVER` alternatives if they came up.
-3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8, then associate concrete examples with `EXEMPLIFIES`.
+1. **User correction or override.** Listen for: "actually", "no, I prefer", "not X, Y", "that's wrong", "stop doing X", "never do X", "I told you before", "we decided X already". Store as `Preference`, importance 0.9, confidence 0.95, tag `correction`. Replace only the specific memory corrected.
+2. **Decision stabilizes after at least one round of discussion.** Listen for: "let's go with X", "yeah that's the plan", "ship it", "do it that way", "final answer", "okay let's do that". Store as `Decision`, importance 0.85-0.9. Link rejected alternatives with `PREFERS_OVER`.
+3. **Pattern articulated - not inferred.** Listen for: "I always do X", "every time", "this is how I usually", "my thing is". Store as `Pattern`, importance 0.8. Link concrete examples with `EXEMPLIFIES`.
 
-### The atomic ritual - every store runs all four steps
+### Store and associate
 
-```javascript
-const related = await mcp__memory__recall_memory({ query: "<what is being corrected / decided / named>", limit: 5 })
-const stored = await mcp__memory__store_memory({
-  content: "Brief title. Context + reasoning. Outcome.",
-  type: "Preference",
-  tags: ["correction", "mcp-automem"],
-  importance: 0.9,
-  confidence: 0.95
-})
-await mcp__memory__recall_memory({ query: "<distinctive phrase from content>", limit: 3 })
-if (related?.results?.length) {
-  await mcp__memory__associate_memories({ memory1_id: related.results[0].id, memory2_id: stored.memory_id, type: "INVALIDATED_BY", strength: 0.9 })
-}
-```
-
-Step 4 is where the graph gets built. Skipping it is the main reason AutoMem degrades into a flat bag of notes.
+When storing a memory, include associations to relevant existing memories in the same call whenever possible. Link decisions to the services, owners and dependencies they explicitly concern. Verify the stored memory afterward. Use separate association calls when needed.
+Recall first for relevant IDs. Use `associations` only for a single new memory when both tool and server support it. Omit it for batches and replacements. Verify by recalling a distinctive phrase. If links are unconfirmed, check what persisted and add only missing links. Never repeat a store just to add links.
+Use only parameters the live tool schema lists. Older bridges may ignore unsupported fields. For corrections use `supersedes_memory_id` when supported. Otherwise verify the replacement and link old → new with `INVALIDATED_BY`.
 
 ### Mandatory association pairings
 
-| Trigger | Store as | Then associate |
+| Trigger | Store as | Relationship |
 |---|---|---|
 | User correction | `Preference`, 0.9 / 0.95 | Old memory -> `INVALIDATED_BY` |
-| Architectural decision | `Decision`, 0.9 / 0.9 | Alternatives -> `PREFERS_OVER` |
-| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Bug report -> `LEADS_TO` |
+| Architectural decision | `Decision`, 0.9 / 0.9 | Decision → rejected option via `PREFERS_OVER` |
+| Bug fix | `Insight`, 0.75 / 0.85, tags `bugfix` + `solution` | Report → fix via `LEADS_TO` (direction `in` on the fix) |
 | Pattern discovered | `Pattern`, 0.8 | Concrete examples -> `EXEMPLIFIES` |
 | Knowledge evolved | `update_memory` old + store new | Old -> `EVOLVED_INTO` |
-| Deprecated info | `update_memory` old with deprecated metadata | Old <- `INVALIDATED_BY` |
+| Deprecated info | `update_memory` old with deprecated metadata | Old → new via `INVALIDATED_BY` |
 
 Prefer mcp__memory__update_memory over a duplicate store when a fact changes in place.
 Valid relation types for mcp__memory__associate_memories: RELATES_TO, LEADS_TO, OCCURRED_BEFORE, PREFERS_OVER, EXEMPLIFIES, CONTRADICTS, REINFORCES, INVALIDATED_BY, EVOLVED_INTO, DERIVED_FROM, PART_OF.

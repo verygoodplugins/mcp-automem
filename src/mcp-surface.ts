@@ -17,6 +17,7 @@ import {
   ListToolsRequestSchema,
   Tool,
 } from '@modelcontextprotocol/sdk/types.js';
+import { ASSOCIATION_GUIDANCE } from './memory-policy/shared.js';
 import { AutoMemClient } from './automem-client.js';
 import { buildRecallMemoryResponse } from './recall-memory.js';
 import {
@@ -84,15 +85,16 @@ function formatHealthComponent(value: unknown): string {
 }
 
 export const AUTOMEM_INSTRUCTIONS =
-  "AutoMem is the agent's persistent long-term memory (graph + vector). Use recall_memory to retrieve context (session start, before decisions, when debugging), store_memory to persist decisions, patterns, preferences, and fixes, and associate_memories to link related memories into the knowledge graph. Search for the remaining tools when needed: update_memory edits an existing memory's fields in place, delete_memory removes one memory by ID or bulk-deletes by tag, and check_database_health verifies FalkorDB/Qdrant connectivity.";
+  "AutoMem is the agent's persistent long-term memory (graph + vector). Use recall_memory to retrieve context (session start, before decisions, when debugging), store_memory to persist decisions, patterns, preferences, and fixes, and associate_memories to link related memories into the knowledge graph. Search for the remaining tools when needed: update_memory edits an existing memory's fields in place, delete_memory removes one memory by ID or bulk-deletes by tag, and check_database_health verifies FalkorDB/Qdrant connectivity. " +
+  ASSOCIATION_GUIDANCE;
 
 export const tools: Tool[] = [
   {
     name: 'store_memory',
     title: 'Store Memory',
-    description: `Store a decision, preference, pattern or fix with its context and outcome. Aim for 150–300 characters. Over 500 may be summarized, over 2000 rejected. Verify important stores by recall.
+    description: `Store a decision, preference, pattern or fix with its context and outcome. Aim for 150–300 characters. Over 500 may be summarized, over 2000 rejected. Verify by recall.
 Use content for one memory or memories for bulk imports.
-For explicit relationships to known IDs, include associations. If an earlier bug led to this fix, use type LEADS_TO and direction in with the bug's ID.
+For a single store, link services, owners and dependencies via associations: [{target_id: "<existing UUID>", type: "RELATES_TO"}]. For report → fix use LEADS_TO and direction in with the report ID.
 For corrections, use supersedes_memory_id instead. This expires the old memory, adds replacement metadata and links old → new.`,
     annotations: {
       title: 'Store Memory',
@@ -594,7 +596,7 @@ For corrections, use supersedes_memory_id instead. This expires the old memory, 
     description: `Create typed relationships between memories. This builds a knowledge graph that improves recall by surfacing related context. Supports single-pair mode or batch mode with associations[] (max 500).
 
 **When to use:**
-- After storing a new memory: link it to related existing memories
+- For existing memories or missing links after verification. Skip links confirmed by store_memory
 - When a bug fix relates to an original feature implementation
 - When a new decision updates or invalidates a previous one
 - To connect patterns with their concrete examples

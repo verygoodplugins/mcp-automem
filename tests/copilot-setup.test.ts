@@ -130,8 +130,9 @@ describe('installMemoryRules (format gating)', () => {
       'utf8'
     );
     expect(content).not.toContain('tags: ["bugfix", "solution"]');
-    expect(content).toContain('const stored = mcp_automem_store_memory({');
-    expect(content).toContain('memory2_id: stored.memory_id');
+    expect(content).toContain('mcp_automem_store_memory({');
+    expect(content).toContain('recover the decision ID from the error or recall');
+    expect(content).toContain('memory1_id: "<verified decision UUID>"');
     expect(content).toContain('mcp_automem_recall_memory({');
     expect(content).not.toContain('\nautomem-recall_memory({');
   });

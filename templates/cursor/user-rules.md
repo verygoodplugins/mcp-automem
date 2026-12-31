@@ -2,7 +2,7 @@
 
 # Cursor Global User Rules (AutoMem)
 
-Thin layer for cross-project defaults. Project rules in `.cursor/rules/automem.mdc` own the operational memory workflow (two-phase recall, three triggers, atomic ritual).
+Thin layer for cross-project defaults. Project rules in `.cursor/rules/automem.mdc` own the operational memory workflow (two-phase recall, three triggers, storage and verification).
 
 - Keep responses direct, concise, and high-signal.
 - If the next step is clear, reversible, and low-risk, proceed without asking.
