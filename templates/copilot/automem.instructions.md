@@ -207,7 +207,7 @@ Use only parameters the live tool schema lists. Older bridges may ignore unsuppo
 ```
 // Use only the ID of the confirmed contact for this decision.
 mcp_automem_recall_memory({ query: "renewal service and on-call team", limit: 5 })
-const stored = mcp_automem_store_memory({
+mcp_automem_store_memory({
   content: "Use Haze for subscription renewals because it deduplicates retries.",
   type: "Decision",
   tags: ["decision"],
@@ -219,7 +219,7 @@ const stored = mcp_automem_store_memory({
 mcp_automem_recall_memory({ query: "Haze for subscription renewals", limit: 3 })
 ```
 
-Only if that contact link is missing after verification, use `mcp_automem_associate_memories({ memory1_id: stored.memory_id, memory2_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 })`.
+If the server saved the decision without confirming its links, recover the decision ID from the error or recall. Verify the ID and content by recall. Only if the contact link is missing, use `mcp_automem_associate_memories({ memory1_id: "<verified decision UUID>", memory2_id: "<confirmed contact UUID>", type: "RELATES_TO", strength: 0.9 })`.
 
 ### Pre-commit checkpoint (NON-NEGOTIABLE)
 
