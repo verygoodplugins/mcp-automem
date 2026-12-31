@@ -52,6 +52,11 @@ describe('generated plugin packages', () => {
 
   it('wires every version field and generated JSON file into the release tooling', () => {
     const stringify = readJson('.prettierrc').overrides[0].files;
+    for (const entry of release) {
+      if (entry.type === 'json') {
+        expect(stringify, entry.path).toContain(entry.path);
+      }
+    }
     for (const file of manifests) {
       const json = JSON.parse(file.content.toString());
       expect(stringify, file.path).toContain(file.path);

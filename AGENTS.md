@@ -39,11 +39,9 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-14 JSON files are checked with Prettier's `json-stringify` parser instead of its default
-`json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
-`.release-please-manifest.json`, the four marketplace catalogs (`.claude-plugin/`,
-`.cursor-plugin/`, `.agents/plugins/` and `.grok-plugin/`) and the seven `plugin.json` manifests
-under `plugins/`. Release Please rewrites the eleven that carry a version, and each of its JSON
+The `.prettierrc` overrides block selects Prettier's `json-stringify` parser for release
+metadata, marketplace catalogs, plugin manifests and JSON launchers. Release Please
+rewrites the files that carry a version. Each of its JSON
 updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
@@ -51,10 +49,10 @@ job runs *before* Build, fails the release PR. That cost a hand-fix commit on th
 release. `json-stringify` prints what `JSON.stringify` prints, which is why `package.json` was
 never affected — Prettier infers that parser for it by default. The Cursor, Codex and Grok
 catalogs carry no version, so Release Please leaves them alone; they are on the list because
-the package generator prints the same format. The `plugins/` entries take effect only if that
-folder ever leaves `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
+the package generator prints the same format. The `plugins/` and `templates/` entries take effect
+only if those folders leave `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
 manifest to that `overrides` block as well; `tests/host-smoke/plugin-packages.test.ts` fails
-if a generated one is missing.
+if a generated manifest or JSON release target is missing.
 
 ### Host packages
 
