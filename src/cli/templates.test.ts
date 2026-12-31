@@ -82,12 +82,7 @@ describe('unattended launches use the installer release, even inside a checkout'
         jsonpath: '$.mcpServers.memory.args[1]',
       });
     }
-    for (const file of [
-      'get.sh',
-      'install.sh',
-      'templates/codex/config.toml',
-      'templates/grok/config.toml',
-    ]) {
+    for (const file of ['templates/codex/config.toml', 'templates/grok/config.toml']) {
       expect(extra).toContainEqual({ type: 'generic', path: file });
       expect(
         readRepoFile(file)
@@ -162,8 +157,10 @@ describe('CLI subcommand invocations use the @latest dist-tag', () => {
       return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [rel] : [];
     });
 
-  it.each(['install.sh', 'get.sh'])('%s pins its default and keeps the override', (file) => {
-    expect(readRepoFile(file)).toContain('${AUTOMEM_PACKAGE_SPEC:-' + pinned + '}');
+  it.each(['install.sh', 'get.sh'])('%s can start before the new release reaches npm', (file) => {
+    expect(readRepoFile(file)).toContain(
+      '${AUTOMEM_PACKAGE_SPEC:-@verygoodplugins/mcp-automem@latest}'
+    );
   });
 
   it('no command printed from src/ uses the unpinned spec', () => {

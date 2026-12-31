@@ -160,14 +160,6 @@
         {
           "type": "generic",
           "path": "templates/grok/config.toml"
-        },
-        {
-          "type": "generic",
-          "path": "get.sh"
-        },
-        {
-          "type": "generic",
-          "path": "install.sh"
         }
       ]
     }

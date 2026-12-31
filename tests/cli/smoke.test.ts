@@ -694,7 +694,7 @@ describe('Template Generation', () => {
         const launchPin =
           line.endsWith('# x-release-please-version') &&
           /automem-server@npm:@verygoodplugins\/mcp-automem@\d+\.\d+\.\d+/.test(line) &&
-          /^(PACKAGE=|package_spec=|args = )/.test(line);
+          line.startsWith('args = ["-y", "');
         if (!m?.groups?.annotation && !launchPin) strayAnnotation.push(`${rel}: ${line.trim()}`);
       }
     }

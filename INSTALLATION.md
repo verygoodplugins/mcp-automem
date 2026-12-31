@@ -268,6 +268,8 @@ Now that your AutoMem service is running, install and configure the MCP client t
 - [Google Antigravity](#google-antigravity) - Desktop editor with MCP Store and raw config
 - [OpenClaw](#openclaw) - Personal AI assistant with multi-platform messaging (WhatsApp, Telegram, Slack, Discord, etc.)
 
+The one-time shell installers use the latest published npm release because a GitHub release can appear before its package reaches npm. Set `AUTOMEM_PACKAGE_SPEC` to an exact npm alias to choose the installer version explicitly.
+
 The installer pins each local server to the release you ran. Rerun setup to upgrade an existing registration, including one that still uses `@latest`. For a marketplace plugin, update the plugin. Remote connections do not launch an npm package.
 
 The examples use `automem-server@npm:@verygoodplugins/mcp-automem@0.21.0`. The npm alias keeps a checkout of the same version from accidentally running a different binary on your PATH. Use `npx @verygoodplugins/mcp-automem@latest config` to print the current release's settings. A version pin covers the server package only. npm still resolves its dependencies on a fresh install.
