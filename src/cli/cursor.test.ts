@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +53,7 @@ describe('Cursor setup', () => {
     await setup({ endpoint: 'https://new.example.test', apiKey: 'test-key', projectName: 'demo' });
     expect(read(configPath).mcpServers.memory).toMatchObject({
       command: 'npx',
-      args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+      args: ['-y', installedServerPackage],
       env: {
         AUTOMEM_API_URL: 'https://new.example.test',
         AUTOMEM_API_KEY: 'test-key',
@@ -71,15 +72,16 @@ describe('Cursor setup', () => {
     expect(hooks.hooks).not.toHaveProperty('stop');
   });
 
-  // An unpinned spec is one npm treats as the local project inside a clone of this
-  // repo, so npx fails with `mcp-automem: not found`. A re-run has to move an existing
-  // entry onto the dist-tag in place rather than leave it or add a second server.
-  it('moves an existing unpinned registration to @latest without adding a server', async () => {
-    write(configPath, { mcpServers: { memory: server() } });
+  it.each([
+    '@verygoodplugins/mcp-automem',
+    '@verygoodplugins/mcp-automem@latest',
+    'automem-server@npm:@verygoodplugins/mcp-automem@0.20.0',
+  ])('upgrades %s in place without adding a server', async (spec) => {
+    write(configPath, { mcpServers: { memory: { ...server(), args: ['-y', spec] } } });
     await setup();
     const servers = read(configPath).mcpServers;
     expect(Object.keys(servers)).toEqual(['memory']);
-    expect(servers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    expect(servers.memory.args).toEqual(['-y', installedServerPackage]);
   });
 
   it('preserves user config and hooks, reuses a verified custom server, and is idempotent', async () => {

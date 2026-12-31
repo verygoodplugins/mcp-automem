@@ -127,6 +127,39 @@
         {
           "type": "generic",
           "path": "plugins/automem-remote/rules/automem.mdc"
+        },
+        {
+          "type": "json",
+          "path": "plugins/automem/.mcp.json",
+          "jsonpath": "$.mcpServers.memory.args[1]"
+        },
+        {
+          "type": "json",
+          "path": "templates/claude_desktop_config.json",
+          "jsonpath": "$.mcpServers.memory.args[1]"
+        },
+        {
+          "type": "json",
+          "path": "templates/antigravity/mcp_config.json",
+          "jsonpath": "$.mcpServers.memory.args[1]"
+        },
+        {
+          "type": "json",
+          "path": "templates/cursor_mcp.json",
+          "jsonpath": "$.mcpServers.memory.args[1]"
+        },
+        {
+          "type": "json",
+          "path": "plugins/automem/.cursor-plugin/plugin.json",
+          "jsonpath": "$.mcpServers.memory.args[1]"
+        },
+        {
+          "type": "generic",
+          "path": "templates/codex/config.toml"
+        },
+        {
+          "type": "generic",
+          "path": "templates/grok/config.toml"
         }
       ]
     }

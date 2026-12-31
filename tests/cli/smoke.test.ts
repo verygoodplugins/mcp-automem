@@ -691,7 +691,11 @@ describe('Template Generation', () => {
         if (!line.includes('x-release-please')) continue;
         marker.lastIndex = 0;
         const m = marker.exec(line);
-        if (!m?.groups?.annotation) strayAnnotation.push(`${rel}: ${line.trim()}`);
+        const launchPin =
+          line.endsWith('# x-release-please-version') &&
+          /automem-server@npm:@verygoodplugins\/mcp-automem@\d+\.\d+\.\d+/.test(line) &&
+          line.startsWith('args = ["-y", "');
+        if (!m?.groups?.annotation && !launchPin) strayAnnotation.push(`${rel}: ${line.trim()}`);
       }
     }
 

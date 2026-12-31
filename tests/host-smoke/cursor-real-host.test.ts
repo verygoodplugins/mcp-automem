@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../../src/server-package.js';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -228,7 +229,7 @@ describe('Cursor MCP host boundary', () => {
       });
       const entry = JSON.parse(fs.readFileSync(configPath, 'utf8')).mcpServers.memory;
       expect(entry.command).toBe('npx');
-      expect(entry.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+      expect(entry.args).toEqual(['-y', installedServerPackage]);
       expect(entry.env.AUTOMEM_API_URL).toBe(api.url);
       expect(entry.env.AUTOMEM_API_KEY).toBe('cursor-smoke-key');
       // Substitute only the published launcher with this checkout's entry point.
@@ -300,7 +301,7 @@ describe('Cursor MCP host boundary', () => {
         expect(loaded.plugins).toHaveLength(1);
         const server = loaded.plugins[0].mcpConfig.mcpServers.memory;
         expect(server.command).toBe('npx');
-        expect(server.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+        expect(server.args).toEqual(['-y', installedServerPackage]);
         expect(server.env.AUTOMEM_CONNECTION_FILE).toBe(cursorPluginConnectionPath(home));
         expect(server.env.AUTOMEM_API_KEY).toBe('');
         expect(server.env.AUTOMEM_CURSOR_REVISION).toEqual(expect.any(String));
@@ -435,7 +436,7 @@ describe('Cursor MCP host boundary', () => {
         // Remote MCP URL left blank, so the entry stays on stdio. Only the switching shape has it.
         expect(server.url).toBe(CURSOR_PLUGIN_SHAPE === 'switching' ? '' : undefined);
         expect(server.command).toBe('npx');
-        expect(server.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+        expect(server.args).toEqual(['-y', installedServerPackage]);
         expect(server.env).toEqual({
           AUTOMEM_API_URL: api.url,
           AUTOMEM_API_KEY: 'cursor-plugin-key',

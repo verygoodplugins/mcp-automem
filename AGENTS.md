@@ -39,22 +39,20 @@ sync on every build — formatting them would fight the generator. Markdown is e
 `tests/docs/integration-coverage.test.ts` asserts against README/INSTALLATION prose and table
 sections, so reflowing them risks silent coverage breakage.
 
-14 JSON files are checked with Prettier's `json-stringify` parser instead of its default
-`json` parser, through an `overrides` block in `.prettierrc`: `manifest.json`, `server.json`,
-`.release-please-manifest.json`, the four marketplace catalogs (`.claude-plugin/`,
-`.cursor-plugin/`, `.agents/plugins/` and `.grok-plugin/`) and the seven `plugin.json` manifests
-under `plugins/`. Release Please rewrites the eleven that carry a version, and each of its JSON
-updaters ends in `jsonStringify` — `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
+The `.prettierrc` overrides block selects Prettier's `json-stringify` parser for 18 JSON files
+across release metadata, marketplace catalogs, plugin manifests and launchers. Release Please
+rewrites the files that carry a version. Each JSON updater ends in `jsonStringify`
+— `JSON.stringify(parsed, replacer, detectIndent(content).indent)` —
 which puts every array element on its own line. The default parser collapses any array that
 fits `printWidth`, so the two tools disagree permanently and `format:check`, which the `test`
 job runs *before* Build, fails the release PR. That cost a hand-fix commit on the 0.16.0
 release. `json-stringify` prints what `JSON.stringify` prints, which is why `package.json` was
 never affected — Prettier infers that parser for it by default. The Cursor, Codex and Grok
 catalogs carry no version, so Release Please leaves them alone; they are on the list because
-the package generator prints the same format. The `plugins/` entries take effect only if that
-folder ever leaves `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
+the package generator prints the same format. The `plugins/` and `templates/` entries take effect
+only if those folders leave `.prettierignore`. Add any new `json`-type `extra-files` entry or generated
 manifest to that `overrides` block as well; `tests/host-smoke/plugin-packages.test.ts` fails
-if a generated one is missing.
+if a generated manifest or JSON release target is missing.
 
 ### Host packages
 
@@ -106,8 +104,10 @@ a catalog: change `src/plugin-packages/` and run `npm run build`.**
   (not tested).
 - The marker and the form values need version 0.20.0 or newer of the local MCP server
   (`@verygoodplugins/mcp-automem`). An older one sends a saved key to `http://127.0.0.1:8001` when
-  the URL is blank, and to any exported URL. The entry starts `@latest`, so this manifest must not
-  reach `main` long before 0.20.0 is on npm.
+  the URL is blank, and to any exported URL. The launcher pins the plugin release through an
+  npm alias. The shell installers can be served before npm publish completes, so only saved
+  launchers pin the release. Release Please updates the second argument in each JSON launcher
+  (`$.mcpServers.memory.args[1]`) and the annotated TOML launcher lines.
 - An `automem` enabled in Claude Code replaces the memory server of any copy in
   `~/.cursor/plugins/local/automem`, and it has no form in Cursor. The manifest therefore sets
   `AUTOMEM_FALLBACK_CONNECTION=cursor`: where the server would refuse calls for want of a URL, it
@@ -169,7 +169,7 @@ Three things keep it that way, and all three are load-bearing:
   `git status` on a developer machine.
 - Release Please rewrites the markers on the release PR it creates. Each marker line ends
   with a trailing Release Please annotation comment, and `release-please-config.json` lists
-  all 17 marker-bearing files under `extra-files` with the `generic` updater, so the markers
+  all 19 marker-bearing files under `extra-files` with the `generic` updater, so the markers
   move in the same commit as the `package.json` bump. Before that wiring the markers lagged a
   whole release behind (0.16.0 shipped with 0.15.0 markers; #257 fixed it by hand), and the
   CI guard above would have failed every release PR.
@@ -189,7 +189,7 @@ marker-bearing file needs a `generic` `extra-files` entry as well; `tests/cli/sm
 fails if you forget. Keep the annotation in its own trailing comment so the marker comment
 stays byte-identical for the parsers in `src/cli/cursor.ts` and
 `scripts/sync-template-versions.mjs`, and do not write the annotation token into prose in any
-of those 17 files: the `generic` updater rewrites the first semver on *any* line that
+of those 19 files. The `generic` updater rewrites the first semver on *any* line that
 contains it.
 
 ## Commit Standards (Required)

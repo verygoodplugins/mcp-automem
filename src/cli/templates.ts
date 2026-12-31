@@ -1,26 +1,15 @@
 import os from 'os';
+import { installedServerPackage } from '../server-package.js';
 
 import { DEFAULT_AUTOMEM_API_URL } from '../env.js';
 
 // One definition, in src/env.ts; re-exported for the installer modules.
 export { DEFAULT_AUTOMEM_API_URL };
 
-/**
- * The npx spec every launch command we write or print uses. It has to name a dist-tag:
- * npm treats any spec the current folder's package already satisfies (unpinned, a
- * range, or the exact version) as the local project and runs its bin from PATH. Inside
- * a clone of this repo that fails with `sh: mcp-automem: not found`, or silently runs
- * a global install instead. A dist-tag is never satisfied locally. Pinning the release
- * version is not an alternative: it collides on every release-tagged clone.
- */
-export const AUTOMEM_NPX_PACKAGE = '@verygoodplugins/mcp-automem@latest';
-
-/**
- * The `npx` prefix for every CLI subcommand we print (`install`, `uninstall`, help, …).
- * It needs the dist-tag for the same reason as launch commands, and because with a
- * global install the unpinned spec silently runs that, possibly older, build.
- */
-export const AUTOMEM_NPX_COMMAND = `npx ${AUTOMEM_NPX_PACKAGE}`;
+// Saved launchers stay on the installed release. Explicit CLI commands
+// still let the user fetch a new installer, including from inside a clone.
+export const AUTOMEM_NPX_PACKAGE = installedServerPackage;
+export const AUTOMEM_NPX_COMMAND = 'npx @verygoodplugins/mcp-automem@latest';
 
 /** Fresh `npx` args for an AutoMem server entry; a new array so callers never share one. */
 export function automemNpxArgs(): string[] {

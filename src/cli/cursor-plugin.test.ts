@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -81,7 +82,7 @@ describe('Cursor local plugin install', () => {
     );
     const server = manifest.mcpServers.memory;
     expect(server.command).toBe('npx');
-    expect(server.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+    expect(server.args).toEqual(['-y', installedServerPackage]);
     // A saved Remote MCP URL must not flip an explicit Local install to remote.
     expect(server).not.toHaveProperty('url');
     expect(server).not.toHaveProperty('headers');

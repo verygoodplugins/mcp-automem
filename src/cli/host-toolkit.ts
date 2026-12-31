@@ -7,7 +7,7 @@ import { describeNonHttpUrl } from '../endpoint-classifier.js';
 import { normalizeAutoMemEndpoint, sameAutoMemEndpoint } from '../env.js';
 import { normalizeMcpUrl } from './connection.js';
 import { InstallError } from './install-error.js';
-import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
+import { AUTOMEM_NPX_PACKAGE, DEFAULT_AUTOMEM_API_URL } from './templates.js';
 
 export interface CommonOptions {
   dryRun?: boolean;
@@ -297,7 +297,7 @@ export function resolveLocalApi(options: {
  * ours and could be overwritten by setup or deleted by uninstall.
  *
  * Two things count as identity:
- *  - the package in `command`/`args` — `npx -y @verygoodplugins/mcp-automem@latest`, what we
+ *  - the package in `command`/`args` — the npm alias for the exact release, which we
  *    write, and `node /path/to/mcp-automem/dist/index.js`, what a linked dev checkout
  *    looks like. Matched as a whole path segment, so `mcp-automem.internal` does not
  *    qualify. An npm version or dist-tag suffix is part of the spec npm documents
@@ -361,8 +361,22 @@ export function hasInstallerShape(entry: unknown, shape: unknown): boolean {
     const env = { ...value.env };
     if (typeof env.AUTOMEM_API_URL === 'string') env.AUTOMEM_API_URL = 'url';
     if (typeof env.AUTOMEM_API_KEY === 'string' && env.AUTOMEM_API_KEY) env.AUTOMEM_API_KEY = 'key';
+    // Older installers wrote @latest. Only normalize that and our versioned
+    // alias, so a user-supplied direct pin still protects a customized entry.
+    let { args } = value;
+    if (
+      value.command === 'npx' &&
+      Array.isArray(args) &&
+      args.length === 2 &&
+      args[0] === '-y' &&
+      typeof args[1] === 'string' &&
+      (args[1] === '@verygoodplugins/mcp-automem@latest' ||
+        /^automem-server@npm:@verygoodplugins\/mcp-automem@\d+\.\d+\.\d+$/.test(args[1]))
+    ) {
+      args = ['-y', AUTOMEM_NPX_PACKAGE];
+    }
     // Through JSON, because a parser may give its objects another prototype.
-    return JSON.parse(JSON.stringify({ ...value, env }));
+    return JSON.parse(JSON.stringify({ ...value, args, env }));
   };
   const own = comparable(shape);
   return own !== undefined && isDeepStrictEqual(comparable(entry), own);

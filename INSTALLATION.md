@@ -268,7 +268,11 @@ Now that your AutoMem service is running, install and configure the MCP client t
 - [Google Antigravity](#google-antigravity) - Desktop editor with MCP Store and raw config
 - [OpenClaw](#openclaw) - Personal AI assistant with multi-platform messaging (WhatsApp, Telegram, Slack, Discord, etc.)
 
-Every `npx` launch command below uses `@verygoodplugins/mcp-automem@latest`, and hand-written configs should keep the `@latest` tag. npm treats an unpinned name, a version range, or an exact version as the local project whenever the current folder's `package.json` already satisfies it. Inside a clone of this repo, npx then fails with `sh: mcp-automem: not found`, or silently runs a global install instead. npm never resolves a dist-tag like `@latest` locally. Re-running an installer moves an existing unpinned entry to `@latest` in place.
+The one-time shell installers use the latest published npm release because a GitHub release can appear before its package reaches npm. Set `AUTOMEM_PACKAGE_SPEC` to an exact npm alias to choose the installer version explicitly.
+
+The installer pins each local server to the release you ran. Rerun setup to upgrade an existing registration, including one that still uses `@latest`. For a marketplace plugin, update the plugin. Remote connections do not launch an npm package.
+
+The examples use `automem-server@npm:@verygoodplugins/mcp-automem@0.21.0`. The npm alias keeps a checkout of the same version from accidentally running a different binary on your PATH. Use `npx @verygoodplugins/mcp-automem@latest config` to print the current release's settings. A version pin covers the server package only. npm still resolves its dependencies on a fresh install.
 
 ---
 
@@ -576,7 +580,7 @@ Use this alternative for multiple endpoints or a custom server command. Add Auto
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -593,7 +597,7 @@ Use this alternative for multiple endpoints or a custom server command. Add Auto
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -933,7 +937,7 @@ Add AutoMem to `~/.claude.json`:
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -1013,7 +1017,7 @@ On older Claude Code versions, you can load the whole server upfront instead by 
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "alwaysLoad": true
     }
   }
@@ -1054,7 +1058,7 @@ In your GitHub repository: **Settings → Copilot → Coding agent → MCP confi
       "type": "local",
       "tools": ["*"],
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "https://xxxx.up.railway.app",
         "AUTOMEM_API_KEY": "$COPILOT_MCP_AUTOMEM_API_KEY"
@@ -1114,7 +1118,7 @@ The MCP server config lives in different places for CLI vs VS Code:
     "automem": {
       "type": "local",
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -1139,7 +1143,7 @@ The MCP server config lives in different places for CLI vs VS Code:
     "automem": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -1274,7 +1278,7 @@ account. The installer uses the separate connection file described above.
 ```toml
 [mcp_servers.memory]
 command = "npx"
-args = ["-y", "@verygoodplugins/mcp-automem@latest"]
+args = ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"]
 
 [mcp_servers.memory.env]
 AUTOMEM_API_URL = "https://your-automem-instance.railway.app"
@@ -1286,7 +1290,7 @@ AUTOMEM_API_KEY = "your-automem-api-token"
 ```toml
 [mcp_servers.memory]
 command = "npx"
-args = ["-y", "@verygoodplugins/mcp-automem@latest"]
+args = ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"]
 
 [mcp_servers.memory.env]
 AUTOMEM_API_URL = "http://127.0.0.1:8001"
@@ -1575,7 +1579,7 @@ Two things were not checked. One is adding either plugin from inside Grok Bot, o
 
 **Local without the plugin.** The local route that was run, in November 2026 with version 0.17.0, was a command-based server started through a wrapper script, not the plugin. The Grok docs say that a Bot can add an MCP server by command. This prompt asks for one. It is not a record of that run:
 
-> Add AutoMem as a command-based MCP server on your Bot computer using `npx -y @verygoodplugins/mcp-automem@latest`. Ask me for the service URL and API key using the secure configuration/secret form, pass them to the process as `AUTOMEM_API_URL` and `AUTOMEM_API_KEY`, and check database health. Do not ask me to paste the key into chat.
+> Add AutoMem as a command-based MCP server on your Bot computer using `npx -y automem-server@npm:@verygoodplugins/mcp-automem@0.21.0`. Ask me for the service URL and API key using the secure configuration/secret form, pass them to the process as `AUTOMEM_API_URL` and `AUTOMEM_API_KEY`, and check database health. Do not ask me to paste the key into chat.
 
 A custom MCP server brings the memory tools only. In Cursor the plugins also supply a memory rule, a skill and a session-start hook. Whether those reach Grok Bot has not been checked. The Bot computer needs Node.js for the command-based server. For a bridge without the plugin, the Grok docs describe a custom connector. See [ChatGPT and Grok](#chatgpt-and-grok). Header auth remains unverified. The REST API URL is not a remote MCP endpoint, and the `/mcp` URL is not a REST API base URL, so don't put the bridge's URL in the plugin's **AutoMem API URL** field.
 
@@ -1595,7 +1599,7 @@ This chapter is about the `grok` command in a terminal, which the Grok docs call
 
 The repository also has a plugin package for the `grok` command. It brings the skill and the slash commands and no memory server, see the [plugin README](plugins/automem/README.md#codex-and-grok-build).
 
-The `grok` command loads MCP from `~/.grok/config.toml`, then Claude/Cursor compat sources. **Native config is required for AutoMem.** If AutoMem is only present via Claude/Cursor imports, Grok can start `npx -y @verygoodplugins/mcp-automem@latest` without `AUTOMEM_*` env. The server then defaults to `http://127.0.0.1:8001` and every session fails with `Mcp error: -32603: fetch failed`. Edits in the `/mcps` UI are session-scoped unless written to `config.toml`.
+The `grok` command loads MCP from `~/.grok/config.toml`, then Claude/Cursor compat sources. **Native config is required for AutoMem.** If AutoMem is only present via Claude/Cursor imports, Grok can start `npx -y automem-server@npm:@verygoodplugins/mcp-automem@0.21.0` without `AUTOMEM_*` env. The server then defaults to `http://127.0.0.1:8001` and every session fails with `Mcp error: -32603: fetch failed`. Edits in the `/mcps` UI are session-scoped unless written to `config.toml`.
 
 ### Install
 
@@ -1613,7 +1617,7 @@ npx @verygoodplugins/mcp-automem@latest grok \
 
 This writes:
 
-- `~/.grok/config.toml` → `[mcp_servers.memory]` with `npx -y @verygoodplugins/mcp-automem@latest` and `AUTOMEM_API_URL` / `AUTOMEM_API_KEY` / `AUTOMEM_PROCESS_TAG=grok:memory`
+- `~/.grok/config.toml` → `[mcp_servers.memory]` with `npx -y automem-server@npm:@verygoodplugins/mcp-automem@0.21.0` and `AUTOMEM_API_URL` / `AUTOMEM_API_KEY` / `AUTOMEM_PROCESS_TAG=grok:memory`
 - `~/.grok/AGENTS.md` → marked AutoMem rules block (Grok injects this every session)
 
 Override the Grok home with `$GROK_HOME` or `--dir`.
@@ -1633,7 +1637,7 @@ writing anything. To wire it up by hand instead, copy
 
 ```bash
 grok mcp list
-# Local MCP server → memory: npx -y @verygoodplugins/mcp-automem@latest
+# Local MCP server → memory: npx -y automem-server@npm:@verygoodplugins/mcp-automem@0.21.0
 # MCP bridge       → memory: https://<your-mcp-domain>/mcp
 
 # Start a *new* Grok session (existing sessions keep the old MCP child), then recall
@@ -1688,7 +1692,7 @@ You can also copy it directly from [templates/antigravity/mcp_config.json](templ
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -1705,7 +1709,7 @@ You can also copy it directly from [templates/antigravity/mcp_config.json](templ
   "mcpServers": {
     "memory": {
       "command": "npx",
-      "args": ["-y", "@verygoodplugins/mcp-automem@latest"],
+      "args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"],
       "env": {
         "AUTOMEM_API_URL": "http://127.0.0.1:8001",
         "AUTOMEM_API_KEY": "your-automem-api-token"
@@ -1759,10 +1763,10 @@ No installation required:
 ```bash
 # For Claude Desktop (in config)
 "command": "npx",
-"args": ["-y", "@verygoodplugins/mcp-automem@latest"]
+"args": ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"]
 
 # For Claude Code
-claude mcp add memory "npx -y @verygoodplugins/mcp-automem@latest"
+claude mcp add memory "npx -y automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
 ```
 
 ### Option 2: Global Installation

@@ -24,7 +24,7 @@ import {
 import { InstallError, jsonFileProblem } from './install-error.js';
 import { shellWord } from './kept-remote.js';
 import { withHostCommandOptions } from './plugin-command.js';
-import { DEFAULT_AUTOMEM_API_URL } from './templates.js';
+import { AUTOMEM_NPX_PACKAGE, DEFAULT_AUTOMEM_API_URL } from './templates.js';
 import { refuseConnectionFlags } from './connection-input.js';
 import { CLIENT_GUIDES } from './clients.js';
 import { FIRST_RECALL_STEP, renderFinish } from './ui/finish.js';
@@ -723,10 +723,7 @@ export function buildMcporterConfig(params: {
 }): Record<string, unknown> {
   const existing = isRecord(params.existing) ? params.existing : {};
   const existingServers = isRecord(existing.mcpServers) ? existing.mcpServers : {};
-  // Default to the dist-tag: an unpinned name is one npm resolves to the local
-  // project inside a clone of this repo (see AUTOMEM_NPX_PACKAGE). An explicit
-  // serverPackage is the caller's spec and is used as given.
-  const serverPackage = params.serverPackage || `${readCurrentPackageName()}@latest`;
+  const serverPackage = params.serverPackage || AUTOMEM_NPX_PACKAGE;
 
   return {
     ...existing,

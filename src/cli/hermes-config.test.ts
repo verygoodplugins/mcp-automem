@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -55,7 +56,7 @@ describe('hermes-config', () => {
       const entry = buildAutoMemServerEntry('https://api.example.com', 'sk-test');
       expect(entry).toEqual({
         command: 'npx',
-        args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+        args: ['-y', installedServerPackage],
         env: {
           AUTOMEM_API_URL: 'https://api.example.com',
           AUTOMEM_API_KEY: 'sk-test',
@@ -170,10 +171,7 @@ describe('hermes-config', () => {
       expect(second.changed).toBe(false);
     });
 
-    // An unpinned spec is one npm treats as the local project inside a clone of this
-    // repo, so npx fails with `mcp-automem: not found`. A re-run has to move an
-    // existing entry onto the dist-tag in place.
-    it('moves an existing unpinned entry to @latest in place', async () => {
+    it('moves an existing unpinned entry to the installed release in place', async () => {
       const configPath = path.join(tmpDir, 'config.yaml');
       fs.writeFileSync(
         configPath,
@@ -205,10 +203,7 @@ describe('hermes-config', () => {
         mcp_servers: Record<string, { args: string[] }>;
       };
       expect(Object.keys(parsed.mcp_servers)).toEqual(['automem']);
-      expect(parsed.mcp_servers.automem.args).toEqual([
-        '-y',
-        '@verygoodplugins/mcp-automem@latest',
-      ]);
+      expect(parsed.mcp_servers.automem.args).toEqual(['-y', installedServerPackage]);
     });
 
     it('reports dry-run without writing', async () => {

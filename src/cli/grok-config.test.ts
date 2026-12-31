@@ -1,3 +1,4 @@
+import { installedServerPackage } from '../server-package.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -52,7 +53,7 @@ describe('grok-config', () => {
       const entry = buildGrokAutoMemServerEntry('https://api.example.com', 'sk-test');
       expect(entry).toEqual({
         command: 'npx',
-        args: ['-y', '@verygoodplugins/mcp-automem@latest'],
+        args: ['-y', installedServerPackage],
         enabled: true,
         env: {
           AUTOMEM_API_URL: 'https://api.example.com',
@@ -485,9 +486,6 @@ describe('grok-config', () => {
       expect(fs.readFileSync(configPath, 'utf8')).toBe(original);
     });
 
-    // An unpinned spec is one npm treats as the local project inside a clone of this
-    // repo, so npx fails with `mcp-automem: not found`. Every shape a pre-existing
-    // install can have must come out on the dist-tag, as the only AutoMem server.
     it.each([
       [
         'block table',
@@ -518,7 +516,7 @@ describe('grok-config', () => {
           '',
         ],
       ],
-    ])('moves an unpinned %s entry to @latest in place', (_shape, lines) => {
+    ])('moves an unpinned %s entry to the installed release in place', (_shape, lines) => {
       const configPath = path.join(tmpDir, 'config.toml');
       fs.writeFileSync(configPath, lines.join('\n'));
 
@@ -530,7 +528,7 @@ describe('grok-config', () => {
         mcp_servers: Record<string, { args?: string[] }>;
       };
       expect(Object.keys(parsed.mcp_servers)).toEqual(['memory']);
-      expect(parsed.mcp_servers.memory.args).toEqual(['-y', '@verygoodplugins/mcp-automem@latest']);
+      expect(parsed.mcp_servers.memory.args).toEqual(['-y', installedServerPackage]);
     });
 
     describe('what the user added to the entry', () => {
