@@ -62,8 +62,8 @@ case "$1" in
       [ $# = 5 ] && [ "$2 $3 $4 $5" = '--timestamps --tail 8 fake-probed-api' ] || exit 1
       printf '%s\\n' \\
         '2026-11-25T10:44:59.473820719Z 2026-11-25 10:44:59,473 | INFO | automem.api | Starting Flask API on port 8001' \\
-        '2026-11-25T10:44:59.666000000Z 2026-11-25 10:44:59,666 | INFO | automem.embedding.fastembed | Auto-selected fastembed model for 1024 dimensions: BAAI/bge-large-en-v1.5' \\
-        '2026-11-25T10:44:59.667090803Z 2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-large-en-v1.5 embedding model (~1.2GB, first time only)' \\
+        '2026-11-25T10:44:59.666000000Z 2026-11-25 10:44:59,666 | INFO | automem.embedding.fastembed | Auto-selected fastembed model for 768 dimensions: BAAI/bge-base-en-v1.5' \\
+        '2026-11-25T10:44:59.667090803Z 2026-11-25 10:44:59,667 | INFO | automem.embedding.fastembed | Downloading BAAI/bge-base-en-v1.5 embedding model (~210MB, first time only)' \\
         '2026-11-25T10:44:59.667092000Z Model will be cached to: /root/.config/automem/models' \\
         '2026-11-25T10:44:59.667093886Z This may take 1-2 minutes...'
       printf '%s\\n' \\
@@ -82,6 +82,7 @@ case "$1" in
       exit 0
     fi
     printf '%s %s %s %s %s\\n' "$FALKORDB_HOST_PORT" "$FALKORDB_BROWSER_HOST_PORT" "$QDRANT_HOST_PORT" "$QDRANT_GRPC_HOST_PORT" "$AUTOMEM_API_HOST_PORT" > "$FAKE_PORTS"
+    printf '%s %s\\n' "$EMBEDDING_PROVIDER" "$VECTOR_SIZE" > "$FAKE_PORTS.embedding"
     if [ "$FAKE_RACE" = 1 ] && [ ! -f "$FAKE_COMPOSE_FAILED" ]; then
       touch "$FAKE_COMPOSE_FAILED"
       if [ "$FAKE_RACE_API" = 1 ]; then conflict="$AUTOMEM_API_HOST_PORT"; else conflict="$QDRANT_HOST_PORT"; fi
@@ -362,6 +363,9 @@ async function scenario(kind) {
       const dotenv = fs.readFileSync(path.join(home, 'new-server', '.env'), 'utf8');
       const token = dotenv.match(/^AUTOMEM_API_TOKEN=(.+)$/m)?.[1];
       assert.ok(token, 'new server token persisted');
+      // Also after the retry, which finds the .env of the first attempt.
+      assert.match(dotenv, /^EMBEDDING_PROVIDER=local$/m);
+      assert.match(dotenv, /^VECTOR_SIZE=768$/m);
       if (firstToken) assert.equal(token, firstToken, 'retry preserves the generated token');
       if (kind === 'race-port')
         assert.match(dotenv, new RegExp(`QDRANT_HOST_PORT=${chosenQdrant}`));
@@ -493,6 +497,7 @@ async function scenario(kind) {
       const ports = fs.readFileSync(portFile, 'utf8').trim().split(' ');
       assert.equal(ports[2], String(chosenQdrant));
       assert.equal(ports[4], String(chosenApi));
+      assert.equal(fs.readFileSync(`${portFile}.embedding`, 'utf8'), 'local 768\n');
       assert.match(out, /Qdrant HTTP port .*already in use/);
       assert.match(out, /AutoMem API port .*already in use/);
     }
@@ -553,6 +558,7 @@ function preview() {
     assert.match(output, /Qdrant HTTP: 16444/);
     assert.equal(fs.existsSync(log), false);
     assert.equal(fs.existsSync(path.join(root, '.env')), false);
+    assert.equal(fs.existsSync(path.join(home, 'server')), false);
     console.log('local guided install (preview) … pass');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -785,13 +791,13 @@ async function headlessSlowBoot() {
     try {
       assert.equal(exitCode, 0, 'a slow first boot still installs');
       assert.ok(
-        out.includes('Downloading the embedding model (~1.2GB, first run only) · 0m 0'),
+        out.includes('Downloading the embedding model (~210MB, first run only) · 0m 0'),
         'the recognised phase is printed when first seen'
       );
       // Attempt timing drifts on a loaded machine, so the 30 s line can read 0m 31s.
       assert.match(
         out,
-        /Still waiting for AutoMem · 0m 3[0-4]s · Downloading the embedding model \(~1\.2GB, first run only\)/,
+        /Still waiting for AutoMem · 0m 3[0-4]s · Downloading the embedding model \(~210MB, first run only\)/,
         'a plain milestone line at 30 s'
       );
       assert.ok(out.includes('AutoMem is online (after 0m 3'), 'the wait time is reported');

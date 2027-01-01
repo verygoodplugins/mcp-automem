@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import { parse as parseDotenvForTest } from 'dotenv';
 import os from 'os';
@@ -35,6 +35,7 @@ import {
   equivalentInstallCommand,
   localRetryHasExplicitApiKey,
   shouldUseNonInteractivePreview,
+  updateExistingLocalServer,
   validateInstallPrerequisites,
   verifyAutoMemEndpoint,
   waitForAutoMemEndpoint,
@@ -49,7 +50,16 @@ import {
 } from './install.js';
 import type { ClientConnections } from './client-connections.js';
 import { API_KEY_PROMPT_CAPTION } from './cloud/installer-bridge.js';
-import { waitForDocker, type ApiContainerProbe, type DockerStatus } from './local-docker.js';
+import {
+  readServerEnv,
+  waitForDocker,
+  type ApiContainerProbe,
+  type CapturedCommand,
+  type DockerStatus,
+} from './local-docker.js';
+
+/** A Docker with no volume of an earlier install; keeps tests off the developer's own. */
+const noVolumes: CapturedCommand = () => ({ ok: false, stdout: '' });
 
 describe('guided install helpers', () => {
   it('plans Codex files in CODEX_HOME when it is configured', () => {
@@ -2148,6 +2158,7 @@ describe('guided install helpers', () => {
         localDir: path.join(dir, 'server'),
         dryRun: false,
         runCommand,
+        capture: noVolumes,
       });
       await expect(promise).rejects.toBeInstanceOf(InstallError);
       const err = await promise.catch((e) => e as InstallError);
@@ -2176,9 +2187,12 @@ describe('guided install helpers', () => {
             throw new Error('docker compose failed');
           }
         };
-        const error = await prepareLocalServer({ localDir, dryRun: false, runCommand }).catch(
-          (e) => e
-        );
+        const error = await prepareLocalServer({
+          localDir,
+          dryRun: false,
+          runCommand,
+          capture: noVolumes,
+        }).catch((e) => e);
         expect(error).toBeInstanceOf(LocalDockerPortConflict);
         expect(error.port).toBe(port);
       } finally {
@@ -2202,9 +2216,12 @@ describe('guided install helpers', () => {
           throw new Error('docker compose failed');
         }
       };
-      const error = await prepareLocalServer({ localDir, dryRun: false, runCommand }).catch(
-        (e) => e
-      );
+      const error = await prepareLocalServer({
+        localDir,
+        dryRun: false,
+        runCommand,
+        capture: noVolumes,
+      }).catch((e) => e);
       expect(error).toBeInstanceOf(InstallError);
       expect(error).not.toBeInstanceOf(LocalDockerPortConflict);
     } finally {
@@ -2229,6 +2246,7 @@ describe('guided install helpers', () => {
         apiKey: 'api-test-secret',
         dryRun: false,
         runCommand,
+        capture: noVolumes,
       }).catch((e) => e as InstallError);
       expect(error.hint).toContain('<redacted>');
       expect(error.hint).not.toContain('api-test-secret');
@@ -2503,6 +2521,183 @@ describe('guided install helpers', () => {
     } finally {
       fs.rmSync(localDir, { recursive: true, force: true });
     }
+  });
+
+  // Compose falls back to VECTOR_SIZE=1024, which without an embedding provider
+  // selects a 1.3 GB model. A new server gets the 768-dimension one instead.
+  describe('the embedding model of a local server', () => {
+    const LIGHT = { EMBEDDING_PROVIDER: 'local', VECTOR_SIZE: '768' };
+    const USER_SETTINGS = [
+      ['VOYAGE_API_KEY', 'voyage-test'],
+      ['OPENAI_API_KEY', 'openai-test'],
+      ['OLLAMA_BASE_URL', 'http://localhost:11434'],
+      ['OLLAMA_MODEL', 'nomic-embed-text'],
+      ['EMBEDDING_PROVIDER', 'placeholder'],
+      ['VECTOR_SIZE', '1024'],
+    ] as const;
+    let root: string;
+    let localDir: string;
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-local-embedding-'));
+      localDir = path.join(root, 'server');
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    /** Runs the real preparation with a fake git and Docker. */
+    async function prepare(
+      options: Partial<Parameters<typeof prepareLocalServer>[0]> & { conflict?: boolean } = {}
+    ) {
+      const { conflict, ...params } = options;
+      let composeEnv: NodeJS.ProcessEnv | undefined;
+      const commands: string[] = [];
+      const error = await prepareLocalServer({
+        localDir,
+        dryRun: false,
+        env: {},
+        capture: noVolumes,
+        runCommand: (command, args, run) => {
+          commands.push([command, ...args].join(' '));
+          if (command !== 'docker') return;
+          composeEnv = run?.env;
+          if (!conflict) return;
+          fs.appendFileSync(
+            run!.logFile!,
+            'Bind for 127.0.0.1:6333 failed: port is already allocated\n'
+          );
+          throw new Error('docker compose failed');
+        },
+        ...params,
+      }).then(
+        () => undefined,
+        (err: unknown) => err
+      );
+      return { composeEnv, commands, error, file: readServerEnv(localDir) };
+    }
+    function writeServerEnv(content: string) {
+      fs.mkdirSync(path.join(localDir, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(localDir, '.env'), content);
+    }
+
+    it('is the lighter one for a new server with no embedding settings', async () => {
+      const { file, composeEnv } = await prepare();
+      expect(file).toMatchObject(LIGHT);
+      expect(composeEnv).toMatchObject(LIGHT);
+    });
+
+    it.each(USER_SETTINGS)('is left alone when the shell sets %s', async (key, value) => {
+      const { file, composeEnv } = await prepare({ env: { [key]: value } });
+      for (const name of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE']) {
+        expect(file).not.toHaveProperty(name);
+        expect(composeEnv?.[name]).toBe(name === key ? value : undefined);
+      }
+    });
+
+    it.each(USER_SETTINGS)('is left alone when the server .env sets %s', async (key, value) => {
+      writeServerEnv(`${key}=${value}\n`);
+      const { file, composeEnv } = await prepare();
+      expect(file[key]).toBe(value);
+      for (const name of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE']) {
+        expect(file[name]).toBe(name === key ? value : undefined);
+        expect(composeEnv).not.toHaveProperty(name);
+      }
+    });
+
+    // Compose prefers a blank value in its environment to the one in the .env file.
+    it.each(['a new install', 'the retry after a port conflict', 'a re-run'])(
+      'is not hidden by blank shell values on %s',
+      async (run) => {
+        const env = Object.fromEntries(USER_SETTINGS.map(([key]) => [key, ' ']));
+        if (run !== 'a new install') await prepare({ env, conflict: run !== 'a re-run' });
+        const { file, composeEnv } = await prepare({ env });
+        expect(file).toMatchObject(LIGHT);
+        for (const [key] of USER_SETTINGS) expect(composeEnv?.[key]).not.toBe(' ');
+      }
+    );
+
+    it('is not hidden by blank shell values when the running server is updated', () => {
+      writeServerEnv('AUTOMEM_API_TOKEN=token\nEMBEDDING_PROVIDER=local\nVECTOR_SIZE=768\n');
+      const configFile = path.join(localDir, 'docker-compose.yml');
+      fs.writeFileSync(configFile, 'services: {}\n');
+      const git: Record<string, string> = {
+        'remote get-url origin': 'https://github.com/verygoodplugins/automem.git',
+        'rev-parse HEAD': 'a'.repeat(40),
+        'symbolic-ref --quiet --short HEAD': 'main',
+        'rev-parse --abbrev-ref --symbolic-full-name @{upstream}': 'origin/main',
+        'ls-remote --heads origin refs/heads/main': `${'b'.repeat(40)}\trefs/heads/main`,
+        'status --porcelain': '',
+      };
+      let composeEnv: NodeJS.ProcessEnv | undefined;
+      updateExistingLocalServer({
+        server: {
+          mode: 'reuse',
+          update: true,
+          version: 'v0.16.2',
+          endpoint: 'http://127.0.0.1:8001',
+          project: 'server',
+          sourceMounted: true,
+          localDir,
+          configFile,
+        },
+        env: { PATH: '/bin', EMBEDDING_PROVIDER: '', VECTOR_SIZE: ' ', VOYAGE_API_KEY: 'mine' },
+        capture: (_command, args) => {
+          const stdout = git[args.slice(2).join(' ')];
+          return { ok: stdout !== undefined, stdout: stdout ?? '' };
+        },
+        runCommand: (command, _args, run) => {
+          if (command === 'docker') composeEnv = run?.env;
+        },
+      });
+      expect(composeEnv).toMatchObject({ PATH: '/bin', VOYAGE_API_KEY: 'mine' });
+      for (const name of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE'])
+        expect(composeEnv).not.toHaveProperty(name);
+    });
+
+    it('does not change on a re-run over a server from an earlier installer', async () => {
+      writeServerEnv('AUTOMEM_API_TOKEN=preexisting-token\nADMIN_API_TOKEN=preexisting-admin\n');
+      const { file, composeEnv } = await prepare();
+      expect(file.AUTOMEM_API_TOKEN).toBe('preexisting-token');
+      for (const name of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE']) {
+        expect(file).not.toHaveProperty(name);
+        expect(composeEnv).not.toHaveProperty(name);
+      }
+    });
+
+    it('does not change on a re-run from a shell that has a provider key by then', async () => {
+      await prepare();
+      const { file } = await prepare({ env: { VOYAGE_API_KEY: 'voyage-test' } });
+      expect(file).toMatchObject(LIGHT);
+    });
+
+    it('survives the retry after a port conflict', async () => {
+      const first = await prepare({ conflict: true });
+      expect(first.error).toBeInstanceOf(LocalDockerPortConflict);
+      const retry = await prepare({ checkoutPrepared: true });
+      expect(retry.error).toBeUndefined();
+      expect(retry.file).toMatchObject(LIGHT);
+    });
+
+    // The folder can be gone while its Docker volumes, and the vectors in them, are not.
+    it.each([
+      ['the folder name', {}, 'server_qdrant_data'],
+      ['COMPOSE_PROJECT_NAME', { COMPOSE_PROJECT_NAME: 'memories' }, 'memories_qdrant_data'],
+    ])('is left alone when an earlier install left data, by %s', async (_by, env, volume) => {
+      const capture: CapturedCommand = (command, args) => ({
+        ok: [command, ...args].join(' ') === `docker volume inspect ${volume}`,
+        stdout: '',
+      });
+      const { file, composeEnv } = await prepare({ env, capture });
+      expect(file.AUTOMEM_API_TOKEN).toBeTruthy();
+      for (const name of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE']) {
+        expect(file).not.toHaveProperty(name);
+        expect(composeEnv).not.toHaveProperty(name);
+      }
+    });
+
+    it('is not written by a dry run', async () => {
+      const { commands } = await prepare({ dryRun: true });
+      expect(commands).toEqual([]);
+      expect(fs.readdirSync(root)).toEqual([]);
+    });
   });
 });
 

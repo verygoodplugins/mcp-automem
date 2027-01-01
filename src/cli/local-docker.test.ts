@@ -177,6 +177,7 @@ describe('local Docker preflight', () => {
       dryRun: false,
       ports: selected,
       runCommand: (command, args, options) => commands.push({ command, args, options }),
+      capture: () => ({ ok: false, stdout: '' }),
     });
     expect(result.endpoint).toBe('http://127.0.0.1:8100');
     const envFile = fs.readFileSync(path.join(dir, 'server', '.env'), 'utf8');

@@ -172,6 +172,55 @@ export function readLocalPorts(localDir: string, env: NodeJS.ProcessEnv = proces
   ) as LocalPorts;
 }
 
+/** Any of these, in the shell or in the server .env, means the embeddings are already chosen. */
+const EMBEDDING_SETTINGS = [
+  'EMBEDDING_PROVIDER',
+  'VECTOR_SIZE',
+  'VOYAGE_API_KEY',
+  'OPENAI_API_KEY',
+  'OLLAMA_BASE_URL',
+  'OLLAMA_MODEL',
+] as const;
+
+/**
+ * The embedding settings to write for a local server, {} to leave them alone.
+ *
+ * Without any, Compose falls back to VECTOR_SIZE=1024 and the server loads bge-large:
+ * a 1.3 GB download that idles near 2.8 GB of memory. 768 selects bge-base, 218 MB and
+ * under 1 GB, and a benchmark of 100 questions found no detectable difference in recall.
+ * Voyage cannot produce 768 dimensions, so any setting of the user's own wins. An
+ * existing server keeps what it has: a new model cannot read the vectors of the old one.
+ *
+ * `env` is the user's environment; a blank value there counts as unset. Call it once the
+ * checkout exists, as the project name comes from the folder.
+ */
+export function newServerEmbeddingEnv(
+  localDir: string,
+  env: NodeJS.ProcessEnv,
+  run: CapturedCommand = captureCommand
+): Record<string, string> {
+  const serverEnv = readServerEnv(localDir);
+  // The installer saves this token before it first starts the server.
+  if (serverEnv.AUTOMEM_API_TOKEN) return {};
+  if (EMBEDDING_SETTINGS.some((key) => env[key]?.trim() || serverEnv[key]?.trim())) return {};
+  // The folder is new, but the vectors of an earlier install may still be in its volume.
+  // The server adopts their size only if Qdrant answers while it starts. When Qdrant is
+  // late, it loads the model for VECTOR_SIZE and recall stops working until a restart.
+  const volume = `${composeProjectName(localDir, env, serverEnv)}_qdrant_data`;
+  if (run('docker', ['volume', 'inspect', volume]).ok) return {};
+  return { EMBEDDING_PROVIDER: 'local', VECTOR_SIZE: '768' };
+}
+
+/**
+ * The environment to run Compose with. Compose prefers a blank value there to the one in
+ * the .env file, so a stray `VECTOR_SIZE=` would give a 768 server the default of 1024.
+ */
+export function withoutBlankEmbeddingSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result = { ...env };
+  for (const key of EMBEDDING_SETTINGS) if (!result[key]?.trim()) delete result[key];
+  return result;
+}
+
 function canListen(port: number, host: string, ipv6Only = false): Promise<boolean | 'unsupported'> {
   return new Promise((resolve) => {
     const server = net.createServer();
