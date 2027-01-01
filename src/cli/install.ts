@@ -150,13 +150,16 @@ import {
   inspectLocalVersion,
   isPortAvailable,
   launchDocker,
+  newServerEmbeddingEnv,
   portEnv,
   probeApiContainer,
   readLocalPorts,
   readServerEnv,
   serverSecrets,
   waitForDocker,
+  withoutBlankEmbeddingSettings,
   type ApiContainerProbe,
+  type CapturedCommand,
   type DockerStatus,
   type LocalDockerPlan,
   type LocalPorts,
@@ -1722,7 +1725,7 @@ export function buildInstallPlan(params: {
         ? reuse.update
           ? `Update the existing ${reuse.version} checkout and rebuild its API, keeping the database containers running.`
           : `Use the existing ${reuse.version} server without rebuilding it.`
-        : `Clone or update ${AUTOMEM_REPO}, write local tokens and port settings, and start Docker Compose in ${localDir}.`,
+        : `Clone or update ${AUTOMEM_REPO}, write local tokens, port and embedding settings, and start Docker Compose in ${localDir}.`,
       paths: reuse ? [] : [localDir, path.join(localDir, '.env')],
       command: reuse
         ? undefined
@@ -2479,8 +2482,8 @@ export async function waitForAutoMemEndpoint(
 
 /**
  * How long a fresh local server gets to answer /health. A first boot downloads the
- * embedding model (about 1.2 GB) before Flask listens, which outlasts a minute on a
- * slow connection.
+ * embedding model before Flask listens: about 210 MB for a new server, 1.2 GB with
+ * VECTOR_SIZE=1024. On a slow connection that outlasts a minute.
  */
 export const LOCAL_SERVER_WAIT_MS = 300_000;
 const LOCAL_WAIT_INTERVAL_MS = 2_000;
@@ -2998,10 +3001,13 @@ function defaultRunCommand(
 
 export function updateExistingLocalServer(params: {
   server: Extract<LocalDockerPlan, { mode: 'reuse' }>;
+  /** Environment that Compose runs with (default process.env). */
+  env?: NodeJS.ProcessEnv;
   runCommand?: CommandRunner;
+  capture?: CapturedCommand;
 }): void {
   const server = params.server;
-  const version = inspectLocalVersion(server);
+  const version = inspectLocalVersion(server, params.capture);
   if (version.status === 'current') return;
   if (!version.canUpdate || !server.localDir || !server.project || !server.configFile) {
     throw new InstallError(
@@ -3015,7 +3021,7 @@ export function updateExistingLocalServer(params: {
     // Override only values tied to the running API. The databases are deliberately
     // left alone; neither Compose project nor its named volumes are replaced.
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...withoutBlankEmbeddingSettings(params.env ?? process.env),
       AUTOMEM_API_HOST_PORT: new URL(server.endpoint).port,
     };
     if (server.apiToken) env.AUTOMEM_API_TOKEN = server.apiToken;
@@ -3052,9 +3058,13 @@ export async function prepareLocalServer(params: {
   ports?: LocalPorts;
   dryRun: boolean;
   checkoutPrepared?: boolean;
+  /** Environment that Compose runs with (default process.env). */
+  env?: NodeJS.ProcessEnv;
   runCommand?: CommandRunner;
+  capture?: CapturedCommand;
 }): Promise<{ endpoint: string; apiKey: string }> {
   const runCommand = params.runCommand ?? defaultRunCommand;
+  const env = params.env ?? process.env;
   const envFile = path.join(params.localDir, '.env');
   // Re-running a local install must not rotate the server tokens: a fresh token
   // would invalidate every agent .env already pointing at this server. Reuse the
@@ -3062,7 +3072,7 @@ export async function prepareLocalServer(params: {
   // an explicit --api-key overrides the stored AutoMem token.
   const apiKey = params.apiKey || readEnvFileValue(envFile, 'AUTOMEM_API_TOKEN') || randomToken();
   const adminToken = readEnvFileValue(envFile, 'ADMIN_API_TOKEN') || randomToken();
-  const ports = params.ports ?? readLocalPorts(params.localDir);
+  const ports = params.ports ?? readLocalPorts(params.localDir, env);
   const endpoint = `http://127.0.0.1:${ports.AUTOMEM_API_HOST_PORT}`;
 
   if (params.dryRun) {
@@ -3085,26 +3095,19 @@ export async function prepareLocalServer(params: {
     }
   }
 
-  mergeEnvFile(
-    path.join(params.localDir, '.env'),
-    {
-      AUTOMEM_API_TOKEN: apiKey,
-      ADMIN_API_TOKEN: adminToken,
-      ...portEnv(ports),
-    },
-    false
-  );
+  const settings = {
+    AUTOMEM_API_TOKEN: apiKey,
+    ADMIN_API_TOKEN: adminToken,
+    ...portEnv(ports),
+    ...newServerEmbeddingEnv(params.localDir, env, params.capture),
+  };
+  mergeEnvFile(envFile, settings, false);
   const composeLog = path.join(params.localDir, 'install.log');
   const logStart = fs.existsSync(composeLog) ? fs.statSync(composeLog).size : 0;
   try {
     runCommand('docker', ['compose', '--env-file', '.env', 'up', '-d', '--build'], {
       cwd: params.localDir,
-      env: {
-        ...process.env,
-        ...portEnv(ports),
-        AUTOMEM_API_TOKEN: apiKey,
-        ADMIN_API_TOKEN: adminToken,
-      },
+      env: { ...withoutBlankEmbeddingSettings(env), ...settings },
       logFile: composeLog,
     });
   } catch {
