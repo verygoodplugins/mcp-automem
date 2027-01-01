@@ -2610,7 +2610,20 @@ describe('guided install helpers', () => {
         if (run !== 'a new install') await prepare({ env, conflict: run !== 'a re-run' });
         const { file, composeEnv } = await prepare({ env });
         expect(file).toMatchObject(LIGHT);
-        for (const [key] of USER_SETTINGS) expect(composeEnv?.[key]).not.toBe(' ');
+        for (const key of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE'])
+          expect(composeEnv?.[key]).not.toBe(' ');
+      }
+    );
+
+    // A blank key in the shell switches off the one in the .env file. Dropping it would
+    // send memories to a provider that the user turned off.
+    it.each(['VOYAGE_API_KEY', 'OPENAI_API_KEY', 'OLLAMA_BASE_URL', 'OLLAMA_MODEL'])(
+      'still lets a blank %s in the shell switch off the one in the .env',
+      async (key) => {
+        writeServerEnv(`AUTOMEM_API_TOKEN=token\n${key}=saved\n`);
+        const { file, composeEnv } = await prepare({ env: { [key]: '' } });
+        expect(file[key]).toBe('saved');
+        expect(composeEnv?.[key]).toBe('');
       }
     );
 

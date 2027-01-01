@@ -214,10 +214,13 @@ export function newServerEmbeddingEnv(
 /**
  * The environment to run Compose with. Compose prefers a blank value there to the one in
  * the .env file, so a stray `VECTOR_SIZE=` would give a 768 server the default of 1024.
+ * Only for the two settings the installer writes: a blank provider key must keep switching
+ * off the saved one, or memories would go to a provider that the user turned off.
  */
 export function withoutBlankEmbeddingSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result = { ...env };
-  for (const key of EMBEDDING_SETTINGS) if (!result[key]?.trim()) delete result[key];
+  for (const key of ['EMBEDDING_PROVIDER', 'VECTOR_SIZE'])
+    if (!result[key]?.trim()) delete result[key];
   return result;
 }
 
