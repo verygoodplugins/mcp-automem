@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { type McpJsonRpcTransportLike } from 'vitest-mcp-conformance';
+import 'vitest-mcp-conformance/vitest';
 import { tools, AUTOMEM_INSTRUCTIONS, createAutoMemMcpServer } from './mcp-surface.js';
 import { AutoMemClient } from './automem-client.js';
 
@@ -305,6 +307,29 @@ describe('published tool descriptions', () => {
       expect(tags).not.toContain('"bug-fix"');
     } finally {
       await client.close();
+    }
+  });
+});
+
+describe('MCP 2025-11-25 wire conformance', () => {
+  it('passes MCP 2025-11-25 JSON-RPC wire conformance over InMemoryTransport', async () => {
+    const server = createAutoMemMcpServer({
+      client: new AutoMemClient({ endpoint: 'http://127.0.0.1:8001' }),
+      name: 'automem-conformance',
+      version: 'test',
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    try {
+      await expect({
+        kind: 'in-memory' as const,
+        name: 'mcp-automem',
+        transport: clientTransport as unknown as McpJsonRpcTransportLike,
+      }).toPassMcpConformance({
+        revisions: ['2025-11-25'],
+      });
+    } finally {
+      await server.close();
     }
   });
 });
