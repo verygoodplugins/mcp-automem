@@ -399,6 +399,10 @@ suite. Required mode, also enabled by `CI=true`, fails on an unavailable service
 tests, or any skipped tests. The `AutoMem service integration` CI job runs required mode
 against isolated FalkorDB/Qdrant services and a pinned AutoMem service checkout.
 
+Some host tests need the real Claude Code, Codex, Copilot CLI, Grok Build, Cursor or Hermes and
+skip without it. The `Real Clients` workflow installs these clients in GitHub Actions and allows
+no skips.
+
 ## License
 
 MIT - Because great memory should be free.

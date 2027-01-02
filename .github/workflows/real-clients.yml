@@ -1,0 +1,139 @@
+name: Real Clients
+
+# Runs the host tests against the real Claude Code, Codex, Copilot CLI, Grok Build, Cursor and
+# Hermes. Everywhere else these tests skip when the client is absent, and `npm test` installs none.
+#
+# Each client has two jobs, and a failure of either fails the workflow. A failure with the pinned
+# version points at the change. A failure with only the newest release points at the client. When
+# `latest` passes, raise the pins by hand: Dependabot does not read them.
+on:
+  # Not filtered by path: the tests use much of src/, plugins/ and the lockfile.
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-client:
+    name: ${{ matrix.client.name }} (${{ matrix.release }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [pinned, latest]
+        client:
+          - name: Claude Code
+            command: claude
+            package: '@anthropic-ai/claude-code'
+            version: 2.1.358
+            tests: >-
+              tests/host-smoke/claude-plugin-validate.test.ts
+              tests/host-smoke/claude-remote-real-host.test.ts
+          - name: Codex
+            command: codex
+            package: '@openai/codex'
+            version: 0.180.0
+            tests: tests/host-smoke/codex-real-host.test.ts
+          - name: Copilot CLI
+            command: copilot
+            package: '@github/copilot'
+            version: 1.0.129
+            tests: tests/host-smoke/copilot-cli-real-host.test.ts
+          - name: Grok Build CLI
+            command: grok
+            package: '@xai-official/grok'
+            version: 1.0.122
+            tests: tests/host-smoke/grok-real-host.test.ts
+          # The desktop app has the plugin loader, which Grok Bot uses too. The CLI is separate.
+          - name: Grok Build desktop (Cursor)
+            command: cursor-agent
+            desktop: https://downloads.cursor.com/production/5c09263f429eb7cf507fe340eafd085d06af34b3/linux/x64/deb/amd64/deb/cursor_3.36.17_amd64.deb
+            cli: https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz
+            tests: >-
+              tests/host-smoke/cursor-real-host.test.ts
+              tests/host-smoke/cursor-transport-switch.test.ts
+              tests/host-smoke/cursor-welcome.test.ts
+              tests/host-smoke/grok-bot-plugin.test.ts
+          # Not on npm: the `hermes-agent` package there is not from Nous Research.
+          - name: Hermes
+            command: hermes
+            version: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # v1.1.2
+            tests: tests/host-smoke/hermes-real-host.test.ts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install the client from npm
+        if: matrix.client.package
+        env:
+          CLIENT_PACKAGE: ${{ matrix.client.package }}
+          CLIENT_VERSION: ${{ matrix.release == 'latest' && 'latest' || matrix.client.version }}
+        run: npm install --global "$CLIENT_PACKAGE@$CLIENT_VERSION"
+
+      # The tests look for the desktop app where a Mac has it. It is unpacked but never started.
+      - name: Install Cursor
+        if: matrix.client.name == 'Grok Build desktop (Cursor)'
+        env:
+          DESKTOP_URL: ${{ matrix.release == 'pinned' && matrix.client.desktop || '' }}
+          CLI_URL: ${{ matrix.release == 'pinned' && matrix.client.cli || '' }}
+        run: |
+          cd "$RUNNER_TEMP"
+          if [ -z "$DESKTOP_URL" ]; then
+            curl -fsSL 'https://cursor.com/api/download?platform=linux-x64&releaseTrack=stable' -o cursor.json
+            DESKTOP_URL="$(node -p 'JSON.parse(fs.readFileSync("cursor.json")).debUrl')"
+          fi
+          curl -fsSL "$DESKTOP_URL" -o cursor.deb
+          dpkg-deb -x cursor.deb cursor
+          app="$PWD/cursor/usr/share/cursor/resources/app"
+          echo "Cursor desktop $(node -p 'require(process.argv[1]).version' "$app/product.json")"
+          sudo mkdir -p /Applications/Cursor.app/Contents/Resources
+          sudo ln -s "$app" /Applications/Cursor.app/Contents/Resources/app
+
+          if [ -n "$CLI_URL" ]; then
+            curl -fsSL "$CLI_URL" -o cursor-cli.tar.gz
+            mkdir -p cursor-cli "$HOME/.local/bin"
+            tar --strip-components=1 -xzf cursor-cli.tar.gz -C cursor-cli
+            ln -s "$PWD/cursor-cli/cursor-agent" "$HOME/.local/bin/cursor-agent"
+          else
+            curl -fsSL https://cursor.com/install -o install-cursor.sh
+            bash install-cursor.sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Without a commit, the installer takes the newest stable release.
+      - name: Install Hermes
+        if: matrix.client.name == 'Hermes'
+        env:
+          HERMES_COMMIT: ${{ matrix.release == 'pinned' && matrix.client.version || '' }}
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT:-main}/scripts/install.sh" -o "$RUNNER_TEMP/install-hermes.sh"
+          bash "$RUNNER_TEMP/install-hermes.sh" --non-interactive --skip-browser --skip-computer-use --no-gateway-service ${HERMES_COMMIT:+--commit "$HERMES_COMMIT"}
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Show the client version
+        env:
+          CLIENT_COMMAND: ${{ matrix.client.command }}
+        run: '"$CLIENT_COMMAND" --version'
+
+      # The reporter fails the run when any test was skipped. That also covers a client that is
+      # installed but that a test finds too old or too slow. `ls` fails on a renamed file, which
+      # Vitest would leave out without a message.
+      - name: Require the real-client tests without skips
+        env:
+          TEST_FILES: ${{ matrix.client.tests }}
+        run: |
+          ls $TEST_FILES
+          npx vitest run $TEST_FILES --reporter=verbose --reporter=./scripts/integration-reporter.ts
