@@ -602,8 +602,35 @@ export type EndpointSetupProblem =
 /** `api-key-rejected` may also be a fresh deploy still starting, so waits retry it. */
 export type VerifyFailureReason = EndpointSetupProblem | 'api-key-rejected';
 
+// A health issue may clear on the next probe. Keep it separate from terminal setup errors.
+type HealthIssue =
+  | 'disconnected'
+  | 'degraded'
+  | 'unhealthy'
+  | 'answered-earlier'
+  | { provider: number; collection: number };
+
+function validDimension(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function classifyHealthIssue(health: Record<string, unknown>): HealthIssue {
+  const { status, falkordb, qdrant, vector_dimensions } = health;
+  if (falkordb === 'disconnected' || qdrant === 'disconnected') return 'disconnected';
+  if (status !== 'degraded') return 'unhealthy';
+  if (falkordb === 'connected' && qdrant === 'connected' && isRecord(vector_dimensions)) {
+    // mismatch compares configuration to storage, even after the provider has adapted.
+    const { provider, collection } = vector_dimensions;
+    if (validDimension(provider) && validDimension(collection) && provider !== collection) {
+      return { provider, collection };
+    }
+  }
+  return 'degraded';
+}
+
 export type VerifyEndpointResult =
-  { ok: true } | { ok: false; message: string; reason?: VerifyFailureReason };
+  | { ok: true }
+  | { ok: false; message: string; reason?: VerifyFailureReason; healthIssue?: HealthIssue };
 
 type WaitEndpointOptions = VerifyEndpointOptions & {
   attempts?: number;
@@ -928,7 +955,7 @@ function explainLocalHealthFailure(waitMessage: string): string {
   if (connection === 'unreachable') {
     return 'Nothing accepted the connection. The API container is usually still booting, crashed, or something else is bound to port 8001.';
   }
-  if (/degraded|falkordb|qdrant/.test(lower)) {
+  if (/(falkordb|qdrant) disconnected/.test(lower)) {
     return 'The API is up, but FalkorDB or Qdrant is not connected. After a rebuild, leftover containers can sit on the wrong Docker network.';
   }
   if (/http \d+/.test(lower)) {
@@ -993,22 +1020,52 @@ function localInspectLines(
   return lines;
 }
 
-export function localHealthRecoveryHint(params: {
+type LocalHealthFailure = {
   endpoint: string;
   localDir: string;
   waitMessage: string;
+  healthIssue?: HealthIssue;
   retryCommand: string;
   inspect?: LocalHealthInspect;
   /** Environment Compose ran with; its credentials are masked too (default process.env). */
   env?: NodeJS.ProcessEnv;
   waitedMs?: number;
   phase?: string;
-}): string {
+};
+
+export function localHealthRecoveryHint(params: LocalHealthFailure): string {
   const dir = recoveryDir(params.localDir);
   const inspect = params.inspect ?? inspectLocalHealth(params.localDir);
   const secrets = serverSecrets(params.localDir, params.env);
   const healthUrl = `${params.endpoint.replace(/\/$/, '')}/health`;
   const apiPort = new URL(params.endpoint).port || '8001';
+  const issue = params.healthIssue;
+  // The latest health response takes precedence over earlier connection errors in the logs.
+  if (issue && issue !== 'disconnected') {
+    const guidance = [];
+    if (typeof issue === 'object') {
+      guidance.push(
+        `Both databases are connected. The embedding model produces ${issue.provider} values per memory, but the collection expects ${issue.collection}.`,
+        'Check the API logs for errors loading or downloading the embedding model.',
+        'If the sizes still differ after loading, restore the embedding model that created this collection.'
+      );
+    } else {
+      guidance.push(
+        issue === 'answered-earlier'
+          ? 'The last check could not reach AutoMem.'
+          : `AutoMem reports a ${issue === 'degraded' ? 'degraded' : 'failed'} health check.`,
+        'Check the API logs and the latest health report.'
+      );
+    }
+    return [
+      ...guidance,
+      `     cd ${dir} && docker compose logs flask-api --tail 80`,
+      `     curl ${healthUrl}`,
+      'When the status is healthy, re-run the installer.',
+      `     ${params.retryCommand}`,
+      ...localInspectLines(params.localDir, inspect, secrets),
+    ].join('\n');
+  }
   if (
     params.waitedMs !== undefined &&
     params.waitedMs >= 120_000 &&
@@ -1056,9 +1113,7 @@ export function localHealthRecoveryHint(params: {
     `${params.waitMessage}\n${inspect.composePs ?? ''}\n${inspect.apiLogs ?? ''}`.toLowerCase();
   if (
     /falkordb|qdrant/.test(inspectBlob) &&
-    /disconnected|name or service not known|connection refused|connectionerror|degraded/.test(
-      inspectBlob
-    )
+    /disconnected|name or service not known|connection refused|connectionerror/.test(inspectBlob)
   ) {
     lines.push(
       '6. If the API is up but FalkorDB/Qdrant show disconnected, recreate the whole stack (old containers can sit on the wrong Docker network):',
@@ -1070,22 +1125,14 @@ export function localHealthRecoveryHint(params: {
   return lines.join('\n');
 }
 
-export function localHealthTimeoutError(params: {
-  endpoint: string;
-  localDir: string;
-  waitMessage: string;
-  retryCommand: string;
-  inspect?: LocalHealthInspect;
-  /** Environment Compose ran with; its credentials are masked too (default process.env). */
-  env?: NodeJS.ProcessEnv;
-  waitedMs?: number;
-  phase?: string;
-}): InstallError {
+export function localHealthTimeoutError(params: LocalHealthFailure): InstallError {
   const endpoint = params.endpoint.replace(/\/$/, '');
   return new InstallError(
-    params.waitedMs === undefined
-      ? `The local server started, but AutoMem never answered at ${endpoint}.`
-      : `The local server started, but AutoMem did not answer at ${endpoint} within ${waitedPhrase(params.waitedMs)}.`,
+    params.healthIssue
+      ? `AutoMem answered at ${endpoint} but did not become healthy.`
+      : params.waitedMs === undefined
+        ? `The local server started, but AutoMem never answered at ${endpoint}.`
+        : `The local server started, but AutoMem did not answer at ${endpoint} within ${waitedPhrase(params.waitedMs)}.`,
     localHealthRecoveryHint(params)
   );
 }
@@ -2270,6 +2317,7 @@ export async function verifyAutoMemEndpoint(
     ].filter(Boolean);
     return {
       ok: false,
+      healthIssue: classifyHealthIssue(service.health),
       message: stores.length
         ? `AutoMem is ${status} (${stores.join(', ')}).`
         : `AutoMem is ${status}, not healthy yet.`,
@@ -2399,10 +2447,15 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-export async function waitForAutoMemEndpoint(
-  options: WaitEndpointOptions
-): Promise<
-  { ok: true } | { ok: false; message: string; aborted?: true; reason?: EndpointSetupProblem }
+export async function waitForAutoMemEndpoint(options: WaitEndpointOptions): Promise<
+  | { ok: true }
+  | {
+      ok: false;
+      message: string;
+      aborted?: true;
+      reason?: EndpointSetupProblem;
+      healthIssue?: HealthIssue;
+    }
 > {
   const attempts = options.attempts ?? 30;
   const intervalMs = options.intervalMs ?? 1000;
@@ -2415,6 +2468,7 @@ export async function waitForAutoMemEndpoint(
   };
   let streak = 0;
   let attempted = 0;
+  let receivedHealthIssue = false;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     let remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
@@ -2451,6 +2505,7 @@ export async function waitForAutoMemEndpoint(
     // during early boot (health up, auth'd recall flapping) isn't declared ready on a
     // lucky single hit. Any failure resets the streak.
     streak = last.ok ? streak + 1 : 0;
+    if (!last.ok && last.healthIssue) receivedHealthIssue = true;
     if (last.ok && streak >= stableChecks) {
       return last;
     }
@@ -2474,8 +2529,14 @@ export async function waitForAutoMemEndpoint(
   const detail = last.ok
     ? `did not stay healthy for ${stableChecks} consecutive checks`
     : last.message;
+  // A final connection failure cannot confirm an earlier diagnosis.
+  let healthIssue = last.ok ? undefined : last.healthIssue;
+  if (!healthIssue && receivedHealthIssue && localConnectionFailure(detail)) {
+    healthIssue = 'answered-earlier';
+  }
   return {
     ok: false,
+    healthIssue,
     message: `AutoMem endpoint did not become healthy after ${attempted || attempts} attempts: ${detail}`,
   };
 }
@@ -2515,6 +2576,7 @@ export async function waitForLocalServer(params: {
       message: string;
       aborted?: true;
       reason?: EndpointSetupProblem;
+      healthIssue?: HealthIssue;
       waitedMs: number;
       phase?: string;
     }
@@ -2582,7 +2644,7 @@ export async function waitForLocalServer(params: {
   if (ready.ok) return { ok: true, waitedMs };
   if (ready.aborted) return { ok: false, message: ready.message, aborted: true, waitedMs };
   if (ready.reason) return { ok: false, message: ready.message, reason: ready.reason, waitedMs };
-  return { ok: false, message: ready.message, waitedMs, ...(phase ? { phase } : {}) };
+  return { ...ready, waitedMs, ...(phase ? { phase } : {}) };
 }
 
 /**
@@ -4448,6 +4510,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             endpoint,
             localDir,
             waitMessage: ready.message,
+            healthIssue: ready.healthIssue,
             retryCommand,
             waitedMs: ready.waitedMs,
             phase: ready.phase,

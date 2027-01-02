@@ -3991,6 +3991,116 @@ describe('local server wait', () => {
     expect(LOCAL_SERVER_WAIT_MS).toBe(300_000);
   });
 
+  const degraded = {
+    status: 'degraded',
+    falkordb: 'connected',
+    qdrant: 'connected',
+    vector_dimensions: { provider: 768, collection: 1024 },
+  };
+
+  async function localWaitError(health: object, apiLogs = '') {
+    vi.useFakeTimers();
+    try {
+      const wait = waitForLocalServer({
+        endpoint: ENDPOINT,
+        requireHealthy: true,
+        deadlineMs: 2000,
+        fetchFn: async () => Response.json(health),
+        onProgress: () => {},
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await wait;
+      if (result.ok || result.aborted || result.reason)
+        throw new Error('Expected a readiness timeout');
+      return localHealthTimeoutError({
+        healthIssue: result.healthIssue,
+        waitedMs: result.waitedMs,
+        endpoint: ENDPOINT,
+        localDir: '/tmp/automem-server',
+        waitMessage: result.message,
+        retryCommand: RETRY,
+        inspect: { apiLogs },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('explains a provider size mismatch even if old logs show a connection failure', async () => {
+    const error = await localWaitError(degraded, 'Qdrant connection refused during startup');
+    expect(error.message).toContain('AutoMem answered');
+    expect(error.hint).toMatch(/embedding model.*768.*1024/i);
+    expect(error.hint).toContain('model that created this collection');
+    expect(error.hint).toContain('docker compose logs');
+    expect(error.hint).toContain(ENDPOINT + '/health');
+    expect(error.hint).not.toMatch(/not connected|docker compose down|wrong Docker network/);
+  });
+
+  it.each([
+    undefined,
+    { provider: 'untrusted', collection: 1024 },
+    { provider: 1024, collection: 1024, configured: 768, mismatch: true },
+  ])('does not guess the cause of sync drift with dimensions %j', async (vector_dimensions) => {
+    const error = await localWaitError({
+      ...degraded,
+      sync_status: 'drift_detected',
+      vector_dimensions,
+    });
+    expect(error.hint).toContain('degraded');
+    expect(error.hint).not.toMatch(/untrusted|embedding model|not connected|docker compose down/i);
+  });
+
+  it('keeps network recovery when a store is disconnected', async () => {
+    const error = await localWaitError({ ...degraded, falkordb: 'disconnected' });
+    expect(error.hint).toContain('docker compose down');
+    expect(error.hint).not.toContain('768');
+  });
+
+  it('acknowledges an earlier response without reusing stale sizes after a timeout', async () => {
+    let attempts = 0;
+    const result = await waitForAutoMemEndpoint({
+      endpoint: ENDPOINT,
+      requireHealthy: true,
+      attempts: 2,
+      intervalMs: 1,
+      fetchFn: async () => {
+        if (++attempts === 1) return Response.json(degraded);
+        throw new DOMException('timed out', 'AbortError');
+      },
+    });
+    if (result.ok) throw new Error('Expected the final probe to fail');
+    const error = localHealthTimeoutError({
+      endpoint: ENDPOINT,
+      localDir: '/tmp/automem-server',
+      waitMessage: result.message,
+      healthIssue: result.healthIssue,
+      waitedMs: LOCAL_SERVER_WAIT_MS,
+      retryCommand: RETRY,
+      inspect: {},
+    });
+    expect(error.message).toContain('AutoMem answered');
+    expect(error.hint).toContain('last check');
+    expect(error.hint).not.toMatch(/768|still be starting|docker compose down/);
+  });
+
+  it('keeps waiting until the provider adopts the collection size', async () => {
+    const healthy = {
+      ...degraded,
+      status: 'healthy',
+      vector_dimensions: { configured: 768, provider: 1024, collection: 1024, mismatch: true },
+    };
+    let attempts = 0;
+    const result = await waitForAutoMemEndpoint({
+      endpoint: ENDPOINT,
+      requireHealthy: true,
+      attempts: 2,
+      intervalMs: 1,
+      fetchFn: async () => Response.json(++attempts === 1 ? degraded : healthy),
+    });
+    expect(result).toEqual({ ok: true });
+    expect(attempts).toBe(2);
+  });
+
   it('waitForAutoMemEndpoint stops at once when abortCheck returns a reason', async () => {
     let fetches = 0;
     let checks = 0;
