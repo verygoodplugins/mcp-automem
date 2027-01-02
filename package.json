@@ -85,7 +85,8 @@
     "tsx": "^4.6.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.59.0",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "vitest-mcp-conformance": "^0.1.1"
   },
   "files": [
     "dist/",

@@ -106,6 +106,7 @@ For corrections, use supersedes_memory_id instead. This expires the old memory, 
     _meta: { 'anthropic/alwaysLoad': true },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         content: {
           type: 'string',
@@ -118,6 +119,7 @@ For corrections, use supersedes_memory_id instead. This expires the old memory, 
             'Batch only. Omit other top-level fields and per-item embedding, t_valid and t_invalid.',
           items: {
             type: 'object',
+            additionalProperties: false,
             required: ['content'],
             properties: {
               content: { type: 'string' },
@@ -309,6 +311,7 @@ For corrections, use supersedes_memory_id instead. This expires the old memory, 
     _meta: { 'anthropic/alwaysLoad': true },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         memory_id: {
           type: 'string',
@@ -623,6 +626,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
     _meta: { 'anthropic/alwaysLoad': true },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         memory1_id: {
           type: 'string',
@@ -651,6 +655,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
             'Batch mode. Do not combine with top-level memory1_id/memory2_id/type/strength.',
           items: {
             type: 'object',
+            additionalProperties: false,
             properties: {
               memory1_id: { type: 'string' },
               memory2_id: { type: 'string' },
@@ -721,6 +726,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
     },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         memory_id: {
           type: 'string',
@@ -807,6 +813,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
     },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         memory_id: {
           type: 'string',
@@ -862,6 +869,7 @@ ${Object.entries(RELATION_TYPE_METADATA)
     },
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {},
     },
     outputSchema: {
