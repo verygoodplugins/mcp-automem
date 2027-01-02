@@ -1191,6 +1191,7 @@ it(
     fs.writeFileSync(
       path.join(bin, 'openclaw'),
       `#!${process.execPath}
+if (!process.argv.includes('--force')) process.exit(); // Not the install.
 const fs = require('fs');
 const file = process.env.HOME + '/.openclaw/openclaw.json';
 const config = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1209,6 +1210,24 @@ fs.writeFileSync(file, JSON.stringify(config));
     expect(after).toMatchObject({ ...config, meta: { lastTouchedVersion: '2026.4.21' } });
     expect(after.plugins.installs).toEqual({ automem: { source: 'path', version: '1.2.3' } });
     expect(after.plugins.entries.automem.config).toMatchObject({ apiKey: REST_KEY });
+  },
+  TIMEOUT
+);
+
+it(
+  'says at the end of a guided install that OpenClaw could not be asked about recall',
+  async () => {
+    fs.writeFileSync(
+      path.join(bin, 'openclaw'),
+      '#!/bin/sh\ncase "$*" in *inspect*) exit 1 ;; esac\n',
+      { mode: 0o755 }
+    );
+    const args = ['--endpoint', await startApi(), '--clients', 'openclaw'];
+    const run = await install(args, { AUTOMEM_API_KEY: REST_KEY });
+    expect(run.code, run.output).toBe(0);
+    expect(run.output.replace(/[│\s]+/g, ' ')).toContain(
+      'Could not check whether OpenClaw allows automatic recall.'
+    );
   },
   TIMEOUT
 );

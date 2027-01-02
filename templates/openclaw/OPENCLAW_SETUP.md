@@ -130,6 +130,7 @@ Options:
 ### In `plugin` mode
 
 - Installs a lean native plugin package staged inside `@verygoodplugins/mcp-automem`
+- Approves for you what the plugin may do in OpenClaw: its six memory tools, which include delete, and reading the conversation for auto-recall. Newer versions of OpenClaw otherwise ask for this
 - Configures `plugins.entries.automem`
 - Enables the `/plugins` chat command for easier verification and troubleshooting
 - Adds `automem` to `plugins.allow` only when the user already has a non-empty plugin allowlist
@@ -239,6 +240,10 @@ Expected browser-chat behavior on the next OpenClaw session:
 2. Restart the OpenClaw gateway
 3. Check `~/.openclaw/openclaw.json` for `plugins.entries.automem`
 4. Make sure `plugins.slots.memory` still points to `memory-core` if you want AutoMem as a complementary layer
+
+### The tools work, but nothing is recalled automatically
+
+Run `openclaw plugins inspect automem --runtime`. If it says that the hook `before_prompt_build` is blocked, the plugin may not read the conversation. The installer allows this, but it does not change a `false` that you set yourself. To allow it, run `openclaw config set plugins.entries.automem.hooks.allowConversationAccess true`, and restart the gateway.
 
 ### MCP mode tools are missing
 

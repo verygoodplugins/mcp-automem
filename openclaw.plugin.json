@@ -2,6 +2,17 @@
   "id": "automem",
   "name": "AutoMem",
   "description": "Persistent graph-vector memory backed by an AutoMem service.",
+  "contracts": {
+    "tools": [
+      "automem_store_memory",
+      "automem_recall_memory",
+      "automem_update_memory",
+      "automem_delete_memory",
+      "automem_associate_memories",
+      "automem_check_health"
+    ],
+    "conversationAccess": ["read"]
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

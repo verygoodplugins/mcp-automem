@@ -1,6 +1,7 @@
 import { installedServerPackage } from '../server-package.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  applyOpenClawSetup,
   allowAutoMemTools,
   allowPluginWhenAllowlistExists,
   buildDefaultTags,
@@ -879,5 +880,85 @@ describe('cleanOldAgentsBlock', () => {
 
     expect(cleanOldAgentsBlock(tmpDir, { ...setupOptions, dryRun: true })).toBe(true);
     expect(fs.readFileSync(agentsPath, 'utf8')).toBe(original);
+  });
+});
+
+// A shell script stands in for OpenClaw.
+describe.skipIf(process.platform === 'win32')('the approval of the plugin in OpenClaw', () => {
+  const SETTING = 'plugins.entries.automem.hooks.allowConversationAccess';
+  let home: string;
+  let notes: string[];
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'automem-openclaw-approve-'));
+    fs.mkdirSync(path.join(home, '.openclaw'));
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    vi.stubEnv('PATH', `${home}${path.delimiter}${process.env.PATH}`);
+    vi.stubGlobal('fetch', async () => Response.json({ status: 'healthy', results: [] }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  /** The commands that change something in an OpenClaw with these answers. */
+  async function changes(
+    answers: { help?: string; inspect?: string; failing?: string },
+    hooks?: object
+  ) {
+    const calls = path.join(home, 'calls');
+    fs.writeFileSync(
+      path.join(home, 'openclaw'),
+      `#!/bin/sh
+case "$*" in
+  ${answers.failing ?? 'nothing'}*) exit 1 ;;
+  *--help) echo '${answers.help ?? ''}' ;;
+  *inspect*) echo '${answers.inspect ?? ''}' ;;
+  *) echo "$*" >> '${calls}' ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const config = { plugins: { entries: { automem: { hooks } } } };
+    fs.writeFileSync(path.join(home, '.openclaw', 'openclaw.json'), JSON.stringify(config));
+    notes = await applyOpenClawSetup({
+      ...{ mode: 'plugin', scope: 'shared', pluginSource: '/plugin', quiet: true },
+      endpoint: 'https://api.example',
+    });
+    return fs.readFileSync(calls, 'utf8').trim().split('\n');
+  }
+
+  it('is given with the flag only when OpenClaw knows it', async () => {
+    expect(await changes({ help: '--accept-capabilities  Accept' })).toEqual([
+      'plugins install /plugin --force --accept-capabilities',
+    ]);
+    fs.rmSync(path.join(home, 'calls'));
+    expect(await changes({ help: '--force  Confirm' })).toEqual([
+      'plugins install /plugin --force',
+    ]);
+  });
+
+  it('includes reading the conversation when OpenClaw blocks the hook for it', async () => {
+    const inspect = `{"diagnostics":[{"message":"hook blocked: must set ${SETTING}=true"}]}`;
+    expect(await changes({ inspect })).toEqual([
+      'plugins install /plugin --force',
+      `config set ${SETTING} true`,
+    ]);
+    expect(notes).toEqual([]);
+    // The user has refused it.
+    fs.rmSync(path.join(home, 'calls'));
+    expect(await changes({ inspect }, { allowConversationAccess: false })).toEqual([
+      'plugins install /plugin --force',
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each([
+    ['the check', 'plugins\\ inspect', 'openclaw plugins inspect automem --runtime'],
+    ['the setting', 'config\\ set', `openclaw config set ${SETTING} true`],
+  ])('tells the user, also when quiet, that %s failed', async (_name, failing, command) => {
+    await changes({ inspect: `must set ${SETTING}=true`, failing });
+    expect(notes).toEqual([expect.stringContaining(command)]);
   });
 });

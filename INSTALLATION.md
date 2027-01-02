@@ -1845,6 +1845,7 @@ AutoMem now supports three OpenClaw integration modes, in this recommended order
 
 The recommended setup command above installs OpenClaw in `plugin` mode using the packaged flow from `@verygoodplugins/mcp-automem` (under the hood: `npx @verygoodplugins/mcp-automem@latest openclaw --mode plugin`). That stages a lean native plugin package and keeps `memory-core` as OpenClaw's active memory slot instead of replacing it.
 The installer reads `~/.openclaw/openclaw.json` as JSON, also with comments and trailing commas. OpenClaw accepts more JSON5 than that, such as names without quotes. The installer never rewrites a file that it cannot read: it stops, and prints what to add by hand.
+Newer versions of OpenClaw ask you to approve what a plugin may do. The installer approves this for you: the six memory tools, which include delete, and reading the conversation for automatic recall.
 Plugin mode also enables the `/plugins` chat command so users can verify and inspect the install from inside OpenClaw.
 It also appends the AutoMem tool names to `tools.alsoAllow`, which keeps them callable even when OpenClaw is using a restrictive base profile such as `tools.profile = "coding"` without forcing a restrictive global allowlist.
 On fresh installs, it also probes AutoMem once: if the service is reachable and already contains memory, the installer sets `agents.defaults.skipBootstrap = true` so OpenClaw skips the name/timezone/vibe bootstrap flow. If AutoMem is empty or unavailable, the normal bootstrap remains in place.

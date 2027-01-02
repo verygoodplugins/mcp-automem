@@ -62,7 +62,7 @@ describe.runIf(hasHostCli('copilot'))('Copilot CLI real MCP configuration bounda
     [
       'local',
       { transport: 'stdio', apiUrl: 'https://api.example', apiKey: 'fake-rest-key' },
-      { type: 'local', command: 'npx' },
+      { command: 'npx' },
     ],
     [
       'OAuth',
@@ -86,5 +86,10 @@ describe.runIf(hasHostCli('copilot'))('Copilot CLI real MCP configuration bounda
     const inspected = runCopilot(home, ['mcp', 'get', 'automem', '--json']);
     expect(inspected.status, inspected.stderr).toBe(0);
     expect(JSON.parse(inspected.stdout).automem).toMatchObject({ ...expected, tools: ['*'] });
+    // Newer versions, such as 1.0.129, leave the type of a local server out of the JSON.
+    const shown = runCopilot(home, ['mcp', 'get', 'automem']);
+    expect(shown.stdout, shown.stderr).toContain(
+      `Type: ${connection.transport === 'remote' ? 'http' : 'local'}`
+    );
   });
 });

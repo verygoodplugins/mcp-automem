@@ -24,11 +24,15 @@ beforeEach(() => {
   const spies = (['log', 'warn', 'error'] as const).map((method) =>
     vi.spyOn(console, method).mockImplementation(() => {})
   );
+  // A preview in plugin mode also asks the server whether it holds memories. A real request to
+  // these made-up hosts fails and is tried again for 3.5 seconds, plus the DNS lookups.
+  vi.stubGlobal('fetch', async () => Response.json({ status: 'healthy', results: [] }));
   printed = () => spies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -196,6 +200,7 @@ it.each([
 ])('the openclaw preview shows the plugin source %s without a token', async (source, shown) => {
   const args = ['--endpoint', 'https://api.example', '--dry-run', '--plugin-source', source];
   await runOpenClawSetup(['--scope', 'shared', ...args]);
-  expect(printed()).toContain(`Would run: openclaw plugins install ${shown} --force`);
+  expect(printed()).toContain(`Would run: openclaw plugins install ${shown} --force\n`);
+  expect(printed()).toContain('Would add --accept-capabilities if this OpenClaw knows it');
   expect(printed()).not.toContain('fake-');
 });

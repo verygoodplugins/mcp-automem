@@ -120,6 +120,14 @@ export async function startFakeAutoMemApi(
       return;
     }
 
+    if (method === 'DELETE' && url.pathname.startsWith('/memory/')) {
+      sendJson(200, {
+        memory_id: decodeURIComponent(url.pathname.slice('/memory/'.length)),
+        message: 'Memory deleted successfully',
+      });
+      return;
+    }
+
     sendJson(404, { detail: `Unhandled fake AutoMem route: ${method} ${url.pathname}` });
   });
 

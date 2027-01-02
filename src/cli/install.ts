@@ -3995,6 +3995,7 @@ async function verifyBridgeToken(
   return result.hasGap;
 }
 
+/** @returns notes for the end of the install */
 async function applyAgentInstall(
   client: AgentClient,
   params: {
@@ -4014,7 +4015,7 @@ async function applyAgentInstall(
     cwd: string;
     codexHome: string;
   }
-): Promise<void> {
+): Promise<string[]> {
   // quiet: true everywhere — the guided installer shows its own themed checklist,
   // so the per-agent installers must not dump their own ✅/📦 output into the flow.
   switch (client) {
@@ -4071,7 +4072,7 @@ async function applyAgentInstall(
       }
       break;
     case 'openclaw':
-      await applyOpenClawSetup({
+      return applyOpenClawSetup({
         mode: 'plugin',
         scope: 'shared',
         endpoint: params.endpoint ?? DEFAULT_AUTOMEM_API_URL,
@@ -4084,7 +4085,6 @@ async function applyAgentInstall(
         // soft per-agent failure with a manual command instead of a 2-min freeze.
         timeoutMs: OPENCLAW_INSTALL_TIMEOUT_MS,
       });
-      break;
     case 'hermes':
       await applyHermesSetup({
         mode: params.hermesMode,
@@ -4105,6 +4105,7 @@ async function applyAgentInstall(
       });
       break;
   }
+  return [];
 }
 
 export async function runInstallCommand(args: string[] = []): Promise<void> {
@@ -5031,7 +5032,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
         }
         list.start(key);
         try {
-          await applyAgentInstall(client, {
+          const agentNotes = await applyAgentInstall(client, {
             endpoint,
             apiKey,
             dryRun: false,
@@ -5045,6 +5046,7 @@ async function runGuidedInstall(args: string[] = []): Promise<void> {
             cwd: environment.cwd,
             codexHome: environment.clientRoots.codex,
           });
+          installNotes.push(...agentNotes);
           if (client === 'cursor' && doubling.removalNote) {
             installNotes.push(doubling.removalNote);
           }
