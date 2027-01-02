@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
+        "automem-server@npm:@verygoodplugins/mcp-automem@0.22.0"
       ],
       "env": {
         "AUTOMEM_API_URL": "https://your-automem-instance.railway.app",

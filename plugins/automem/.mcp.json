@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
+        "automem-server@npm:@verygoodplugins/mcp-automem@0.22.0"
       ],
       "env": {
         "CLAUDE_PLUGIN_OPTION_API_URL": "${user_config.api_url}",
