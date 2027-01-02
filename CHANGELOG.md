@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.22.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.21.0...mcp-automem-v0.22.0) (2027-01-02)
+
+
+### Features
+
+* **mcp:** link existing memories in store_memory ([#440](https://github.com/verygoodplugins/mcp-automem/issues/440)) ([ff9e15b](https://github.com/verygoodplugins/mcp-automem/commit/ff9e15b937154d468bb2eb315cba134a429c3c80))
+
+
+### Bug Fixes
+
+* **install:** explain degraded health when both databases are connected ([#445](https://github.com/verygoodplugins/mcp-automem/issues/445)) ([c9c0567](https://github.com/verygoodplugins/mcp-automem/commit/c9c056792e29f6d93aa39d45d3823e8592c6633a))
+* **install:** pin unattended AutoMem launches to the installer release ([#442](https://github.com/verygoodplugins/mcp-automem/issues/442)) ([b8a2f3b](https://github.com/verygoodplugins/mcp-automem/commit/b8a2f3ba098ede27cc7f7b39be399ddcae7d9b67))
+* **install:** use the lighter embedding model for new local installs ([#444](https://github.com/verygoodplugins/mcp-automem/issues/444)) ([1f29628](https://github.com/verygoodplugins/mcp-automem/commit/1f29628f77de902d6ef8176d7290f8c408f46f60))
+* **policy:** link explicit relationships when storing memories across clients ([#443](https://github.com/verygoodplugins/mcp-automem/issues/443)) ([94c275f](https://github.com/verygoodplugins/mcp-automem/commit/94c275f0f639470bee774beba442eafa4b336273))
+
 ## [0.21.0](https://github.com/verygoodplugins/mcp-automem/compare/mcp-automem-v0.20.0...mcp-automem-v0.21.0) (2026-12-30)
 
 

@@ -1,4 +1,4 @@
-<!-- automem-template-version: 0.21.0 --> <!-- x-release-please-version -->
+<!-- automem-template-version: 0.22.0 --> <!-- x-release-please-version -->
 
 # Cursor Global User Rules (AutoMem)
 

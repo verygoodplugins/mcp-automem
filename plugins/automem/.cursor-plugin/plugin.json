@@ -1,6 +1,6 @@
 {
   "name": "automem",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "Persistent memory across conversations. Remember preferences, decisions, and project context with AutoMem.",
   "author": {
     "name": "Very Good Plugins",
@@ -40,7 +40,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"
+        "automem-server@npm:@verygoodplugins/mcp-automem@0.22.0"
       ],
       "env": {
         "AUTOMEM_API_URL": "${AUTOMEM_API_URL:-}",

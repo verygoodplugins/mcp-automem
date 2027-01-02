@@ -11,7 +11,7 @@
 
 [mcp_servers.memory]
 command = "npx"
-args = ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.21.0"] # x-release-please-version
+args = ["-y", "automem-server@npm:@verygoodplugins/mcp-automem@0.22.0"] # x-release-please-version
 enabled = true
 
 [mcp_servers.memory.env]
