@@ -337,6 +337,41 @@ function sanitizeAssociationInput(
   };
 }
 
+/**
+ * Only GET is replayed after a timeout, dropped connection, or 5xx. Every
+ * write the client sends (POST /memory, POST /memory/batch, POST /associate,
+ * PATCH and DELETE /memory/...) can commit on the server even when the client
+ * sees a failure: a slow server that commits a batch store after the 25s abort
+ * gets a fresh copy of every memory on each replay. No non-GET endpoint is
+ * allow-listed — recall and health are already GET, and /associate gives no
+ * idempotency guarantee the client can rely on.
+ */
+function isReplayableMethod(method: string): boolean {
+  return method === 'GET';
+}
+
+/**
+ * Error for a write whose outcome the client cannot know. `status` is set when
+ * the server answered (5xx or an unreadable body); `cause` keeps the original.
+ */
+function writeOutcomeUnknownError(
+  method: string,
+  path: string,
+  reason: string,
+  cause: unknown,
+  status?: number
+): Error & { status?: number; outcomeUnknown: true } {
+  const route = `/${path.replace(/^\//, '').split('?')[0]}`;
+  const error = new Error(
+    `AutoMem ${method} ${route} outcome unknown: ${reason}. The write may have been applied, ` +
+      'so it was not retried. Verify with recall_memory before retrying to avoid duplicates.',
+    { cause }
+  ) as Error & { status?: number; outcomeUnknown: true };
+  error.outcomeUnknown = true;
+  if (status !== undefined) error.status = status;
+  return error;
+}
+
 /** Per-call overrides for a single request, e.g. a health probe that must not retry. */
 export interface RequestOverrides {
   timeoutMs?: number;
@@ -606,54 +641,75 @@ export class AutoMemClient {
       return this.makeRequest(method, path, body, retryCount + 1, overrides);
     };
 
+    const replayable = isReplayableMethod(method);
+
     try {
-      // Network errors (fetch) should be retried; HTTP errors handled below
+      // Network errors and timeouts: replay GET only. A write may already be
+      // committed (see isReplayableMethod), so surface it as outcome-unknown.
       let response;
       try {
         response = await fetch(url, options);
       } catch (error) {
-        if (error instanceof Error && retryCount < maxRetries) {
+        if (replayable && error instanceof Error && retryCount < maxRetries) {
           return retryAfter('Network error');
         }
 
         console.error(`AutoMem API error (${method} ${loggedUrl}):`, error);
         const note = this.endpointNote();
+        if (!replayable) {
+          const reason = controller.signal.aborted
+            ? `no response within ${timeoutMs}ms`
+            : `network error (${errorMessage(error)})`;
+          throw writeOutcomeUnknownError(method, path, `${reason}${note}`, error);
+        }
         if (note && error instanceof Error) {
           throw new Error(`${error.message}${note}`, { cause: error });
         }
         throw error;
       }
 
+      const serverError = isServerError(response.status);
+
       let data: any;
       try {
         // Truncated HTTP/2 bodies arrive as 2xx/5xx with invalid JSON. Retry
         // GET (recall/health) like a dropped connection. Never replay POST,
         // PATCH, or DELETE after a parse failure: a committed store whose 201
-        // or gateway 5xx body was cut would mint a second UUID. 5xx responses
-        // that parse as JSON still retry for every method, as before.
+        // or gateway 5xx body was cut would mint a second UUID.
         data = await response.json();
-      } catch {
-        const isRetryableParse =
-          method === 'GET' && (response.ok || (response.status >= 500 && response.status < 600));
-        if (isRetryableParse && retryCount < maxRetries) {
+      } catch (parseError) {
+        if (replayable && (response.ok || serverError) && retryCount < maxRetries) {
           return retryAfter(`Invalid JSON response (${response.status})`);
         }
         const hostHint = await this.wrongHostHint(response.status, false, overrides);
-        throw new Error(
-          `Invalid JSON response (${response.status})${hostHint}${this.endpointNote()}`
-        );
+        const message = `Invalid JSON response (${response.status})${hostHint}${this.endpointNote()}`;
+        if (!replayable && (response.ok || serverError)) {
+          throw writeOutcomeUnknownError(method, path, message, parseError, response.status);
+        }
+        throw new Error(message, { cause: parseError });
       }
 
       if (!response.ok) {
-        // Retry on 5xx only
-        const isRetryable = response.status >= 500 && response.status < 600;
-
-        if (isRetryable && retryCount < maxRetries) {
+        // Retry 5xx for GET only; a write that 5xx'd may still have committed.
+        if (replayable && serverError && retryCount < maxRetries) {
           return retryAfter(`HTTP ${response.status}`);
         }
 
         const baseMessage =
           (data as any)?.message || (data as any)?.detail || `HTTP ${response.status}`;
+
+        const hostHint = await this.wrongHostHint(response.status, true, overrides);
+        if (!replayable && serverError) {
+          const error = writeOutcomeUnknownError(
+            method,
+            path,
+            `${baseMessage}${hostHint}`,
+            data,
+            response.status
+          );
+          console.error(`AutoMem API error (${method} ${loggedUrl}):`, error);
+          throw error;
+        }
 
         const { endpoint: endpointNote, key: keyNote } = this.config.settingNotes ?? {};
         const note = [endpointNote, keyNote].filter(Boolean).join(' ');
@@ -662,7 +718,6 @@ export class AutoMemClient {
             ? ` (check AUTOMEM_API_KEY or AUTOMEM_API_TOKEN is set for the MCP server process)${note ? `. ${note}` : ''}`
             : '';
 
-        const hostHint = await this.wrongHostHint(response.status, true, overrides);
         const error = new Error(`${baseMessage}${hint}${hostHint}`) as Error & {
           status?: number;
         };
@@ -740,14 +795,17 @@ export class AutoMemClient {
           0,
           { maxRetries: 0 }
         ).catch((error: unknown) => {
-          const status = (error as { status?: number } | null)?.status;
+          const { status, outcomeUnknown } = (error ?? {}) as {
+            status?: number;
+            outcomeUnknown?: true;
+          };
           if (status && status >= 400 && status < 500) throw error;
           throw Object.assign(
             new Error(
               `${errorMessage(error)}. If the request was sent, it may have succeeded. Check by ID or exhaustive tag recall when possible. A ranked miss does not prove failure. Only replay an identical request with its original key on a server known to support inline idempotency.`,
               { cause: error }
             ),
-            { status }
+            { status, outcomeUnknown }
           );
         })
       : await this.makeRequest('POST', 'memory', body);
