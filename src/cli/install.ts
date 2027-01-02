@@ -604,7 +604,11 @@ export type VerifyFailureReason = EndpointSetupProblem | 'api-key-rejected';
 
 // A health issue may clear on the next probe. Keep it separate from terminal setup errors.
 type HealthIssue =
-  'disconnected' | 'degraded' | 'unhealthy' | { provider: number; collection: number };
+  | 'disconnected'
+  | 'degraded'
+  | 'unhealthy'
+  | 'answered-earlier'
+  | { provider: number; collection: number };
 
 function validDimension(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -1038,14 +1042,23 @@ export function localHealthRecoveryHint(params: LocalHealthFailure): string {
   const issue = params.healthIssue;
   // The latest health response takes precedence over earlier connection errors in the logs.
   if (issue && issue !== 'disconnected') {
-    const mismatch = typeof issue === 'object';
+    const guidance = [];
+    if (typeof issue === 'object') {
+      guidance.push(
+        `Both databases are connected. The embedding model produces ${issue.provider} values per memory, but the collection expects ${issue.collection}.`,
+        'Check the API logs for errors loading or downloading the embedding model.',
+        'If the sizes still differ after loading, restore the embedding model that created this collection.'
+      );
+    } else {
+      guidance.push(
+        issue === 'answered-earlier'
+          ? 'The last check could not reach AutoMem.'
+          : `AutoMem reports a ${issue === 'degraded' ? 'degraded' : 'failed'} health check.`,
+        'Check the API logs and the latest health report.'
+      );
+    }
     return [
-      mismatch
-        ? `Both databases are connected. The embedding model produces ${issue.provider} values per memory, but the collection expects ${issue.collection}.`
-        : `AutoMem reports a ${issue === 'degraded' ? 'degraded' : 'failed'} health check.`,
-      mismatch
-        ? 'Check the API logs for errors loading or downloading the embedding model.'
-        : 'Check the API logs and the latest health report.',
+      ...guidance,
       `     cd ${dir} && docker compose logs flask-api --tail 80`,
       `     curl ${healthUrl}`,
       'When the status is healthy, re-run the installer.',
@@ -2455,6 +2468,7 @@ export async function waitForAutoMemEndpoint(options: WaitEndpointOptions): Prom
   };
   let streak = 0;
   let attempted = 0;
+  let receivedHealthIssue = false;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     let remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
@@ -2491,6 +2505,7 @@ export async function waitForAutoMemEndpoint(options: WaitEndpointOptions): Prom
     // during early boot (health up, auth'd recall flapping) isn't declared ready on a
     // lucky single hit. Any failure resets the streak.
     streak = last.ok ? streak + 1 : 0;
+    if (!last.ok && last.healthIssue) receivedHealthIssue = true;
     if (last.ok && streak >= stableChecks) {
       return last;
     }
@@ -2514,9 +2529,14 @@ export async function waitForAutoMemEndpoint(options: WaitEndpointOptions): Prom
   const detail = last.ok
     ? `did not stay healthy for ${stableChecks} consecutive checks`
     : last.message;
+  // A final connection failure cannot confirm an earlier diagnosis.
+  let healthIssue = last.ok ? undefined : last.healthIssue;
+  if (!healthIssue && receivedHealthIssue && localConnectionFailure(detail)) {
+    healthIssue = 'answered-earlier';
+  }
   return {
     ok: false,
-    healthIssue: last.ok ? undefined : last.healthIssue,
+    healthIssue,
     message: `AutoMem endpoint did not become healthy after ${attempted || attempts} attempts: ${detail}`,
   };
 }

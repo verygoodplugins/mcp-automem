@@ -4030,6 +4030,7 @@ describe('local server wait', () => {
     const error = await localWaitError(degraded, 'Qdrant connection refused during startup');
     expect(error.message).toContain('AutoMem answered');
     expect(error.hint).toMatch(/embedding model.*768.*1024/i);
+    expect(error.hint).toContain('model that created this collection');
     expect(error.hint).toContain('docker compose logs');
     expect(error.hint).toContain(ENDPOINT + '/health');
     expect(error.hint).not.toMatch(/not connected|docker compose down|wrong Docker network/);
@@ -4053,6 +4054,33 @@ describe('local server wait', () => {
     const error = await localWaitError({ ...degraded, falkordb: 'disconnected' });
     expect(error.hint).toContain('docker compose down');
     expect(error.hint).not.toContain('768');
+  });
+
+  it('acknowledges an earlier response without reusing stale sizes after a timeout', async () => {
+    let attempts = 0;
+    const result = await waitForAutoMemEndpoint({
+      endpoint: ENDPOINT,
+      requireHealthy: true,
+      attempts: 2,
+      intervalMs: 1,
+      fetchFn: async () => {
+        if (++attempts === 1) return Response.json(degraded);
+        throw new DOMException('timed out', 'AbortError');
+      },
+    });
+    if (result.ok) throw new Error('Expected the final probe to fail');
+    const error = localHealthTimeoutError({
+      endpoint: ENDPOINT,
+      localDir: '/tmp/automem-server',
+      waitMessage: result.message,
+      healthIssue: result.healthIssue,
+      waitedMs: LOCAL_SERVER_WAIT_MS,
+      retryCommand: RETRY,
+      inspect: {},
+    });
+    expect(error.message).toContain('AutoMem answered');
+    expect(error.hint).toContain('last check');
+    expect(error.hint).not.toMatch(/768|still be starting|docker compose down/);
   });
 
   it('keeps waiting until the provider adopts the collection size', async () => {
